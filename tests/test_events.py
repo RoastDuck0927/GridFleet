@@ -56,3 +56,18 @@ class BatchDispatchTests(unittest.TestCase):
         eng.schedule(1,0,'first');eng.start()
         with self.assertRaises(RuntimeError):eng.step()
         self.assertEqual(eng.status,'FAILED')
+
+class ReservationVersionIntegrationTests(unittest.TestCase):
+    def test_replaced_trajectory_invalidates_old_completion_event(self):
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationTable
+        def traj(path):return build_trajectory(path,cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        old=table.commit('r',traj([(1,0)]));seen=[]
+        eng=EventEngine(lambda e,x:seen.append(e.kind),advance=lambda a,b:table.advance_to(b))
+        eng.set_version('r',old.version);eng.schedule(1,0,'old',entity='r',version=old.version)
+        new=table.replace_at_stop('r',traj([(1,0),(1,1)]),0)
+        eng.set_version('r',new.version);eng.schedule(new.trajectory.end_time,0,'new',entity='r',version=new.version)
+        eng.start()
+        while eng.next_time is not None:eng.step()
+        self.assertEqual(seen,['new']);self.assertEqual(eng.time,new.trajectory.end_time)
