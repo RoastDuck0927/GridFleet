@@ -156,3 +156,24 @@ class CorruptionSafetyTests(unittest.TestCase):
         f=FlowTests().make();f.arrive('a',0);f.queues['in'].append('a')
         with self.assertRaises(ValueError):f.admit('in',0)
         self.assertEqual(f.records['a'].state,'EXTERNAL_QUEUE')
+
+class CrossDockEnergyTests(unittest.TestCase):
+    def test_budget_includes_drop_and_high_idle_power(self):
+        from gridfleet.energy import Battery
+        from gridfleet.config import ScenarioConfig
+        f,result,table,future=CarriedCrossDockTests().prepare()
+        config=ScenarioConfig(idle_power=1000,lift_drop_power=10000,drop_time=200)
+        with self.assertRaisesRegex(ValueError,'energy budget'):
+            f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,500),
+                config=config,to_charger_wh=0,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(table.get('r').version,1);self.assertEqual(f.reservations[result.cell],'a')
+
+class CrossDockIdlePowerTests(unittest.TestCase):
+    def test_high_idle_power_is_accounted_conservatively(self):
+        from gridfleet.energy import Battery
+        from gridfleet.config import ScenarioConfig
+        f,result,table,future=CarriedCrossDockTests().prepare()
+        with self.assertRaisesRegex(ValueError,'energy budget'):
+            f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,100),
+                config=ScenarioConfig(idle_power=100000),to_charger_wh=0,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(table.get('r').version,1)

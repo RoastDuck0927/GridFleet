@@ -114,7 +114,11 @@ def select_charger(battery: Battery, options: tuple[ChargerOption,...], *,
     for option in options:
         if not isinstance(option.id,str) or not option.id or type(option.reachable) is not bool:
             raise ValueError('invalid charger')
-        travel=energy_for(empty_power_w,option.travel_seconds)
+        # The path may contain stops; using the larger state power is a safe
+        # upper bound without requiring a detailed trajectory from the caller.
+        empty=_finite(empty_power_w,'empty_power_w'); idle=_finite(idle_power_w,'idle_power_w')
+        if empty<0 or idle<0:raise ValueError('powers must be nonnegative')
+        travel=energy_for(max(empty,idle),option.travel_seconds)
         waiting=energy_for(idle_power_w,option.wait_seconds)
         power=_finite(option.charging_power,'charging_power')
         if power<=0:raise ValueError('charging power must be positive')

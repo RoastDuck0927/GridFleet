@@ -251,8 +251,9 @@ class CargoFlow:
         target=((outlet.row+.5)*self.map.cell_size_meters,(outlet.col+.5)*self.map.cell_size_meters)
         if trajectory.start_time != at or trajectory.position_at(trajectory.end_time) != target:
             raise ValueError('trajectory must start now and end at the correct outbound port')
-        loaded_wh=energy_for(config.loaded_power,trajectory.end_time-at)
-        if not battery.can_accept(loaded_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+        loaded_wh=energy_for(max(config.loaded_power,config.idle_power),trajectory.end_time-at)
+        drop_wh=energy_for(config.lift_drop_power,config.drop_time)
+        if not battery.can_accept(loaded_wh+drop_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
             raise ValueError('energy budget does not permit cross-docking')
         allowed={(outlet.row,outlet.col)}
         # The initial endpoint may be an inbound handoff but no other facility

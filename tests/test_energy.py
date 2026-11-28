@@ -60,3 +60,10 @@ class ThresholdTests(unittest.TestCase):
         self.assertTrue(charge_required(Battery(500,100)))
         self.assertFalse(charge_required(Battery(500,101)))
         with self.assertRaises(ValueError):charge_required(Battery(500,100),float('nan'))
+
+class ConservativePowerTests(unittest.TestCase):
+    def test_route_budget_never_underestimates_idle_power(self):
+        from gridfleet.energy import ChargerOption,select_charger
+        choice=select_charger(Battery(500,100),(ChargerOption('c',3600,0,500,True),),
+             empty_power_w=10,idle_power_w=100,reserve_fraction=0,target_soc=.9)
+        self.assertEqual(choice.travel_energy_wh,100)
