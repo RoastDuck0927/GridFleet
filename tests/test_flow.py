@@ -281,3 +281,13 @@ class PerPortQueueTests(unittest.TestCase):
         self.assertEqual(f.records['a'].state,'AT_INBOUND');self.assertEqual(f.records['b'].state,'REJECTED')
         self.assertEqual(list(f.queues['i2']),['c','d']);f.validate()
         with self.assertRaises(ValueError):CargoFlow(m,w,(),validate_temporal(m,()),inbound_queue_capacity={'unknown':1})
+
+class NoRelocationTests(unittest.TestCase):
+    def test_stored_cargo_cannot_be_unloaded_to_another_storage_cell(self):
+        f=FlowTests().make();f.arrive('a',0);f.admit('in',0);f.reserve('a',0)
+        f.lift_inbound('a','r',0);f.store('a',1)
+        f.lift_outbound('a','r',10)
+        with self.assertRaises(ValueError):f.store('a',10)
+        self.assertEqual(f.records['a'].state,'CARRIED_OUTBOUND')
+        self.assertEqual(f.carriers['r'],'a');self.assertIsNone(f.records['a'].reserved_cell)
+        f.validate()
