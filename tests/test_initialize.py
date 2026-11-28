@@ -41,3 +41,9 @@ class PlanningConfigurationTests(unittest.TestCase):
         self.assertEqual(world.flow.storage_candidate_batch,3)
         self.assertEqual(result.cell,(1,2))
         self.assertAlmostEqual(result.score,dict(result.score_breakdown)['inbound'])
+
+class InitializationFingerprintTests(unittest.TestCase):
+    def test_modified_snapshot_is_not_trusted(self):
+        from dataclasses import replace
+        s=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
+        with self.assertRaises(ValueError):initialize(replace(s,content_hash='0'*64))

@@ -20,6 +20,10 @@ class InitializedWorld:
 
 def initialize(scenario: Scenario) -> InitializedWorld:
     if not isinstance(scenario,Scenario):raise ValueError('invalid scenario')
+    verified=Scenario.create(scenario.warehouse_map,scenario.workload,scenario.config,scenario.algorithms)
+    if verified.content_hash!=scenario.content_hash:
+        raise ValueError('scenario fingerprint does not match validated inputs')
+    scenario=verified
     m,w,conf,alg=scenario.warehouse_map,scenario.workload,scenario.config,scenario.algorithms
     # These IDs and release plans are the complete, validated input set.
     orders={item.cargo_id:item for item in w.outbound}
