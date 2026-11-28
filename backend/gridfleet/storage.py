@@ -252,12 +252,29 @@ class AllocationResult:
     evidence: tuple[Removal, ...]
     checked: int
     reason: str
+    score_breakdown: tuple[tuple[str,float], ...] = ()
+
+@dataclass(frozen=True)
+class DynamicWeights:
+    inbound: float = .25
+    outbound: float = .30
+    depth: float = .20
+    blocking: float = .15
+    traffic: float = .10
+
+    def __post_init__(self):
+        values=(self.inbound,self.outbound,self.depth,self.blocking,self.traffic)
+        if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) or v<0 for v in values) or not isfinite(sum(values)) or sum(values)<=0:
+            raise ValueError('dynamic weights must be finite, nonnegative and not all zero')
 
 
 def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
                      projected: tuple[Stock, ...], *,
                      protected_inbounds: tuple[ProtectedInbound, ...] = (),
-                     batch_size: int = 20, max_validator_states: int = 10000) -> AllocationResult:
+                     batch_size: int = 20, max_validator_states: int = 10000,
+                     weights: DynamicWeights = DynamicWeights(),
+                     future_inbound_demand: dict[str,float] | None = None,
+                     traffic_cost: dict[Cell,float] | None = None) -> AllocationResult:
     """Search all ranked candidates until one passes conservative static checks.
 
     `projected` includes actual inventory and pending reservations. The caller
@@ -292,6 +309,36 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
         if not facility or facility.type != 'INBOUND':
             raise ValueError('protected inbound must reference an inbound port')
     occupied = {s.cell for s in projected}
+    if not isinstance(weights,DynamicWeights):raise ValueError('invalid dynamic weights')
+    inbound_ports={f.id:(f.row,f.col) for f in m.facilities if f.type=='INBOUND'}
+    demand=future_inbound_demand if future_inbound_demand is not None else {p:1.0 for p in inbound_ports}
+    if not isinstance(demand,dict) or not set(demand)<=set(inbound_ports) or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not isfinite(x) or x<0 for x in demand.values()) or not isfinite(sum(demand.values())):
+        raise ValueError('invalid future inbound demand')
+    traffic=traffic_cost if traffic_cost is not None else {}
+    if not isinstance(traffic,dict) or any(not isinstance(cell,tuple) or len(cell)!=2 or any(type(i) is not int for i in cell) or not (0<=cell[0]<m.rows and 0<=cell[1]<m.cols) or isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) or not 0<=v<=1 for cell,v in traffic.items()):
+        raise ValueError('invalid traffic cost')
+    def reachable_storage(source, blocked):
+        seen={source}; queue=deque([source]); found=set()
+        while queue:
+            node=queue.popleft()
+            for nxt in m.neighbors(*node):
+                if nxt in seen or nxt in blocked or m.grid[nxt[0]][nxt[1]] not in 'SA':continue
+                seen.add(nxt);queue.append(nxt)
+                if m.grid[nxt[0]][nxt[1]]=='S':found.add(nxt)
+        return found
+    before={port:reachable_storage(pos,occupied) for port,pos in inbound_ports.items()}
+    aisle=[(r,c) for r,row in enumerate(m.grid) for c,kind in enumerate(row) if kind=='A']
+    depths={pos:0 for pos in aisle};q=deque(aisle)
+    while q:
+        node=q.popleft()
+        for nxt in m.neighbors(*node):
+            if nxt not in depths and m.grid[nxt[0]][nxt[1]] in 'SA':
+                depths[nxt]=depths[node]+1;q.append(nxt)
+    max_depth=max(depths.values(),default=1) or 1
+    releases=sorted({s.release_time for s in projected if s.release_time is not None}|{cargo.release_time})
+    release_rank=releases.index(cargo.release_time)/max(1,len(releases)-1)
+    normalizer=max(1,m.rows*m.cols)
+    weight_sum=weights.inbound+weights.outbound+weights.depth+weights.blocking+weights.traffic
     ranked = []
     for r, row in enumerate(m.grid):
         for c, kind in enumerate(row):
@@ -306,13 +353,25 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
             out_path = _path(m, cell, (outlet.row,outlet.col), set())
             if out_path is None:
                 continue
-            score = 0.45 * (len(in_path)-1) + 0.55 * (len(out_path)-1)
-            ranked.append((score, cell, in_path))
+            if cell not in depths:continue
+            block=0.0; total_demand=sum(demand.values())
+            if total_demand:
+                for id,amount in demand.items():
+                    previous=before[id]-{cell}
+                    if previous:
+                        after=reachable_storage(inbound_ports[id],occupied|{cell})
+                        block+=amount/total_demand*len(previous-after)/len(previous)
+            parts=(('inbound',(len(in_path)-1)/normalizer),('outbound',(len(out_path)-1)/normalizer),
+                   ('depth',abs(depths[cell]/max_depth-release_rank)),('blocking',block),('traffic',traffic.get(cell,0.0)))
+            values=dict(parts)
+            score=(weights.inbound*values['inbound']+weights.outbound*values['outbound']+weights.depth*values['depth']+
+                   weights.blocking*values['blocking']+weights.traffic*values['traffic'])/weight_sum
+            ranked.append((score, cell, in_path,parts))
     ranked.sort(key=lambda entry: (entry[0], entry[1]))
     checked = 0
     search_limited = False
     for begin in range(0, len(ranked), batch_size):
-        for score, cell, in_path in ranked[begin:begin + batch_size]:
+        for score, cell, in_path, parts in ranked[begin:begin + batch_size]:
             checked += 1
             updated = projected + (Stock(cargo.cargo_id, cell, cargo.release_time, cargo.outbound_port),)
             future_occupied = occupied | {cell}
@@ -326,7 +385,7 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
                 continue
             validation = validate_temporal(m, updated, max_states=max_validator_states)
             if validation.valid:
-                return AllocationResult(cell, score, in_path, validation.evidence, checked, 'validated candidate')
+                return AllocationResult(cell, score, in_path, validation.evidence, checked, 'validated candidate', parts)
             search_limited |= validation.reason == 'search limit reached'
     reason = ('validator search limit reached for at least one candidate' if search_limited else
               'no candidate passed conservative static validation; traffic availability was not evaluated')

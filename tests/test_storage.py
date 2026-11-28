@@ -95,7 +95,7 @@ class ScoringTests(unittest.TestCase):
 
 class TwentyCandidateTests(unittest.TestCase):
     def test_searches_past_first_twenty_rejected_candidates(self):
-        from gridfleet.storage import allocate_storage
+        from gridfleet.storage import allocate_storage, DynamicWeights
         data={'schemaVersion':1,'rows':3,'cols':27,'cellSizeMeters':1,
               'grid':['IC'+'X'*25, 'A'+'S'*25+'X', 'O'+'X'*23+'S'+'XX'],
               'facilities':[{'id':'i','row':0,'col':0,'type':'INBOUND'},
@@ -103,7 +103,8 @@ class TwentyCandidateTests(unittest.TestCase):
                             {'id':'o','row':2,'col':0,'type':'OUTBOUND'}]}
         m=WarehouseMap.from_dict(data)
         prior=(Stock('earlier',(1,25),1,'o'),)
-        result=allocate_storage(m,InitialCargo('new',10,'o'),'i',prior,batch_size=20)
+        result=allocate_storage(m,InitialCargo('new',10,'o'),'i',prior,batch_size=20,
+            weights=DynamicWeights(inbound=.45,outbound=.55,depth=0,blocking=0,traffic=0))
         self.assertEqual(result.cell,(2,24))
         self.assertGreater(result.checked,20)
         self.assertTrue(validate_temporal(m,prior+(Stock('new',result.cell,10,'o'),)).valid)
@@ -124,3 +125,13 @@ class ProtectedTransitTests(unittest.TestCase):
         self.assertEqual(unprotected.cell,(1,1))
         self.assertEqual(protected.cell,(2,24))
         self.assertGreater(protected.checked,20)
+
+class DynamicScoringTests(unittest.TestCase):
+    def test_configured_traffic_cost_is_used_and_explained(self):
+        from gridfleet.storage import allocate_storage, DynamicWeights
+        weights=DynamicWeights(inbound=0,outbound=0,depth=0,blocking=0,traffic=1)
+        result=allocate_storage(MAP,InitialCargo('x',3,'out'),'in',(),weights=weights,
+                                traffic_cost={(1,2):1,(1,3):.5,(1,4):0})
+        self.assertEqual(result.cell,(1,4));self.assertEqual(result.score,0)
+        self.assertEqual(dict(result.score_breakdown)['traffic'],0)
+        with self.assertRaises(ValueError): DynamicWeights(inbound=0,outbound=0,depth=0,blocking=0,traffic=0)
