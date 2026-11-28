@@ -52,3 +52,16 @@ class ChargingCargoExclusionTests(unittest.TestCase):
         with self.assertRaises(ValueError):flow.lift_inbound('a','r',0,cross_dock=True)
         self.assertEqual(flow.records['a'].state,'AT_INBOUND')
         self.assertEqual(flow.charging_robots['r'],'charge');flow.validate()
+
+class ChargingMovementIntegrationTests(unittest.TestCase):
+    def test_world_does_not_advance_through_moving_while_charging(self):
+        from gridfleet.motion import Trajectory
+        flow,table,meter,station,trajectory=ChargingIntegrationTests().build(Workload((),(),()))
+        coordinator=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        world=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP))
+        coordinator.enter('r','charge',0);coordinator.start('r','charge',0)
+        move=trajectory([(1,0),(1,1)],10);future=Trajectory(move.segments,move.initial,0)
+        table.replace_at_stop('r',future,0)
+        with self.assertRaises(ValueError):world.advance(0,11,minimums={'r':0})
+        self.assertEqual((flow.time,table.now,meter.time),(0,0,0))
+        self.assertEqual(meter.battery.remaining_wh,100);self.assertEqual(station.occupant,'r')

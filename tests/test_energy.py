@@ -31,7 +31,7 @@ class ChargingStationTests(unittest.TestCase):
         station.enter('r',loaded=False,table=table,at=0)
         with self.assertRaises(ValueError):station.enter('other',loaded=False,table=table,at=0)
         meter=EnergyMeter(Battery(500,50),ScenarioConfig(),robot_id='r')
-        meter.transition('CHARGING',0,station=station,loaded=False)
+        meter.transition('CHARGING',0,station=station,loaded=False,table=table)
         budget=dict(task_wh=20,to_charger_wh=10,waiting_wh=1,reserve_fraction=.05,charger_reachable=True)
         meter.transition('IDLE',360,exit_budget=budget);table.advance_to(360)
         with self.assertRaises(ValueError):station.release_after_exit('r',meter,table=table,at=360,loaded=False,**budget)
@@ -110,7 +110,7 @@ class RuntimeEnergyTests(unittest.TestCase):
         from gridfleet.energy import EnergyMeter
         from gridfleet.config import ScenarioConfig
         station,table=station_fixture();station.enter('r',loaded=False,table=table,at=0)
-        meter=EnergyMeter(Battery(500,499),ScenarioConfig(),robot_id='r');meter.transition('CHARGING',0,station=station,loaded=False)
+        meter=EnergyMeter(Battery(500,499),ScenarioConfig(),robot_id='r');meter.transition('CHARGING',0,station=station,loaded=False,table=table)
         with self.assertRaises(ValueError):meter.advance_to(10)
         self.assertEqual(meter.battery.remaining_wh,499);self.assertEqual(meter.time,0)
 
@@ -151,8 +151,8 @@ class MeterChargingSafetyTests(unittest.TestCase):
         station,table=station_fixture();meter=EnergyMeter(Battery(500,100),ScenarioConfig(),robot_id='r')
         with self.assertRaises(ValueError):meter.transition('CHARGING',0)
         station.enter('r',loaded=False,table=table,at=0)
-        with self.assertRaises(ValueError):meter.transition('CHARGING',0,station=station,loaded=True)
-        meter.transition('CHARGING',0,station=station,loaded=False)
+        with self.assertRaises(ValueError):meter.transition('CHARGING',0,station=station,loaded=True,table=table)
+        meter.transition('CHARGING',0,station=station,loaded=False,table=table)
         budget=dict(task_wh=20,to_charger_wh=10,waiting_wh=1,reserve_fraction=.05,charger_reachable=False)
         with self.assertRaises(ValueError):meter.transition('IDLE',360,exit_budget=budget)
         self.assertEqual(meter.time,0);self.assertEqual(station.occupant,'r')
@@ -184,3 +184,17 @@ class ChargingMapTests(unittest.TestCase):
         table.commit('r',build_trajectory([(1,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
         station=ChargingStation('charge',500,warehouse_map=MAP)
         with self.assertRaises(ValueError):station.enter('r',loaded=False,table=table,at=0)
+
+class ChargingMovementTests(unittest.TestCase):
+    def test_cannot_integrate_charge_during_reserved_motion(self):
+        from gridfleet.energy import EnergyMeter
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.motion import Trajectory,build_trajectory
+        station,table=station_fixture();station.enter('r',loaded=False,table=table,at=0)
+        meter=EnergyMeter(Battery(500,100),ScenarioConfig(),robot_id='r')
+        meter.transition('CHARGING',0,station=station,loaded=False,table=table)
+        moving=build_trajectory([(1,0),(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,start_time=10)
+        future=Trajectory(moving.segments,moving.initial,0)
+        table.replace_at_stop('r',future,0)
+        with self.assertRaises(ValueError):meter.advance_to(11)
+        self.assertEqual(meter.time,0);self.assertEqual(meter.battery.remaining_wh,100)

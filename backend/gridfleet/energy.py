@@ -206,7 +206,7 @@ class EnergyMeter:
         at=_finite(initial_time,'initial_time')
         if at<0:raise ValueError('initial time must be nonnegative')
         if robot_id is not None and (not isinstance(robot_id,str) or not robot_id):raise ValueError('invalid robot ID')
-        self.battery=battery;self.config=config;self.time=at;self.state='IDLE';self.robot_id=robot_id;self._station=None
+        self.battery=battery;self.config=config;self.time=at;self.state='IDLE';self.robot_id=robot_id;self._station=None;self._charge_table=None
 
     def preview_at(self,at: float,*,minimum_remaining_wh: float = 0):
         now=_finite(at,'time');minimum=_finite(minimum_remaining_wh,'minimum_remaining_wh')
@@ -217,8 +217,12 @@ class EnergyMeter:
                 'EMPTY_MOVE':self.config.empty_power,'LOADED_MOVE':self.config.loaded_power,
                 'LIFT':self.config.lift_drop_power,'DROP':self.config.lift_drop_power}
         if self.state=='CHARGING':
-            if self._station is None or self._station.occupant!=self.robot_id:
-                raise ValueError('charging station ownership is inconsistent')
+            if self._station is None or self._station.occupant!=self.robot_id or self._charge_table is None or self._charge_table.now!=self.time:
+                raise ValueError('charging station ownership or clock is inconsistent')
+            plan=self._charge_table.get(self.robot_id)
+            center=((self._station.cell[0]+.5)*self._charge_table.cell_size,(self._station.cell[1]+.5)*self._charge_table.cell_size)
+            if plan is None or plan.trajectory.position_at(self.time)!=center or plan.trajectory.position_at(now)!=center or any(s.start_time<now and s.end_time>self.time for s in plan.trajectory.segments):
+                raise ValueError('robot cannot charge while moving or outside the station')
             next_battery=self.battery.charge(self._station.power_w,duration)
         else:
             consumed=energy_for(powers[self.state],duration)
@@ -234,7 +238,7 @@ class EnergyMeter:
 
     def transition(self,state: str,at: float,*,minimum_remaining_wh: float = 0,
                    station: ChargingStation | None = None, loaded: bool | None = None,
-                   exit_budget: dict | None = None):
+                   table=None, exit_budget: dict | None = None):
         if state not in ('IDLE','WAIT','TURN','EMPTY_MOVE','LOADED_MOVE','LIFT','DROP','CHARGING'):
             raise ValueError('unknown energy state')
         entering=state=='CHARGING' and self.state!='CHARGING'
@@ -242,8 +246,9 @@ class EnergyMeter:
         if self._station is not None and self._station.occupant==self.robot_id and state in ('LOADED_MOVE','LIFT','DROP'):
             raise ValueError('occupied charging station requires an empty robot')
         if entering:
-            if not self.robot_id or not isinstance(station,ChargingStation) or station.occupant!=self.robot_id or loaded is not False:
-                raise ValueError('charging requires an occupied station and an empty robot')
+            from gridfleet.reservations import ReservationTable
+            if not self.robot_id or not isinstance(station,ChargingStation) or station.occupant!=self.robot_id or loaded is not False or not isinstance(table,ReservationTable) or table.warehouse_map!=station.map or table.now!=at:
+                raise ValueError('charging requires an occupied station, matching reservation and an empty robot')
             if self._station is not None and self._station is not station and self._station.occupant==self.robot_id:
                 raise ValueError('previous charging station is still occupied')
         if leaving and (not isinstance(exit_budget,dict) or set(exit_budget)!={'task_wh','to_charger_wh','waiting_wh','reserve_fraction','charger_reachable'}):
@@ -252,7 +257,8 @@ class EnergyMeter:
         if leaving and not result.can_accept(**exit_budget):
             raise ValueError('unsafe energy budget for leaving charge state')
         self.battery=result;self.time=float(at);self.state=state
-        if entering:self._station=station
+        if entering:self._station=station;self._charge_table=table
+        if leaving:self._charge_table=None
         # A stopped charging session still occupies the station until the
         # independently reserved trajectory has physically cleared it.
 

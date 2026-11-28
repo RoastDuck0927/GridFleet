@@ -33,7 +33,7 @@ class ChargingCoordinator:
     def start(self,robot,station_id,at):
         meter=self._check(robot,at);station=self.stations[station_id]
         if self.flow.charging_robots.get(robot)!=station_id:raise ValueError('charging ownership mismatch')
-        meter.transition('CHARGING',at,station=station,loaded=False)
+        meter.transition('CHARGING',at,station=station,loaded=False,table=self.table)
 
     def stop(self,robot,at,*,exit_budget):
         meter=self._check(robot,at)
