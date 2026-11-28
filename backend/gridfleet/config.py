@@ -78,8 +78,8 @@ class ScenarioConfig:
             raise ValueError('time, power and margin parameters must be nonnegative')
         if not 0 <= self.charge_low < self.charge_target <= 1 or not 0 <= self.energy_reserve < 1 or not 0 <= self.initial_soc <= 1:
             raise ValueError('invalid energy configuration')
-        if self.robot_height > self.pallet_clearance:
-            raise ValueError('robot cannot pass below a pallet with the configured clearance')
+        if self.robot_height + self.safety_margin > self.pallet_clearance:
+            raise ValueError('robot and safety margin cannot pass below configured pallet clearance')
 
     def queue_capacities(self, port_ids):
         ports=set(port_ids); overrides=dict(self.inbound_queue_capacities)

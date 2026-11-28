@@ -9,7 +9,7 @@ from math import isfinite
 from functools import wraps
 
 from gridfleet.map import WarehouseMap
-from gridfleet.storage import Stock, ValidationResult
+from gridfleet.storage import Stock, ValidationResult, DynamicWeights
 from gridfleet.workload import Workload
 
 
@@ -45,15 +45,19 @@ class CargoRecord:
 class CargoFlow:
     def __init__(self, warehouse_map: WarehouseMap, workload: Workload, initial: tuple[Stock, ...],
                  verification: ValidationResult, *, outbound_processing_time: float = 2.0,
-                 inbound_queue_capacity: int | dict[str, int | None] | None = None):
+                 inbound_queue_capacity: int | dict[str, int | None] | None = None,
+                 storage_weights: DynamicWeights = DynamicWeights(), storage_candidate_batch: int = 20,
+                 validator_max_states: int = 10000, future_inbound_demand: dict[str,float] | None = None):
         warehouse_map.validate()
         if isinstance(outbound_processing_time, bool) or not isinstance(outbound_processing_time, (int,float)) or not isfinite(outbound_processing_time) or outbound_processing_time < 0:
             raise ValueError('invalid outbound processing time')
         if not isinstance(inbound_queue_capacity,dict) and inbound_queue_capacity is not None and (type(inbound_queue_capacity) is not int or inbound_queue_capacity<0):
             raise ValueError('invalid inbound queue capacity')
+        if not isinstance(storage_weights,DynamicWeights) or type(storage_candidate_batch) is not int or storage_candidate_batch<=0 or type(validator_max_states) is not int or validator_max_states<=0:
+            raise ValueError('invalid storage planning configuration')
         # Do not trust a caller-supplied success flag alone; reproduce validation.
         from gridfleet.storage import validate_temporal
-        checked = validate_temporal(warehouse_map, initial)
+        checked = validate_temporal(warehouse_map, initial,max_states=validator_max_states)
         if not verification.valid or not checked.valid:
             raise ValueError('initial layout is not validated')
         in_map = {i.cargo_id:i for i in workload.inbound}
@@ -76,6 +80,9 @@ class CargoFlow:
                 raise ValueError('initial layout does not match outbound plan')
         self.map = warehouse_map
         self.processing_time = outbound_processing_time
+        self.storage_weights=storage_weights;self.storage_candidate_batch=storage_candidate_batch
+        self.validator_max_states=validator_max_states
+        self.future_inbound_demand=None if future_inbound_demand is None else dict(future_inbound_demand)
         self.time = 0.0
         self.records = {}
         self.queues = {f.id:deque() for f in warehouse_map.facilities if f.type == 'INBOUND'}
@@ -210,7 +217,9 @@ class CargoFlow:
             if item.reserved_cell is not None:
                 protected.append(ProtectedInbound(item.cargo_id, item.inbound_port, item.reserved_cell))
         return allocate_storage(self.map, InitialCargo(cargo.cargo_id, cargo.release_time, cargo.outbound_port),
-                                cargo.inbound_port, tuple(projected), protected_inbounds=tuple(protected))
+                                cargo.inbound_port, tuple(projected), protected_inbounds=tuple(protected),
+                                batch_size=self.storage_candidate_batch,max_validator_states=self.validator_max_states,
+                                weights=self.storage_weights,future_inbound_demand=self.future_inbound_demand)
 
     @_checked
     def reserve(self, cargo_id: str, at: float):
@@ -382,7 +391,7 @@ class CargoFlow:
             dest = item.cell if item.state == 'STORED' else item.reserved_cell
             if dest is not None:
                 projected.append(Stock(item.cargo_id, dest, item.release_time, item.outbound_port))
-        checked = validate_temporal(self.map, tuple(projected))
+        checked = validate_temporal(self.map, tuple(projected),max_states=self.validator_max_states)
         if not checked.valid:
             raise ValueError('unload revalidation failed: ' + checked.reason)
         occupied = {item.cell for item in projected}
