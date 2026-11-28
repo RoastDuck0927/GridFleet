@@ -84,8 +84,43 @@ def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell]) 
     return None
 
 
+def _storage_impact(m: WarehouseMap, source: Cell, occupied: set[Cell]):
+    """Exact reachable storage and losses caused by deleting each vertex.
+
+    Iterative DFS low-link values compute, for each candidate storage cell,
+    the number of *other* storage cells disconnected from the source.
+    """
+    discovered={source:0};low={source:0};parent={source:None}
+    subtree={source:0};loss={};clock=0
+    def neighbors(node):
+        return (n for n in m.neighbors(*node) if n not in occupied and (n==source or m.grid[n[0]][n[1]] in 'SA'))
+    stack=[(source,iter(neighbors(source)))]
+    while stack:
+        node,iterator=stack[-1]
+        try:nxt=next(iterator)
+        except StopIteration:
+            stack.pop();p=parent[node]
+            if p is not None:
+                subtree[p]+=subtree[node]
+                low[p]=min(low[p],low[node])
+                if low[node]>=discovered[p]:loss[p]=loss.get(p,0)+subtree[node]
+            continue
+        if nxt not in discovered:
+            clock+=1;discovered[nxt]=low[nxt]=clock;parent[nxt]=node
+            subtree[nxt]=int(m.grid[nxt[0]][nxt[1]]=='S')
+            stack.append((nxt,iter(neighbors(nxt))))
+        elif nxt!=parent[node]:low[node]=min(low[node],discovered[nxt])
+    reachable={node for node in discovered if m.grid[node[0]][node[1]]=='S'}
+    return reachable,loss
+
+
 def validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states: int = 10000) -> ValidationResult:
     m.validate()
+    return _validate_temporal(m, stocks, max_states=max_states)
+
+
+def _validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states: int = 10000) -> ValidationResult:
+    # Internal callers validate the immutable map once before considering candidates.
     if type(max_states) is not int or max_states <= 0:
         raise ValueError('max_states must be positive')
     ids, cells = set(), set()
@@ -149,6 +184,8 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
     m.validate()
     if type(beam_width) is not int or beam_width <= 0:
         raise ValueError('beam_width must be positive')
+    if type(max_validator_states) is not int or max_validator_states <= 0:
+        raise ValueError('max_validator_states must be positive')
     outlets = {f.id for f in m.facilities if f.type == 'OUTBOUND'}
     ids = set()
     for item in cargos:
@@ -197,7 +234,7 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
         return seen & set(cells)
     base = {port:accessible(pos, set()) for port,pos in inbound_ports.items()}
     weight_sum = weights.outbound + weights.depth + weights.blocking + weights.traffic
-    def breakdown(proposed, evidence):
+    def breakdown(proposed, evidence, summaries=None, added=None):
         distance = sum((len(ev.path)-1) / max_distance for ev in evidence) / len(proposed)
         mismatch = sum(abs(depth[s.cell] / max_depth - ranks[s.release_time]) for s in proposed) / len(proposed)
         occupied = {s.cell for s in proposed}
@@ -205,31 +242,58 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
         blocked = 0.0
         if total_demand:
             for port, amount in demand.items():
+                if amount == 0:continue
                 available_before = base[port] - occupied
                 if available_before:
-                    now = accessible(inbound_ports[port], occupied)
-                    blocked += amount / total_demand * len(available_before - now) / len(available_before)
+                    if summaries is None:
+                        missing=len(available_before-accessible(inbound_ports[port],occupied))
+                    else:
+                        reachable,impact=summaries[port]
+                        missing=len(available_before-reachable)+impact.get(added,0)
+                    blocked += amount / total_demand * missing / len(available_before)
         congestion = sum(traffic.get(s.cell, 0.0) for s in proposed) / len(proposed)
         return (('outbound',distance), ('depth',mismatch), ('blocking',blocked), ('traffic',congestion))
     beam: list[tuple[float, tuple[Stock, ...], tuple[Removal, ...]]] = [(0.0, (), ())]
     examined = 0
     for cargo in ordered:
         next_beam = []
-        for _, existing, _ in beam:
+        for _, existing, previous_evidence in beam:
             used = {s.cell for s in existing}
+            summaries={port:_storage_impact(m,pos,used) for port,pos in inbound_ports.items() if demand.get(port,0)>0}
+            # All existing cargo releases no earlier than the cargo currently
+            # inserted. If it can leave first, the existing verified sequence
+            # remains valid; a single reverse BFS supplies all such paths.
+            facility=next(f for f in m.facilities if f.id==cargo.outbound_port)
+            goal=(facility.row,facility.col)
+            parent={goal:None};queue=deque([goal])
+            while queue:
+                node=queue.popleft()
+                for nxt in m.neighbors(*node):
+                    if nxt in parent or nxt in used or m.grid[nxt[0]][nxt[1]] not in 'SA':continue
+                    parent[nxt]=node;queue.append(nxt)
+            has_equal_release=any(item.release_time==cargo.release_time for item in existing)
             for cell in cells:
                 if cell in used:
                     continue
                 examined += 1
                 proposed = existing + (Stock(cargo.cargo_id, cell, cargo.release_time, cargo.outbound_port),)
-                result = validate_temporal(m, proposed, max_states=max_validator_states)
-                if not result.valid:
+                if cell in parent:
+                    route=[];node=cell
+                    while node is not None:
+                        route.append(node);node=parent[node]
+                    evidence=(Removal(cargo.cargo_id,cargo.release_time,tuple(route)),)+previous_evidence
+                elif has_equal_release:
+                    # Equal-time goods can unblock one another in another order.
+                    result=_validate_temporal(m,proposed,max_states=max_validator_states)
+                    if not result.valid:continue
+                    evidence=result.evidence
+                else:
                     continue
-                parts = dict(breakdown(proposed, result.evidence))
+                parts = dict(breakdown(proposed, evidence, summaries, cell))
                 score = (weights.outbound * parts['outbound'] + weights.depth * parts['depth'] +
                          weights.blocking * parts['blocking'] + weights.traffic * parts['traffic']) / weight_sum
                 tie = tuple(sorted((s.cargo_id, s.cell) for s in proposed))
-                next_beam.append((score, tie, proposed, result.evidence))
+                next_beam.append((score, tie, proposed, evidence))
         next_beam.sort(key=lambda x: (x[0], x[1]))
         if not next_beam:
             raise PlanningError(f'bounded initial-layout search found no complete candidate after {cargo.cargo_id}; not an infeasibility proof')
@@ -291,7 +355,7 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
         raise ValueError('cargo is already in projected inventory')
     # Validate inputs, including duplicate cells and permanent-stock consistency,
     # without assuming the currently projected layout has a feasible sequence.
-    baseline = validate_temporal(m, projected, max_states=max_validator_states)
+    baseline = _validate_temporal(m, projected, max_states=max_validator_states)
     if not baseline.valid:
         return AllocationResult(None, None, (), (), 0, 'projected inventory failed validation: ' + baseline.reason)
     port = ports[inbound_port]
@@ -383,7 +447,7 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
                     break
             if not safe:
                 continue
-            validation = validate_temporal(m, updated, max_states=max_validator_states)
+            validation = _validate_temporal(m, updated, max_states=max_validator_states)
             if validation.valid:
                 return AllocationResult(cell, score, in_path, validation.evidence, checked, 'validated candidate', parts)
             search_limited |= validation.reason == 'search limit reached'

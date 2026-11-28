@@ -49,3 +49,22 @@ class InitialOptimizationOracleTests(unittest.TestCase):
             scores.append(((5-a[1])+(5-b[1]))/(2*MAP.rows*MAP.cols))
         self.assertAlmostEqual(result.score,min(scores))
         self.assertGreater(result.explored_candidates,1)
+
+class InitialEvidenceTests(unittest.TestCase):
+    def test_reused_evidence_remains_valid_for_equal_and_unequal_times(self):
+        import random
+        from gridfleet.storage import InitialCargo,optimize_initial
+        rng=random.Random(71)
+        for _ in range(40):
+            cargos=tuple(InitialCargo(str(i),rng.randrange(3),'out') for i in range(3))
+            result=optimize_initial(MAP,cargos,beam_width=8)
+            self.assertTrue(validate_temporal(MAP,result.stocks).valid)
+            stocks={x.cargo_id:x for x in result.stocks};occupied={x.cell for x in result.stocks}
+            self.assertEqual(len(result.evidence),3)
+            self.assertEqual([x.release_time for x in result.evidence],sorted(x.release_time for x in result.evidence))
+            for item in result.evidence:
+                stock=stocks.pop(item.cargo_id);occupied.remove(stock.cell)
+                self.assertEqual(item.path[0],stock.cell);self.assertEqual(item.path[-1],(1,5))
+                self.assertTrue(all(cell not in occupied for cell in item.path))
+                self.assertTrue(all(abs(a[0]-b[0])+abs(a[1]-b[1])==1 for a,b in zip(item.path,item.path[1:])))
+            self.assertFalse(stocks)
