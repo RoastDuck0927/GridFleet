@@ -86,3 +86,36 @@ class ChargerPathTests(unittest.TestCase):
         self.assertGreater(result.travel_energy_wh,0)
         self.assertIsNone(choose_charger_route(m,(1,4),Battery(500,25),ScenarioConfig(),start_time=5,
                                     estimated_waits={'c1':0,'c2':0}))
+
+class RuntimeEnergyTests(unittest.TestCase):
+    def test_piecewise_power_and_refusal_are_atomic(self):
+        from gridfleet.energy import EnergyMeter
+        from gridfleet.config import ScenarioConfig
+        meter=EnergyMeter(Battery(500,500),ScenarioConfig())
+        meter.transition('LOADED_MOVE',10)
+        meter.transition('WAIT',3610)
+        self.assertAlmostEqual(meter.battery.remaining_wh,500-10*10/3600-150)
+        previous=meter.battery
+        with self.assertRaises(ValueError):meter.advance_to(3620,minimum_remaining_wh=previous.remaining_wh-.001)
+        self.assertEqual(meter.battery,previous);self.assertEqual(meter.time,3610)
+        with self.assertRaises(ValueError):meter.transition('INVALID',3620)
+        self.assertEqual(meter.time,3610)
+
+    def test_overcharge_is_rejected_not_clamped(self):
+        from gridfleet.energy import EnergyMeter
+        from gridfleet.config import ScenarioConfig
+        meter=EnergyMeter(Battery(500,499),ScenarioConfig());meter.transition('CHARGING',0)
+        with self.assertRaises(ValueError):meter.advance_to(10)
+        self.assertEqual(meter.battery.remaining_wh,499);self.assertEqual(meter.time,0)
+
+class EnergyEventIntegrationTests(unittest.TestCase):
+    def test_wait_budget_failure_stops_event_before_time_advances(self):
+        from gridfleet.energy import EnergyMeter
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.events import EventEngine
+        meter=EnergyMeter(Battery(500,25.01),ScenarioConfig())
+        engine=EventEngine(lambda e,x:None,advance=lambda before,after:meter.advance_to(after,minimum_remaining_wh=25))
+        engine.schedule(10,0,'arrival');engine.start()
+        with self.assertRaises(ValueError):engine.step()
+        self.assertEqual(engine.status,'FAILED');self.assertEqual(engine.time,0)
+        self.assertEqual(meter.time,0);self.assertEqual(meter.battery.remaining_wh,25.01)

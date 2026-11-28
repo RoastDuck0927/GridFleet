@@ -188,3 +188,39 @@ def choose_charger_route(warehouse_map, start, battery: Battery, config, *, star
         if not isfinite(total):raise ValueError('charging estimate overflow')
         candidates.append(ChargerRoute(station.id,path,trajectory,travel,waiting,charge,total))
     return min(candidates,key=lambda x:(x.total_seconds,x.station_id)) if candidates else None
+
+class EnergyMeter:
+    """Logical-time power integration; station scheduling remains external."""
+    def __init__(self,battery: Battery,config,*,initial_time: float = 0):
+        from gridfleet.config import ScenarioConfig
+        if not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig) or battery.capacity_wh!=config.battery_capacity_wh:
+            raise ValueError('battery and energy configuration do not match')
+        at=_finite(initial_time,'initial_time')
+        if at<0:raise ValueError('initial time must be nonnegative')
+        self.battery=battery;self.config=config;self.time=at;self.state='IDLE'
+
+    def advance_to(self,at: float,*,minimum_remaining_wh: float = 0):
+        now=_finite(at,'time');minimum=_finite(minimum_remaining_wh,'minimum_remaining_wh')
+        if now<self.time or not 0<=minimum<=self.battery.capacity_wh:
+            raise ValueError('invalid time or safety minimum')
+        duration=now-self.time
+        powers={'IDLE':self.config.idle_power,'WAIT':self.config.idle_power,'TURN':self.config.idle_power,
+                'EMPTY_MOVE':self.config.empty_power,'LOADED_MOVE':self.config.loaded_power,
+                'LIFT':self.config.lift_drop_power,'DROP':self.config.lift_drop_power}
+        if self.state=='CHARGING':
+            next_battery=self.battery.charge(self.config.charging_power,duration)
+        else:
+            consumed=energy_for(powers[self.state],duration)
+            next_battery=self.battery.consume(consumed)
+        if next_battery.remaining_wh<minimum:
+            raise ValueError('energy would cross the current safety minimum')
+        self.battery=next_battery;self.time=now
+        return next_battery
+
+    def transition(self,state: str,at: float,*,minimum_remaining_wh: float = 0):
+        if state not in ('IDLE','WAIT','TURN','EMPTY_MOVE','LOADED_MOVE','LIFT','DROP','CHARGING'):
+            raise ValueError('unknown energy state')
+        # The caller must first establish station occupancy and safe charging
+        # transitions; this meter performs accounting, not scheduling.
+        self.advance_to(at,minimum_remaining_wh=minimum_remaining_wh)
+        self.state=state
