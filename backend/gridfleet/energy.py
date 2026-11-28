@@ -127,3 +127,9 @@ def select_charger(battery: Battery, options: tuple[ChargerOption,...], *,
         if not isfinite(total):raise ValueError('charging time overflow')
         candidates.append(ChargerChoice(option.id,travel,waiting,charge,total))
     return min(candidates,key=lambda x:(x.total_seconds,x.id)) if candidates else None
+
+
+def charge_required(battery: Battery, threshold: float = .2) -> bool:
+    value=_finite(threshold,'threshold')
+    if not 0<=value<=1:raise ValueError('invalid charge threshold')
+    return battery.soc<=value

@@ -53,3 +53,10 @@ class ChargerSelectionTests(unittest.TestCase):
         t=build_trajectory([(1,1),(1,2),(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=3)
         expected=(sum(s.profile.duration for s in t.segments)*100+3*10+2*200)/3600
         self.assertAlmostEqual(trajectory_energy(t,move_power_w=100,idle_power_w=10,operation_power_w=200,operation_seconds=2),expected)
+
+class ThresholdTests(unittest.TestCase):
+    def test_fixed_threshold_includes_boundary(self):
+        from gridfleet.energy import charge_required
+        self.assertTrue(charge_required(Battery(500,100)))
+        self.assertFalse(charge_required(Battery(500,101)))
+        with self.assertRaises(ValueError):charge_required(Battery(500,100),float('nan'))
