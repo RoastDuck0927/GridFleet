@@ -97,12 +97,23 @@ class StorageDropTransactionTests(unittest.TestCase):
         clock,cell=self.prepare();tx=WorldTransactions(clock)
         plan=tx.begin_storage_drop('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertEqual(clock.flow.inventory,{})
+        with self.assertRaises(ValueError):clock.flow.store('a',0)
+        with self.assertRaisesRegex(ValueError,'not eligible'):
+            clock.flow.convert_carried_to_crossdock('a',20,trajectory=None,table=None,battery=None,config=None,to_charger_wh=0,waiting_wh=0,charger_reachable=True)
         with self.assertRaises(ValueError):
             tx.complete_storage_drop('a','r',0,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         end=clock.meters['r'].config.drop_time;clock.advance(0,end,minimums={'r':30})
         tx.complete_storage_drop('a','r',end,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertEqual(clock.flow.inventory,{cell:'a'});self.assertEqual(clock.flow.carriers,{})
         self.assertEqual(clock.inventory.intervals[0].start,end);clock._check_inventory(end)
+    def test_drop_start_exception_restores_plan_and_pending_state(self):
+        from unittest.mock import patch
+        clock,cell=self.prepare();tx=WorldTransactions(clock);old=clock.table.get('r')
+        with patch.object(clock.meters['r'],'transition',side_effect=RuntimeError('injected failure')):
+            with self.assertRaises(RuntimeError):
+                tx.begin_storage_drop('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.table.get('r'),old);self.assertIsNone(clock.flow.records['a'].pending_drop_until)
+        self.assertEqual(clock.flow.carriers,{'r':'a'});clock.flow.validate()
     def test_storage_commit_exception_rolls_back_both_components(self):
         from unittest.mock import patch
         clock,cell=self.prepare();tx=WorldTransactions(clock)

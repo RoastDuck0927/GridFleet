@@ -122,7 +122,7 @@ class WorldTransactions:
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
-        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or flow.carriers.get(robot)!=cargo_id or cargo.reserved_cell is None or meter.state not in ('IDLE','WAIT'):
+        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or flow.carriers.get(robot)!=cargo_id or cargo.reserved_cell is None or cargo.pending_drop_until is not None or meter.state not in ('IDLE','WAIT'):
             raise ValueError('cargo or robot is not ready for storage')
         size=flow.map.cell_size_meters;cell=cargo.reserved_cell
         target=((cell[0]+.5)*size,(cell[1]+.5)*size);finish=at+config.drop_time
@@ -143,12 +143,14 @@ class WorldTransactions:
         half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
         half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
         proposal=table.propose_at_stop(robot,Trajectory((),target,at),at,half_row=half_row,half_col=half_col,locked_until=finish)
-        old_meter=deepcopy(meter.__dict__)
+        old_meter=deepcopy(meter.__dict__);old_flow=deepcopy(flow.__dict__)
         try:
             plan=table.commit_proposal(proposal);meter.transition('DROP',at)
+            cargo.pending_drop_until=finish;cargo.pending_drop_version=plan.version;flow.validate()
             return plan
         except Exception:
             table._plans[robot]=old_plan;meter.__dict__.clear();meter.__dict__.update(old_meter)
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise
 
     def complete_storage_drop(self,cargo_id,robot,at,*,expected_version,to_charger_wh,waiting_wh,charger_reachable):
@@ -158,21 +160,23 @@ class WorldTransactions:
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot];plan=table.get(robot);config=meter.config
-        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or cargo.reserved_cell is None or meter.state!='DROP' or at-meter.state_since!=config.drop_time:
+        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or cargo.reserved_cell is None or meter.state!='DROP' or at-meter.state_since!=config.drop_time or cargo.pending_drop_until!=at or cargo.pending_drop_version!=expected_version:
             raise ValueError('storage drop is not complete')
         cell=cargo.reserved_cell;size=flow.map.cell_size_meters;target=((cell[0]+.5)*size,(cell[1]+.5)*size)
         if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since or plan.trajectory.position_at(at)!=target or any(s.start_time<at and s.end_time>meter.state_since for s in plan.trajectory.segments):
             raise ValueError('storage drop reservation is absent, stale or unprotected')
         if not meter.battery.can_accept(0,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
             raise ValueError('energy budget does not permit completion')
-        trial_flow=deepcopy(flow);trial_flow.store(cargo_id,at)
+        def clear_pending(target_flow):
+            item=target_flow.records[cargo_id];item.pending_drop_until=None;item.pending_drop_version=None
+        trial_flow=deepcopy(flow);clear_pending(trial_flow);trial_flow.store(cargo_id,at)
         trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,at))
         for other in table.robot_ids()-{robot}:
             if (cargo_id,cell) in trial_timeline.conflicts(table.get(other).intervals,loaded=True):
                 raise ValueError('new pallet conflicts with an existing vehicle reservation')
         old_flow=deepcopy(flow.__dict__);old_timeline=deepcopy(timeline.__dict__)
         try:
-            flow.store(cargo_id,at);timeline.add(PalletInterval(cargo_id,cell,at));clock._check_inventory(at)
+            clear_pending(flow);flow.store(cargo_id,at);timeline.add(PalletInterval(cargo_id,cell,at));clock._check_inventory(at)
         except Exception:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             timeline.__dict__.clear();timeline.__dict__.update(old_timeline)

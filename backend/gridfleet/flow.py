@@ -39,6 +39,8 @@ class CargoRecord:
     pending_outbound_robot: str | None = None
     pending_outbound_until: float | None = None
     pending_outbound_version: int | None = None
+    pending_drop_until: float | None = None
+    pending_drop_version: int | None = None
     stored_at: float | None = None
     outbound_started: float | None = None
     departed_time: float | None = None
@@ -169,6 +171,9 @@ class CargoFlow:
                 if item.pending_outbound_robot in expected_busy or item.pending_outbound_robot in expected_carriers:
                     raise ValueError('robot has conflicting operation')
                 expected_busy[item.pending_outbound_robot]=cid
+            drop_pending=(item.pending_drop_until,item.pending_drop_version)
+            if any(v is not None for v in drop_pending) and (item.state!='CARRIED_INBOUND' or any(v is None for v in drop_pending)):
+                raise ValueError('invalid pending storage drop')
             if item.state=='CARRIED_INBOUND' and item.reserved_cell is None:
                 raise ValueError('inbound cargo lost its reservation')
             if item.stored_at is not None and (item.arrival_time is None or item.stored_at<item.arrival_time or item.stored_at>self.time):
@@ -348,7 +353,7 @@ class CargoFlow:
         from gridfleet.reservations import ReservationTable
         from gridfleet.config import ScenarioConfig
         self._time(at); cargo=self.records[cargo_id]
-        if cargo.state != 'CARRIED_INBOUND' or at < cargo.release_time or cargo.robot is None:
+        if cargo.state != 'CARRIED_INBOUND' or cargo.pending_drop_until is not None or at < cargo.release_time or cargo.robot is None:
             raise ValueError('carried cargo is not eligible for cross-docking')
         if self.carriers.get(cargo.robot) != cargo_id or self.reservations.get(cargo.reserved_cell) != cargo_id:
             raise ValueError('cargo ownership or storage reservation inconsistent')
@@ -392,7 +397,7 @@ class CargoFlow:
     def store(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         cell = cargo.reserved_cell
-        if cargo.state != 'CARRIED_INBOUND' or cell is None or self.reservations.get(cell) != cargo_id or cell in self.inventory:
+        if cargo.state != 'CARRIED_INBOUND' or cargo.pending_drop_until is not None or cell is None or self.reservations.get(cell) != cargo_id or cell in self.inventory:
             raise ValueError('cargo has no valid destination reservation')
         if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') or item.pending_robot is not None or item.pending_outbound_robot is not None for item in self.records.values()):
             raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
