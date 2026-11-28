@@ -23,4 +23,16 @@ Python 独立仿真核心 + FastAPI / WebSocket + SQLite / 本地文件；React 
 
 单次完整仿真（可选择 Hungarian 或最近空闲车策略）、2D 地图编辑与 3D 实体仿真、Excel 导入及 Mock 生成、运行控制、历史回放与结果导出。无批量对照实验、消融实验、真实设备控制、货物移库。
 
-当前阶段没有实现代码、安装命令或测试结果；性能与算法效果须在后续实现阶段验证。
+当前仅有 M0 工程基础；仿真及业务功能尚未实现，性能与算法效果须在后续实现阶段验证。
+
+## 开发环境（M0）
+
+需要 Python 3.12 和 [uv](https://docs.astral.sh/uv/)。在仓库根目录执行：
+
+```bash
+uv sync --locked --python 3.12
+uv run --locked gridfleet --help
+uv run --locked python -m unittest discover -s tests -v
+```
+
+当前 CLI 仅提供帮助和版本信息，尚不能运行仿真。各阶段进度、实际测试结果和限制见 [开发状态](docs/STATE.md)。
