@@ -1,0 +1,61 @@
+"""Temporal stationary-pallet occupancy, independent of traffic ownership.
+
+This is a validation primitive. Changes must be committed together with cargo
+and vehicle reservations by a future single-writer coordinator.
+"""
+from dataclasses import dataclass,replace
+from math import inf,isfinite
+from gridfleet.map import WarehouseMap
+from gridfleet.occupancy import CellInterval
+
+@dataclass(frozen=True)
+class PalletInterval:
+    cargo_id: str
+    cell: tuple[int,int]
+    start: float
+    end: float = inf
+
+class InventoryTimeline:
+    def __init__(self,warehouse_map: WarehouseMap):
+        warehouse_map.validate();self.map=warehouse_map;self._items=[];self.now=0.0
+    def advance_to(self,at: float):
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<self.now:
+            raise ValueError('inventory clock must be finite and monotonic')
+        self.now=float(at)
+    @property
+    def intervals(self):return tuple(self._items)
+    def add(self,item: PalletInterval):
+        if not isinstance(item,PalletInterval) or not isinstance(item.cargo_id,str) or not item.cargo_id:
+            raise ValueError('invalid pallet interval')
+        if not isinstance(item.cell,tuple) or len(item.cell)!=2 or any(type(x) is not int for x in item.cell):raise ValueError('invalid pallet cell')
+        r,c=item.cell
+        if not (0<=r<self.map.rows and 0<=c<self.map.cols) or self.map.grid[r][c]!='S':raise ValueError('pallet must occupy storage')
+        if isinstance(item.start,bool) or not isinstance(item.start,(int,float)) or not isfinite(item.start) or item.start<self.now:
+            raise ValueError('invalid interval start')
+        if isinstance(item.end,bool) or not isinstance(item.end,(int,float)) or item.end != inf:
+            raise ValueError('pallet occupancy can end only at an actual pickup')
+        for previous in self._items:
+            if previous.cargo_id==item.cargo_id:
+                raise ValueError('stored cargo cannot be stored again')
+            if previous.cell==item.cell and previous.start<item.end and item.start<previous.end:
+                raise ValueError('overlapping pallet position')
+        self._items.append(item)
+    def close_on_pickup(self,cargo_id: str,at: float):
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<0:raise ValueError('invalid pickup time')
+        if at!=self.now:raise ValueError('pickup must occur at current logical time')
+        matches=[i for i,x in enumerate(self._items) if x.cargo_id==cargo_id and x.start<at<x.end]
+        if len(matches)!=1:raise ValueError('no unique stationary pallet at pickup time')
+        idx=matches[0];self._items[idx]=replace(self._items[idx],end=float(at))
+    def conflicts(self,coverage: tuple[CellInterval,...], *, loaded: bool):
+        if type(loaded) is not bool:raise ValueError('loaded must be boolean')
+        found=set()
+        for vehicle in coverage:
+            if not isinstance(vehicle,CellInterval) or not isinstance(vehicle.cell,tuple) or len(vehicle.cell)!=2 or any(type(x) is not int for x in vehicle.cell) or not (0<=vehicle.cell[0]<self.map.rows and 0<=vehicle.cell[1]<self.map.cols):
+                raise ValueError('invalid vehicle cell')
+            if isinstance(vehicle.start,bool) or not isinstance(vehicle.start,(int,float)) or not isfinite(vehicle.start) or vehicle.start<0 or isinstance(vehicle.end,bool) or not isinstance(vehicle.end,(int,float)) or (not isfinite(vehicle.end) and vehicle.end!=inf) or vehicle.end<=vehicle.start:
+                raise ValueError('invalid vehicle occupancy')
+            if not loaded:continue
+            for pallet in self._items:
+                if vehicle.cell==pallet.cell and vehicle.start<pallet.end and pallet.start<vehicle.end:
+                    found.add((pallet.cargo_id,pallet.cell))
+        return tuple(sorted(found))
