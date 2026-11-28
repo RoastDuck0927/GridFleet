@@ -66,3 +66,40 @@ class IndependentGeometryTests(unittest.TestCase):
         table.commit('a',traj([(2,0),(2,1),(2,2),(2,3),(2,4)]))
         with self.assertRaises(ReservationConflict): table.commit('cross',traj([(0,2),(1,2),(2,2),(3,2),(4,2)]))
         with self.assertRaises(ReservationConflict): table.commit('follow',traj([(2,0),(2,1),(2,2)],start=1))
+
+class ProposalTests(unittest.TestCase):
+    def test_stale_version_is_rejected_without_mutation(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        old=traj([(1,0)]);table.commit('a',old)
+        first=table.propose_at_stop('a',traj([(1,0),(1,1)],start=0),0)
+        stale=table.propose_at_stop('a',traj([(1,0),(2,0)],start=0),0)
+        committed=table.commit_proposal(first)
+        with self.assertRaises(ReservationConflict):table.commit_proposal(stale)
+        self.assertEqual(table.get('a'),committed)
+    def test_commit_rechecks_new_static_occupancy(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        old=table.commit('a',traj([(1,0)]))
+        candidate=table.propose_at_stop('a',traj([(1,0),(1,1)],start=0),0)
+        with self.assertRaises(ReservationConflict):table.commit_proposal(candidate,blocked_cells={(1,1)})
+        self.assertEqual(table.get('a'),old)
+
+class ProposalIntegrityTests(unittest.TestCase):
+    def test_forged_or_replayed_proposal_rejected(self):
+        from dataclasses import replace
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table.commit('a',traj([(1,0)]))
+        candidate=table.propose_at_stop('a',traj([(1,0),(1,1)],start=0),0)
+        forged=replace(candidate,intervals=())
+        with self.assertRaises(ValueError):table.commit_proposal(forged)
+        table.commit_proposal(candidate)
+        with self.assertRaises(ValueError):table.commit_proposal(candidate)
+
+class ConcurrentProposalTests(unittest.TestCase):
+    def test_second_proposal_rechecks_other_robots(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table.commit('a',traj([(1,0)]));b_old=table.commit('b',traj([(1,2)]))
+        a=table.propose_at_stop('a',traj([(1,0),(1,1)],start=0),0)
+        b=table.propose_at_stop('b',traj([(1,2),(1,1)],start=0),0)
+        table.commit_proposal(a)
+        with self.assertRaises(ReservationConflict):table.commit_proposal(b)
+        self.assertEqual(table.get('b'),b_old)

@@ -1,6 +1,7 @@
 """Conservative cell-interval reservations; replacement only at a full stop."""
 from dataclasses import dataclass
 from math import isfinite
+from weakref import WeakValueDictionary
 from gridfleet.motion import Trajectory
 from gridfleet.occupancy import CellInterval, coverage
 
@@ -12,6 +13,15 @@ class ReservationPlan:
     intervals: tuple[CellInterval,...]
     effective_time: float
 
+@dataclass(frozen=True)
+class ReservationProposal:
+    robot_id: str
+    expected_version: int
+    trajectory: Trajectory
+    intervals: tuple[CellInterval,...]
+    effective_time: float
+    blocked_cells: frozenset[tuple[int,int]]
+
 class ReservationConflict(ValueError):
     pass
 
@@ -20,6 +30,7 @@ class ReservationTable:
         self.rows=rows; self.cols=cols; self.cell_size=cell_size
         self.half_row=half_row; self.half_col=half_col; self.time_buffer=time_buffer
         self._plans={}
+        self._pending=WeakValueDictionary()
 
     def get(self,robot_id): return self._plans.get(robot_id)
 
@@ -47,7 +58,7 @@ class ReservationTable:
         self._plans[robot_id]=result
         return result
 
-    def replace_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None):
+    def propose_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None):
         old=self._plans.get(robot_id)
         if old is None: raise ValueError('robot has no existing plan')
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<old.effective_time:
@@ -64,6 +75,22 @@ class ReservationTable:
                 for x in new if x.end>max(0,at-self.time_buffer)]
         combined=tuple(prefix+future)
         self._check(robot_id,combined,blocked_cells)
-        result=ReservationPlan(robot_id,old.version+1,trajectory,combined,at)
-        self._plans[robot_id]=result
+        proposal=ReservationProposal(robot_id,old.version,trajectory,combined,at,frozenset(blocked_cells))
+        self._pending[id(proposal)]=proposal
+        return proposal
+
+    def commit_proposal(self,proposal: ReservationProposal,*,blocked_cells=frozenset()):
+        if not isinstance(proposal,ReservationProposal) or self._pending.get(id(proposal)) is not proposal:
+            raise ValueError('proposal was not created by this reservation table')
+        old=self._plans.get(proposal.robot_id)
+        if old is None or old.version!=proposal.expected_version:
+            raise ReservationConflict('reservation version changed since proposal')
+        self._check(proposal.robot_id,proposal.intervals,proposal.blocked_cells|frozenset(blocked_cells))
+        result=ReservationPlan(proposal.robot_id,old.version+1,proposal.trajectory,proposal.intervals,proposal.effective_time)
+        self._plans[proposal.robot_id]=result
+        self._pending.pop(id(proposal),None)
         return result
+
+    def replace_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None):
+        proposal=self.propose_at_stop(robot_id,trajectory,at,blocked_cells=blocked_cells,half_row=half_row,half_col=half_col)
+        return self.commit_proposal(proposal,blocked_cells=blocked_cells)
