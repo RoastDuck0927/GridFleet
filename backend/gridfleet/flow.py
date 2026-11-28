@@ -163,6 +163,11 @@ class CargoFlow:
             raise ValueError('time must be finite and monotonic')
 
     @_checked
+    def advance_to(self, at: float):
+        """Advance at an engine-controlled event boundary; no events are invented."""
+        self._time(at);self.time=at
+
+    @_checked
     def arrive(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'NOT_ARRIVED' or at < cargo.arrival_time:
@@ -384,6 +389,25 @@ class CargoFlow:
         del self.reservations[cell]; del self.carriers[cargo.robot]
         cargo.robot = None; cargo.reserved_cell = None; cargo.cell = cell
         cargo.state = 'STORED'; cargo.stored_at = at; self.inventory[cell] = cargo_id; self.time = at
+
+    def ready_outbound(self, at: float):
+        """Return released, statically reachable cargo and real paths.
+
+        In-flight outbound cargo is conservatively treated as unresolved until
+        its traffic and physical clearance are integrated by the simulator.
+        """
+        from gridfleet.storage import _path
+        self.validate();self._time(at)
+        if at!=self.time:raise ValueError('readiness must use current logical time')
+        if any(item.state in ('CARRIED_OUTBOUND','AT_OUTBOUND') or item.pending_robot is not None for item in self.records.values()):
+            return ()
+        result=[]
+        for item in sorted(self.records.values(),key=lambda c:(c.release_time,c.cargo_id)):
+            if item.state!='STORED' or at<item.release_time:continue
+            outlet=next(f for f in self.map.facilities if f.id==item.outbound_port)
+            path=_path(self.map,item.cell,(outlet.row,outlet.col),set(self.inventory)-{item.cell})
+            if path is not None:result.append((item.cargo_id,path))
+        return tuple(result)
 
     @_checked
     def lift_outbound(self, cargo_id: str, robot: str, at: float):

@@ -252,3 +252,17 @@ class AtomicLiftConflictTests(unittest.TestCase):
         with self.assertRaises(ValueError):f.begin_reserved_crossdock_lift('a','r',10,**kw)
         self.assertEqual(table.get('r'),old);self.assertEqual(f.reservations[r.cell],'a')
         self.assertEqual(f.records['a'].state,'AT_INBOUND');self.assertFalse(f.busy_robots)
+
+class OutboundReadinessTests(unittest.TestCase):
+    def test_release_and_real_unblocking_are_required(self):
+        initial=(Stock('early',(1,4),1,'out'),Stock('late',(1,2),10,'out'))
+        w=Workload((),(Outbound('early',1,'out'),Outbound('late',10,'out')),('early','late'))
+        f=CargoFlow(MAP,w,initial,validate_temporal(MAP,initial))
+        self.assertEqual(f.ready_outbound(0),())
+        with self.assertRaises(ValueError):f.ready_outbound(10)
+        f.advance_to(1)
+        self.assertEqual([x[0] for x in f.ready_outbound(1)],['early'])
+        f.lift_outbound('early','r',1)
+        self.assertEqual(f.ready_outbound(1),())
+        f.deliver('early',2);f.depart('early',4);f.advance_to(10)
+        self.assertEqual([x[0] for x in f.ready_outbound(10)],['late'])
