@@ -67,3 +67,22 @@ class ConservativePowerTests(unittest.TestCase):
         choice=select_charger(Battery(500,100),(ChargerOption('c',3600,0,500,True),),
              empty_power_w=10,idle_power_w=100,reserve_fraction=0,target_soc=.9)
         self.assertEqual(choice.travel_energy_wh,100)
+
+class ChargerPathTests(unittest.TestCase):
+    def test_real_empty_path_and_wait_drive_station_choice(self):
+        from gridfleet.energy import choose_charger_route
+        from gridfleet.map import WarehouseMap
+        from gridfleet.config import ScenarioConfig
+        m=WarehouseMap.from_dict({'schemaVersion':1,'rows':3,'cols':5,'cellSizeMeters':1,
+            'grid':['IAAAO','ASSSA','CACAA'],
+            'facilities':[{'id':'i','row':0,'col':0,'type':'INBOUND'},
+              {'id':'o','row':0,'col':4,'type':'OUTBOUND'},
+              {'id':'c1','row':2,'col':0,'type':'CHARGING'},
+              {'id':'c2','row':2,'col':2,'type':'CHARGING'}]})
+        result=choose_charger_route(m,(1,4),Battery(500,100),ScenarioConfig(),start_time=5,
+                                    estimated_waits={'c1':0,'c2':2000})
+        self.assertEqual(result.station_id,'c1')
+        self.assertEqual(result.path[0],(1,4));self.assertEqual(result.path[-1],(2,0))
+        self.assertGreater(result.travel_energy_wh,0)
+        self.assertIsNone(choose_charger_route(m,(1,4),Battery(500,25),ScenarioConfig(),start_time=5,
+                                    estimated_waits={'c1':0,'c2':0}))

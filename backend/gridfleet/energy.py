@@ -137,3 +137,54 @@ def charge_required(battery: Battery, threshold: float = .2) -> bool:
     value=_finite(threshold,'threshold')
     if not 0<=value<=1:raise ValueError('invalid charge threshold')
     return battery.soc<=value
+
+@dataclass(frozen=True)
+class ChargerRoute:
+    station_id: str
+    path: tuple[tuple[int,int], ...]
+    trajectory: object
+    travel_energy_wh: float
+    waiting_energy_wh: float
+    charge_seconds: float
+    total_seconds: float
+
+
+def choose_charger_route(warehouse_map, start, battery: Battery, config, *, start_time: float,
+                         estimated_waits: dict[str,float]):
+    """Estimate reachable charger routes from actual empty-robot paths.
+
+    The result must still be traffic-reserved, with the waiting and energy
+    budget rechecked during execution; a path estimate is not a reservation.
+    """
+    from gridfleet.config import ScenarioConfig
+    from gridfleet.dstar import for_task
+    from gridfleet.motion import build_trajectory
+    if not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig) or battery.capacity_wh!=config.battery_capacity_wh:
+        raise ValueError('battery and robot configuration do not match')
+    warehouse_map.validate()
+    start_time=_finite(start_time,'start_time')
+    if start_time<0:raise ValueError('start_time must be nonnegative')
+    stations={f.id:f for f in warehouse_map.facilities if f.type=='CHARGING'}
+    if set(estimated_waits)!=set(stations):raise ValueError('waiting estimates must cover charging stations')
+    for wait in estimated_waits.values():
+        if isinstance(wait,bool) or not isinstance(wait,(int,float)) or not isfinite(wait) or wait<0:
+            raise ValueError('invalid estimated waiting time')
+    start_facilities={f.id for f in warehouse_map.facilities if (f.row,f.col)==start}
+    candidates=[]
+    for station in stations.values():
+        goal=(station.row,station.col)
+        planner=for_task(warehouse_map,start,goal,loaded=False,inventory=set(),
+                         allowed_facilities=frozenset(start_facilities|{station.id}))
+        path=planner.path()
+        if path is None:continue
+        trajectory=build_trajectory(path,cell_size=warehouse_map.cell_size_meters,acceleration=config.acceleration,
+             deceleration=config.deceleration,max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=start_time)
+        travel=trajectory_energy(trajectory,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+        waiting=energy_for(config.idle_power,estimated_waits[station.id])
+        if battery.remaining_wh<travel+waiting+config.energy_reserve*battery.capacity_wh:continue
+        arrival_energy=battery.remaining_wh-travel-waiting
+        charge=max(0.0,config.charge_target*battery.capacity_wh-arrival_energy)/config.charging_power*3600
+        total=(trajectory.end_time-start_time)+estimated_waits[station.id]+charge
+        if not isfinite(total):raise ValueError('charging estimate overflow')
+        candidates.append(ChargerRoute(station.id,path,trajectory,travel,waiting,charge,total))
+    return min(candidates,key=lambda x:(x.total_seconds,x.station_id)) if candidates else None
