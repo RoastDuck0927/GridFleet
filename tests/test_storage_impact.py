@@ -54,3 +54,46 @@ class OptimizedScoreTests(unittest.TestCase):
         parts=dict(result.score_breakdown)
         expected=sum(getattr(weights,k)*v for k,v in parts.items()) / sum((weights.outbound,weights.depth,weights.blocking,weights.traffic))
         self.assertAlmostEqual(result.score,expected)
+
+class DynamicImpactTests(unittest.TestCase):
+    def test_dynamic_score_matches_independent_flood_impact(self):
+        from collections import deque
+        from gridfleet.storage import InitialCargo,allocate_storage,DynamicWeights
+        from test_storage import MAP
+        weights=DynamicWeights(inbound=0,outbound=0,depth=0,blocking=1,traffic=0)
+        result=allocate_storage(MAP,InitialCargo('new',10,'out'),'in',(),weights=weights)
+        def flood(blocked):
+            q=deque([(0,0)]);seen={(0,0)}
+            while q:
+                r,c=q.popleft()
+                for nxt in ((r-1,c),(r+1,c),(r,c-1),(r,c+1)):
+                    if 0<=nxt[0]<MAP.rows and 0<=nxt[1]<MAP.cols and nxt not in seen and nxt not in blocked and MAP.grid[nxt[0]][nxt[1]] in 'SA':
+                        seen.add(nxt);q.append(nxt)
+            return {p for p in seen if MAP.grid[p[0]][p[1]]=='S'}
+        before=flood(set())-{result.cell};after=flood({result.cell})
+        expected=len(before-after)/len(before) if before else 0
+        self.assertEqual(result.score,expected)
+        self.assertEqual(dict(result.score_breakdown)['blocking'],expected)
+
+class DynamicPathOracleTests(unittest.TestCase):
+    def test_generated_candidates_use_shortest_independent_paths(self):
+        from collections import deque
+        from gridfleet.storage import InitialCargo,Stock,allocate_storage,validate_temporal
+        from test_storage import MAP
+        def distance(start,goal,blocked):
+            q=deque([(start,0)]);seen={start}
+            while q:
+                p,d=q.popleft()
+                if p==goal:return d
+                r,c=p
+                for n in ((r-1,c),(r+1,c),(r,c-1),(r,c+1)):
+                    if 0<=n[0]<MAP.rows and 0<=n[1]<MAP.cols and n not in seen and n not in blocked and (n==goal or MAP.grid[n[0]][n[1]] in 'SA'):
+                        seen.add(n);q.append((n,d+1))
+            return None
+        for stocks in ((),(Stock('p',(1,2),5,'out'),),(Stock('p',(1,4),5,'out'),)):
+            if not validate_temporal(MAP,stocks).valid:continue
+            result=allocate_storage(MAP,InitialCargo('new',1,'out'),'in',stocks)
+            if result.cell is None:continue
+            self.assertEqual(len(result.inbound_path)-1,distance((0,0),result.cell,{s.cell for s in stocks}))
+            expected=distance(result.cell,(1,5),set())/(MAP.rows*MAP.cols)
+            self.assertAlmostEqual(dict(result.score_breakdown)['outbound'],expected)

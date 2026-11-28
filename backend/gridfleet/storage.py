@@ -381,16 +381,8 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
     traffic=traffic_cost if traffic_cost is not None else {}
     if not isinstance(traffic,dict) or any(not isinstance(cell,tuple) or len(cell)!=2 or any(type(i) is not int for i in cell) or not (0<=cell[0]<m.rows and 0<=cell[1]<m.cols) or isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) or not 0<=v<=1 for cell,v in traffic.items()):
         raise ValueError('invalid traffic cost')
-    def reachable_storage(source, blocked):
-        seen={source}; queue=deque([source]); found=set()
-        while queue:
-            node=queue.popleft()
-            for nxt in m.neighbors(*node):
-                if nxt in seen or nxt in blocked or m.grid[nxt[0]][nxt[1]] not in 'SA':continue
-                seen.add(nxt);queue.append(nxt)
-                if m.grid[nxt[0]][nxt[1]]=='S':found.add(nxt)
-        return found
-    before={port:reachable_storage(pos,occupied) for port,pos in inbound_ports.items()}
+    summaries={port:_storage_impact(m,pos,occupied) for port,pos in inbound_ports.items() if demand.get(port,0)>0}
+    before={port:summary[0] for port,summary in summaries.items()}
     aisle=[(r,c) for r,row in enumerate(m.grid) for c,kind in enumerate(row) if kind=='A']
     depths={pos:0 for pos in aisle};q=deque(aisle)
     while q:
@@ -403,28 +395,41 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
     release_rank=releases.index(cargo.release_time)/max(1,len(releases)-1)
     normalizer=max(1,m.rows*m.cols)
     weight_sum=weights.inbound+weights.outbound+weights.depth+weights.blocking+weights.traffic
+    def search_tree(root, blocked):
+        parents={root:None};queue=deque([root])
+        while queue:
+            node=queue.popleft()
+            for nxt in m.neighbors(*node):
+                if nxt in parents or nxt in blocked or m.grid[nxt[0]][nxt[1]] not in 'SA':continue
+                parents[nxt]=node;queue.append(nxt)
+        return parents
+    incoming_tree=search_tree(start,occupied)
+    outgoing_tree=search_tree((outlet.row,outlet.col),set())
+    def backtrace(tree, cell):
+        result=[]
+        while cell is not None:
+            result.append(cell);cell=tree[cell]
+        return tuple(result)
     ranked = []
     for r, row in enumerate(m.grid):
         for c, kind in enumerate(row):
             cell = (r,c)
             if kind != 'S' or cell in occupied:
                 continue
-            in_path = _path(m, start, cell, occupied)
-            if in_path is None:
+            if cell not in incoming_tree or cell not in outgoing_tree:
                 continue
+            in_path=tuple(reversed(backtrace(incoming_tree,cell)))
             # Empty-map output estimate is a ranking heuristic, not a rejection
             # based on present temporary blocking.
-            out_path = _path(m, cell, (outlet.row,outlet.col), set())
-            if out_path is None:
-                continue
+            out_path=backtrace(outgoing_tree,cell)
             if cell not in depths:continue
             block=0.0; total_demand=sum(demand.values())
             if total_demand:
                 for id,amount in demand.items():
+                    if amount==0:continue
                     previous=before[id]-{cell}
                     if previous:
-                        after=reachable_storage(inbound_ports[id],occupied|{cell})
-                        block+=amount/total_demand*len(previous-after)/len(previous)
+                        block+=amount/total_demand*summaries[id][1].get(cell,0)/len(previous)
             parts=(('inbound',(len(in_path)-1)/normalizer),('outbound',(len(out_path)-1)/normalizer),
                    ('depth',abs(depths[cell]/max_depth-release_rank)),('blocking',block),('traffic',traffic.get(cell,0.0)))
             values=dict(parts)
