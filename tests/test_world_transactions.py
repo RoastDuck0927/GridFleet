@@ -165,3 +165,41 @@ class OutboundDeliveryTransactionTests(unittest.TestCase):
                 tx.begin_delivery_drop('a','r',at,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
         self.assertEqual(clock.table.get('r'),old);self.assertIsNone(clock.flow.records['a'].pending_delivery_until)
         self.assertEqual(clock.flow.carriers,{'r':'a'});clock.flow.validate()
+
+class InboundLiftTransactionTests(unittest.TestCase):
+    def test_inbound_lift_move_and_storage_use_real_trajectory(self):
+        from gridfleet.workload import Inbound
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',20,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        flow.arrive('a',0);flow.admit('in',0);cell=flow.reserve('a',0).cell
+        route=for_task(MAP,(0,0),cell,loaded=True,inventory=set(),allowed_facilities=frozenset({'in'})).path()
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start):return build_trajectory(path,cell_size=1,acceleration=conf.acceleration,deceleration=conf.deceleration,max_speed=conf.max_speed,direction_change_time=conf.direction_change_time,start_time=start)
+        table.commit('r',build([(0,0)],0));meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));tx=WorldTransactions(clock)
+        move=build(route,conf.lift_time);trajectory=Trajectory(move.segments,move.initial,0)
+        charge_route=for_task(MAP,cell,(1,0),loaded=False,inventory=set(),allowed_facilities=frozenset({'charge'})).path()
+        charge=trajectory_energy(build(charge_route,0),move_power_w=conf.empty_power,idle_power_w=conf.idle_power)
+        from unittest.mock import patch
+        old_plan=table.get('r')
+        with patch.object(meter,'transition',side_effect=RuntimeError('injected failure')):
+            with self.assertRaises(RuntimeError):
+                tx.begin_inbound_lift('a','r',0,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(table.get('r'),old_plan);self.assertEqual(flow.busy_robots,{})
+        plan=tx.begin_inbound_lift('a','r',0,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(flow.inbound_active['in'],'a');self.assertEqual(flow.busy_robots,{'r':'a'})
+        with self.assertRaises(ValueError):flow.lift_inbound('a','r',0)
+        with self.assertRaises(ValueError):clock.advance(0,conf.lift_time+1,minimums={'r':0})
+        clock.advance(0,conf.lift_time,minimums={'r':25+charge})
+        tx.complete_inbound_lift('a','r',conf.lift_time,expected_version=plan.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertIsNone(flow.inbound_active['in']);self.assertEqual(flow.carriers,{'r':'a'})
+        now=conf.lift_time
+        for segment in move.segments:
+            if segment.start_time>now:
+                meter.transition('WAIT',now);clock.advance(now,segment.start_time,minimums={'r':25+charge});now=segment.start_time
+            meter.transition('LOADED_MOVE',now);clock.advance(now,segment.end_time,minimums={'r':25+charge});now=segment.end_time
+        meter.transition('IDLE',now)
+        drop=tx.begin_storage_drop('a','r',now,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        end=now+conf.drop_time;clock.advance(now,end,minimums={'r':25+charge})
+        tx.complete_storage_drop('a','r',end,expected_version=drop.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(flow.inventory,{cell:'a'});self.assertEqual(clock.inventory.intervals[0].start,end)

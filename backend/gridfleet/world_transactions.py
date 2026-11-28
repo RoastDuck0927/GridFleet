@@ -69,7 +69,7 @@ class WorldTransactions:
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
-        if cargo.state!='STORED' or at<cargo.release_time or meter.state!='LIFT' or at-meter.state_since<config.lift_time or cargo.pending_outbound_robot!=robot or cargo.pending_outbound_until!=at or cargo.pending_outbound_version!=expected_version:
+        if cargo.state!='STORED' or at<cargo.release_time or meter.state!='LIFT' or at<meter.state_since+config.lift_time or cargo.pending_outbound_robot!=robot or cargo.pending_outbound_until!=at or cargo.pending_outbound_version!=expected_version:
             raise ValueError('cargo release or atomic lift duration not satisfied')
         plan=table.get(robot)
         if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since:
@@ -160,7 +160,7 @@ class WorldTransactions:
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot];plan=table.get(robot);config=meter.config
-        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or cargo.reserved_cell is None or meter.state!='DROP' or at-meter.state_since!=config.drop_time or cargo.pending_drop_until!=at or cargo.pending_drop_version!=expected_version:
+        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or cargo.reserved_cell is None or meter.state!='DROP' or at!=meter.state_since+config.drop_time or cargo.pending_drop_until!=at or cargo.pending_drop_version!=expected_version:
             raise ValueError('storage drop is not complete')
         cell=cargo.reserved_cell;size=flow.map.cell_size_meters;target=((cell[0]+.5)*size,(cell[1]+.5)*size)
         if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since or plan.trajectory.position_at(at)!=target or any(s.start_time<at and s.end_time>meter.state_since for s in plan.trajectory.segments):
@@ -219,7 +219,7 @@ class WorldTransactions:
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot];plan=table.get(robot);config=meter.config
-        if cargo.state!='CARRIED_OUTBOUND' or cargo.robot!=robot or meter.state!='DROP' or at-meter.state_since!=config.drop_time or cargo.pending_delivery_until!=at or cargo.pending_delivery_version!=expected_version:
+        if cargo.state!='CARRIED_OUTBOUND' or cargo.robot!=robot or meter.state!='DROP' or at!=meter.state_since+config.drop_time or cargo.pending_delivery_until!=at or cargo.pending_delivery_version!=expected_version:
             raise ValueError('delivery drop is not complete')
         outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);size=flow.map.cell_size_meters
         target=((outlet.row+.5)*size,(outlet.col+.5)*size)
@@ -233,6 +233,71 @@ class WorldTransactions:
         old_flow=deepcopy(flow.__dict__)
         try:
             clear_pending(flow);flow.deliver(cargo_id,at)
+        except Exception:
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
+            raise
+
+    def begin_inbound_lift(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
+        """Reserve a loaded path before lifting inbound cargo for storage."""
+        from gridfleet.motion import Trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters or not isinstance(trajectory,Trajectory):raise ValueError('world clock, robot or trajectory mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
+        if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or cargo.reserved_cell is None:
+            raise ValueError('inbound cargo has no available storage reservation')
+        if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or meter.state not in ('IDLE','WAIT'):
+            raise ValueError('robot is not idle and empty')
+        source=next(f for f in flow.map.facilities if f.id==cargo.inbound_port);size=flow.map.cell_size_meters
+        origin=((source.row+.5)*size,(source.col+.5)*size);cell=cargo.reserved_cell
+        target=((cell[0]+.5)*size,(cell[1]+.5)*size);finish=at+config.lift_time
+        validate_kinematics(trajectory,config)
+        if trajectory.start_time!=at or trajectory.initial!=origin or trajectory.position_at(trajectory.end_time)!=target or not trajectory.segments or trajectory.segments[0].start_time<finish:
+            raise ValueError('trajectory must wait for lift and end at reserved storage')
+        forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row) if k=='X' or (k in 'IOC' and (r,c)!=(source.row,source.col))}
+        forbidden.update(cell for cell,owner in flow.reservations.items() if owner!=cargo_id)
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden,half_row=half_row,half_col=half_col,locked_until=finish)
+        future=tuple(CellInterval(x.cell,max(finish,x.start),x.end) for x in proposal.intervals if x.end>finish)
+        if timeline.conflicts(future,loaded=True):raise ValueError('loaded path intersects projected inventory')
+        lift_wh=energy_for(config.lift_drop_power,config.lift_time)
+        travel_wh=trajectory_energy(trajectory,move_power_w=config.loaded_power,idle_power_w=config.idle_power,operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not meter.battery.can_accept(lift_wh+travel_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit inbound task')
+        old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__);old_meter=deepcopy(meter.__dict__)
+        try:
+            plan=table.commit_proposal(proposal,blocked_cells=forbidden);meter.transition('LIFT',at)
+            cargo.pending_inbound_robot=robot;cargo.pending_inbound_until=finish;cargo.pending_inbound_version=plan.version
+            flow.busy_robots[robot]=cargo_id;flow.validate()
+            return plan
+        except Exception:
+            table._plans[robot]=old_plan;flow.__dict__.clear();flow.__dict__.update(old_flow)
+            meter.__dict__.clear();meter.__dict__.update(old_meter)
+            raise
+
+    def complete_inbound_lift(self,cargo_id,robot,at,*,expected_version,to_charger_wh,waiting_wh,charger_reachable):
+        """Complete protected inbound lift and transfer custody to the robot."""
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];plan=table.get(robot);config=meter.config
+        if cargo.state!='AT_INBOUND' or cargo.pending_inbound_robot!=robot or cargo.pending_inbound_until!=at or cargo.pending_inbound_version!=expected_version or meter.state!='LIFT' or at!=meter.state_since+config.lift_time:
+            raise ValueError('inbound lift is not complete')
+        if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since:
+            raise ValueError('inbound lift reservation is absent, stale or unprotected')
+        future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in plan.intervals if x.end>at)
+        if timeline.conflicts(future,loaded=True):raise ValueError('loaded path intersects projected inventory')
+        travel_wh=trajectory_energy(plan.trajectory,move_power_w=config.loaded_power,idle_power_w=config.idle_power,operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not meter.battery.can_accept(travel_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit inbound task')
+        def clear_pending(target_flow):
+            item=target_flow.records[cargo_id];item.pending_inbound_robot=None;item.pending_inbound_until=None;item.pending_inbound_version=None
+            del target_flow.busy_robots[robot]
+        trial=deepcopy(flow);clear_pending(trial);trial.lift_inbound(cargo_id,robot,at)
+        old_flow=deepcopy(flow.__dict__)
+        try:
+            clear_pending(flow);flow.lift_inbound(cargo_id,robot,at)
         except Exception:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise

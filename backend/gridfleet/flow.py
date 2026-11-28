@@ -36,6 +36,9 @@ class CargoRecord:
     pending_robot: str | None = None
     pending_until: float | None = None
     pending_plan_version: int | None = None
+    pending_inbound_robot: str | None = None
+    pending_inbound_until: float | None = None
+    pending_inbound_version: int | None = None
     pending_outbound_robot: str | None = None
     pending_outbound_until: float | None = None
     pending_outbound_version: int | None = None
@@ -167,6 +170,13 @@ class CargoFlow:
                 if item.pending_robot in expected_busy or item.pending_robot in expected_carriers:
                     raise ValueError('robot has conflicting operation')
                 expected_busy[item.pending_robot]=cid
+            inbound_pending=(item.pending_inbound_robot,item.pending_inbound_until,item.pending_inbound_version)
+            if any(v is not None for v in inbound_pending):
+                if item.state!='AT_INBOUND' or item.reserved_cell is None or any(v is None for v in inbound_pending):
+                    raise ValueError('invalid pending inbound lift')
+                if item.pending_inbound_robot in expected_busy or item.pending_inbound_robot in expected_carriers:
+                    raise ValueError('robot has conflicting operation')
+                expected_busy[item.pending_inbound_robot]=cid
             outbound_pending=(item.pending_outbound_robot,item.pending_outbound_until,item.pending_outbound_version)
             if any(v is not None for v in outbound_pending):
                 if item.state!='STORED' or any(v is None for v in outbound_pending):
@@ -280,7 +290,7 @@ class CargoFlow:
     @_checked
     def lift_inbound(self, cargo_id: str, robot: str, at: float, *, cross_dock: bool = False):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'AT_INBOUND' or cargo.pending_robot is not None or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
+        if cargo.state != 'AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
             raise ValueError('cargo or robot unavailable')
         if cross_dock and at < cargo.release_time:
             raise ValueError('cross-dock before release')
@@ -301,7 +311,7 @@ class CargoFlow:
         from gridfleet.motion import Trajectory,validate_kinematics
         from gridfleet.reservations import ReservationTable
         self._time(at);cargo=self.records[cargo_id]
-        if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.reserved_cell is None or at<cargo.release_time:
+        if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or cargo.reserved_cell is None or at<cargo.release_time:
             raise ValueError('cargo is not eligible for reserved cross-docking')
         if not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
             raise ValueError('robot is unavailable')
