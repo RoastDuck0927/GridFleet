@@ -5,6 +5,7 @@ that the complete simulation can execute. No runtime inventory is moved here.
 """
 from __future__ import annotations
 from collections import deque
+from bisect import insort
 from dataclasses import dataclass
 from math import isfinite
 
@@ -234,9 +235,16 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
         return seen & set(cells)
     base = {port:accessible(pos, set()) for port,pos in inbound_ports.items()}
     weight_sum = weights.outbound + weights.depth + weights.blocking + weights.traffic
-    def breakdown(proposed, evidence, summaries=None, added=None):
-        distance = sum((len(ev.path)-1) / max_distance for ev in evidence) / len(proposed)
-        mismatch = sum(abs(depth[s.cell] / max_depth - ranks[s.release_time]) for s in proposed) / len(proposed)
+    def breakdown(proposed, evidence, summaries=None, added=None, totals=None):
+        if totals is None:
+            distance=sum((len(ev.path)-1) / max_distance for ev in evidence) / len(proposed)
+            mismatch=sum(abs(depth[s.cell] / max_depth-ranks[s.release_time]) for s in proposed) / len(proposed)
+            congestion=sum(traffic.get(s.cell,0.0) for s in proposed) / len(proposed)
+        else:
+            current=proposed[-1]
+            distance=(totals[0]+(len(evidence[0].path)-1)/max_distance)/len(proposed)
+            mismatch=(totals[1]+abs(depth[current.cell]/max_depth-ranks[current.release_time]))/len(proposed)
+            congestion=(totals[2]+traffic.get(current.cell,0.0))/len(proposed)
         occupied = {s.cell for s in proposed}
         total_demand = sum(demand.values())
         blocked = 0.0
@@ -251,7 +259,6 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                         reachable,impact=summaries[port]
                         missing=len(available_before-reachable)+impact.get(added,0)
                     blocked += amount / total_demand * missing / len(available_before)
-        congestion = sum(traffic.get(s.cell, 0.0) for s in proposed) / len(proposed)
         return (('outbound',distance), ('depth',mismatch), ('blocking',blocked), ('traffic',congestion))
     beam: list[tuple[float, tuple[Stock, ...], tuple[Removal, ...]]] = [(0.0, (), ())]
     examined = 0
@@ -259,6 +266,9 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
         next_beam = []
         for _, existing, previous_evidence in beam:
             used = {s.cell for s in existing}
+            totals=(sum((len(ev.path)-1)/max_distance for ev in previous_evidence),
+                    sum(abs(depth[item.cell]/max_depth-ranks[item.release_time]) for item in existing),
+                    sum(traffic.get(item.cell,0.0) for item in existing))
             summaries={port:_storage_impact(m,pos,used) for port,pos in inbound_ports.items() if demand.get(port,0)>0}
             # All existing cargo releases no earlier than the cargo currently
             # inserted. If it can leave first, the existing verified sequence
@@ -277,7 +287,9 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                     continue
                 examined += 1
                 proposed = existing + (Stock(cargo.cargo_id, cell, cargo.release_time, cargo.outbound_port),)
+                fast_totals=None
                 if cell in parent:
+                    fast_totals=totals
                     route=[];node=cell
                     while node is not None:
                         route.append(node);node=parent[node]
@@ -289,12 +301,14 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                     evidence=result.evidence
                 else:
                     continue
-                parts = dict(breakdown(proposed, evidence, summaries, cell))
+                parts = dict(breakdown(proposed, evidence, summaries, cell, fast_totals))
                 score = (weights.outbound * parts['outbound'] + weights.depth * parts['depth'] +
                          weights.blocking * parts['blocking'] + weights.traffic * parts['traffic']) / weight_sum
                 tie = tuple(sorted((s.cargo_id, s.cell) for s in proposed))
-                next_beam.append((score, tie, proposed, evidence))
-        next_beam.sort(key=lambda x: (x[0], x[1]))
+                # Keep only the best beam entries as candidates arrive; the
+                # ordering is exactly the same as sorting all candidates.
+                insort(next_beam,(score,tie,proposed,evidence))
+                if len(next_beam)>beam_width:next_beam.pop()
         if not next_beam:
             raise PlanningError(f'bounded initial-layout search found no complete candidate after {cargo.cargo_id}; not an infeasibility proof')
         beam = [(score, proposed, evidence) for score, _, proposed, evidence in next_beam[:beam_width]]

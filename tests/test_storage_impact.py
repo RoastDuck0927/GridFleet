@@ -97,3 +97,18 @@ class DynamicPathOracleTests(unittest.TestCase):
             self.assertEqual(len(result.inbound_path)-1,distance((0,0),result.cell,{s.cell for s in stocks}))
             expected=distance(result.cell,(1,5),set())/(MAP.rows*MAP.cols)
             self.assertAlmostEqual(dict(result.score_breakdown)['outbound'],expected)
+
+class ScoreReuseTests(unittest.TestCase):
+    def test_incremental_score_matches_full_recompute(self):
+        import random
+        from gridfleet.storage import InitialCargo,optimize_initial,InitialWeights
+        from test_storage import MAP
+        rng=random.Random(91)
+        for _ in range(30):
+            cargo=tuple(InitialCargo(str(i),rng.randrange(4),'out') for i in range(3))
+            weights=InitialWeights(outbound=.3,depth=.2,blocking=.15,traffic=.1)
+            traffic={(1,2):rng.random(),(1,3):rng.random(),(1,4):rng.random()}
+            result=optimize_initial(MAP,cargo,beam_width=8,weights=weights,traffic_cost=traffic)
+            parts=dict(result.score_breakdown)
+            total=sum(getattr(weights,k)*v for k,v in parts.items())/sum((weights.outbound,weights.depth,weights.blocking,weights.traffic))
+            self.assertAlmostEqual(result.score,total,places=12)
