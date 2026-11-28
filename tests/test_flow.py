@@ -67,3 +67,25 @@ class ReservationSafetyTests(unittest.TestCase):
         with self.assertRaises(ValueError): f.lift_inbound('a','r',10,cross_dock=True)
         self.assertEqual(f.reservations[result.cell],'a')
         self.assertEqual(f.records['a'].state,'AT_INBOUND')
+
+class OutboundOccupancyTests(unittest.TestCase):
+    def test_in_transit_outbound_causes_wait_not_rejection(self):
+        f=FlowTests().make(); f.arrive('a',0); f.arrive('b',0); f.admit('in',0)
+        f.lift_inbound('a','r',10,cross_dock=True); f.admit('in',10)
+        with self.assertRaisesRegex(ValueError,'occupancy is unresolved'): f.reserve('b',10)
+        with self.assertRaisesRegex(ValueError,'occupancy is unresolved'): f.reject_if_no_storage('b',10)
+        self.assertEqual(f.records['b'].state,'AT_INBOUND')
+        f.deliver('a',10); f.depart('a',12)
+        self.assertIsNotNone(f.reserve('b',12).cell)
+
+class UnloadChecksTests(unittest.TestCase):
+    def test_unload_waits_on_unresolved_outbound_and_keeps_cargo(self):
+        f=FlowTests().make(); f.arrive('a',0); f.arrive('b',0); f.admit('in',0)
+        f.reserve('a',0); f.lift_inbound('a','r1',0); f.admit('in',0)
+        f.lift_inbound('b','r2',20,cross_dock=True)
+        with self.assertRaisesRegex(ValueError,'occupancy is unresolved'): f.store('a',20)
+        self.assertEqual(f.records['a'].state,'CARRIED_INBOUND')
+        self.assertEqual(f.carriers['r1'],'a')
+        self.assertIn(f.records['a'].reserved_cell, f.reservations)
+        f.deliver('b',20); f.depart('b',22); f.store('a',22)
+        self.assertEqual(f.records['a'].state,'STORED')

@@ -92,3 +92,35 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(layout.score,0)
         self.assertEqual(dict(layout.score_breakdown)['traffic'],0)
         with self.assertRaises(ValueError): InitialWeights(outbound=0,depth=0,blocking=0,traffic=0)
+
+class TwentyCandidateTests(unittest.TestCase):
+    def test_searches_past_first_twenty_rejected_candidates(self):
+        from gridfleet.storage import allocate_storage
+        data={'schemaVersion':1,'rows':3,'cols':27,'cellSizeMeters':1,
+              'grid':['IC'+'X'*25, 'A'+'S'*25+'X', 'O'+'X'*23+'S'+'XX'],
+              'facilities':[{'id':'i','row':0,'col':0,'type':'INBOUND'},
+                            {'id':'c','row':0,'col':1,'type':'CHARGING'},
+                            {'id':'o','row':2,'col':0,'type':'OUTBOUND'}]}
+        m=WarehouseMap.from_dict(data)
+        prior=(Stock('earlier',(1,25),1,'o'),)
+        result=allocate_storage(m,InitialCargo('new',10,'o'),'i',prior,batch_size=20)
+        self.assertEqual(result.cell,(2,24))
+        self.assertGreater(result.checked,20)
+        self.assertTrue(validate_temporal(m,prior+(Stock('new',result.cell,10,'o'),)).valid)
+
+class ProtectedTransitTests(unittest.TestCase):
+    def test_new_drop_preserves_route_to_existing_reservation(self):
+        from gridfleet.storage import allocate_storage, ProtectedInbound
+        data={'schemaVersion':1,'rows':3,'cols':27,'cellSizeMeters':1,
+              'grid':['IC'+'X'*25,'A'+'S'*25+'X','O'+'X'*23+'S'+'XX'],
+              'facilities':[{'id':'i','row':0,'col':0,'type':'INBOUND'},
+                            {'id':'c','row':0,'col':1,'type':'CHARGING'},
+                            {'id':'o','row':2,'col':0,'type':'OUTBOUND'}]}
+        m=WarehouseMap.from_dict(data)
+        projected=(Stock('prior',(1,25),10,'o'),)
+        unprotected=allocate_storage(m,InitialCargo('new',1,'o'),'i',projected)
+        protected=allocate_storage(m,InitialCargo('new',1,'o'),'i',projected,
+                  protected_inbounds=(ProtectedInbound('prior','i',(1,25)),))
+        self.assertEqual(unprotected.cell,(1,1))
+        self.assertEqual(protected.cell,(2,24))
+        self.assertGreater(protected.checked,20)

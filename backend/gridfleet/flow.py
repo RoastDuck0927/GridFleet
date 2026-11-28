@@ -96,6 +96,10 @@ class CargoFlow:
 
     def _allocation(self, cargo: CargoRecord):
         from gridfleet.storage import InitialCargo, ProtectedInbound, allocate_storage
+        # Until the traffic layer can account for a carried outbound pallet's
+        # complete trajectory, it cannot be treated as already clear.
+        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') for item in self.records.values()):
+            raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
         projected = []
         protected = []
         for item in self.records.values():
@@ -151,6 +155,23 @@ class CargoFlow:
         cell = cargo.reserved_cell
         if cargo.state != 'CARRIED_INBOUND' or cell is None or self.reservations.get(cell) != cargo_id or cell in self.inventory:
             raise ValueError('cargo has no valid destination reservation')
+        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') for item in self.records.values()):
+            raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
+        from gridfleet.storage import _path, validate_temporal
+        projected = []
+        for item in self.records.values():
+            dest = item.cell if item.state == 'STORED' else item.reserved_cell
+            if dest is not None:
+                projected.append(Stock(item.cargo_id, dest, item.release_time, item.outbound_port))
+        checked = validate_temporal(self.map, tuple(projected))
+        if not checked.valid:
+            raise ValueError('unload revalidation failed: ' + checked.reason)
+        occupied = {item.cell for item in projected}
+        for item in self.records.values():
+            if item.reserved_cell is not None and item.cargo_id != cargo_id:
+                source = next(f for f in self.map.facilities if f.id == item.inbound_port)
+                if _path(self.map, (source.row, source.col), item.reserved_cell, occupied - {item.reserved_cell}) is None:
+                    raise ValueError('unload would block a pending inbound path')
         del self.reservations[cell]; del self.carriers[cargo.robot]
         cargo.robot = None; cargo.reserved_cell = None; cargo.cell = cell
         cargo.state = 'STORED'; self.inventory[cell] = cargo_id; self.time = at
