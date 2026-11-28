@@ -119,3 +119,21 @@ class EnergyEventIntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):engine.step()
         self.assertEqual(engine.status,'FAILED');self.assertEqual(engine.time,0)
         self.assertEqual(meter.time,0);self.assertEqual(meter.battery.remaining_wh,25.01)
+
+class BatchEnergyTests(unittest.TestCase):
+    def test_one_unsafe_robot_prevents_all_clock_and_energy_updates(self):
+        from gridfleet.energy import EnergyMeter,advance_energy_batch
+        from gridfleet.config import ScenarioConfig
+        a=EnergyMeter(Battery(500,100),ScenarioConfig());b=EnergyMeter(Battery(500,25.01),ScenarioConfig())
+        before=(a.battery,b.battery)
+        with self.assertRaises(ValueError):advance_energy_batch({'a':a,'b':b},10,minimums={'a':25,'b':25})
+        self.assertEqual((a.battery,b.battery),before);self.assertEqual((a.time,b.time),(0,0))
+        advance_energy_batch({'a':a,'b':b},10,minimums={'a':0,'b':0})
+        self.assertEqual((a.time,b.time),(10,10))
+        self.assertAlmostEqual(a.battery.remaining_wh,100-100/3600)
+    def test_duplicate_or_unsynchronized_meters_rejected(self):
+        from gridfleet.energy import EnergyMeter,advance_energy_batch
+        from gridfleet.config import ScenarioConfig
+        a=EnergyMeter(Battery(500,100),ScenarioConfig());b=EnergyMeter(Battery(500,100),ScenarioConfig(),initial_time=1)
+        with self.assertRaises(ValueError):advance_energy_batch({'a':a,'b':a},1)
+        with self.assertRaises(ValueError):advance_energy_batch({'a':a,'b':b},2)

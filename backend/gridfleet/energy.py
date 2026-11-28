@@ -199,7 +199,7 @@ class EnergyMeter:
         if at<0:raise ValueError('initial time must be nonnegative')
         self.battery=battery;self.config=config;self.time=at;self.state='IDLE'
 
-    def advance_to(self,at: float,*,minimum_remaining_wh: float = 0):
+    def preview_at(self,at: float,*,minimum_remaining_wh: float = 0):
         now=_finite(at,'time');minimum=_finite(minimum_remaining_wh,'minimum_remaining_wh')
         if now<self.time or not 0<=minimum<=self.battery.capacity_wh:
             raise ValueError('invalid time or safety minimum')
@@ -214,8 +214,12 @@ class EnergyMeter:
             next_battery=self.battery.consume(consumed)
         if next_battery.remaining_wh<minimum:
             raise ValueError('energy would cross the current safety minimum')
-        self.battery=next_battery;self.time=now
         return next_battery
+
+    def advance_to(self,at: float,*,minimum_remaining_wh: float = 0):
+        result=self.preview_at(at,minimum_remaining_wh=minimum_remaining_wh)
+        self.battery=result;self.time=float(at)
+        return result
 
     def transition(self,state: str,at: float,*,minimum_remaining_wh: float = 0):
         if state not in ('IDLE','WAIT','TURN','EMPTY_MOVE','LOADED_MOVE','LIFT','DROP','CHARGING'):
@@ -224,3 +228,18 @@ class EnergyMeter:
         # transitions; this meter performs accounting, not scheduling.
         self.advance_to(at,minimum_remaining_wh=minimum_remaining_wh)
         self.state=state
+
+
+def advance_energy_batch(meters: dict[str,EnergyMeter], at: float, *, minimums: dict[str,float] | None = None):
+    """Preview every vehicle before advancing any energy ledger."""
+    if not isinstance(meters,dict) or any(not isinstance(k,str) or not k or not isinstance(v,EnergyMeter) for k,v in meters.items()):
+        raise ValueError('invalid energy meters')
+    if len({id(v) for v in meters.values()})!=len(meters):raise ValueError('duplicate energy meter')
+    if len({v.time for v in meters.values()})>1:raise ValueError('energy clocks are not synchronized')
+    floors={} if minimums is None else minimums
+    if not isinstance(floors,dict) or not set(floors)<=set(meters):raise ValueError('invalid energy minimums')
+    now=_finite(at,'time')
+    if now<0:raise ValueError('time must be nonnegative')
+    prepared={key:meter.preview_at(now,minimum_remaining_wh=floors.get(key,0)) for key,meter in meters.items()}
+    for key,meter in meters.items():meter.battery=prepared[key];meter.time=now
+    return prepared
