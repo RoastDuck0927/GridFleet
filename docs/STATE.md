@@ -328,3 +328,6 @@ M2 的安全越库/卸货需要后续连续轨迹和预约，按 ROADMAP 允许�
 
 
 - 增加可复现基准命令：`uv run --locked python scripts/benchmark_initial.py --output /tmp/gridfleet-initial-benchmark.json`。默认生成与上述实测相同的 538 件确定性测试输入，输出真实耗时、内存、版本、布局、评分、搜索证据和独立复验证据；这不是完整仿真。`--count` 可调整规模。2 件真实文件回归通过；云端全量测试 162 项通过，`git diff --check` 通过。
+
+
+- 基准产物记录运行开始和结束的 Git 版本及工作树状态，代码变化或运行时已有未提交改动会明确标记，避免长测误报来源。云端全量测试 162 项通过，`git diff --check` 通过。

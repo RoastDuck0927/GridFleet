@@ -27,6 +27,11 @@ def main():
     count=int(capacity*.6) if args.count is None else args.count
     if count<0 or args.release_interval<0:p.error('count and release interval must be nonnegative')
     cargo=tuple(InitialCargo(f'cargo-{i:04}',i*args.release_interval,'OUT-01') for i in range(count))
+    def git_state():
+        revision=subprocess.run(['git','rev-parse','HEAD'],capture_output=True,text=True,check=True).stdout.strip()
+        dirty=bool(subprocess.run(['git','status','--porcelain'],capture_output=True,text=True,check=True).stdout.strip())
+        return revision,dirty
+    git_start,dirty_start=git_state()
     start=perf_counter()
     def progress(event):
         if event.completed%args.progress_every==0:
@@ -35,11 +40,12 @@ def main():
     verification=validate_temporal(m,result.stocks)
     if not verification.valid or len(result.stocks)!=count:raise RuntimeError('layout did not pass complete validation')
     elapsed=perf_counter()-start
-    git=subprocess.run(['git','rev-parse','HEAD'],capture_output=True,text=True,check=True).stdout.strip()
-    dirty=bool(subprocess.run(['git','status','--porcelain'],capture_output=True,text=True,check=True).stdout.strip())
+    git_end,dirty_end=git_state()
     rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     rss_bytes=int(rss if sys.platform=='darwin' else rss*1024)
-    data={'schemaVersion':1,'purpose':'initial-layout benchmark, not a simulation','gitCommit':git,'workingTreeDirty':dirty,
+    data={'schemaVersion':1,'purpose':'initial-layout benchmark, not a simulation','gitCommit':git_start,'gitCommitAtFinish':git_end,
+          'workingTreeDirtyAtStart':dirty_start,'workingTreeDirtyAtFinish':dirty_end,
+          'sourceChangedDuringRun':git_start!=git_end or dirty_start or dirty_end,
           'map':m.to_dict(),'storageCapacity':capacity,'cargoCount':count,'beamWidth':args.beam,
           'releaseIntervalSeconds':args.release_interval,'initialWeights':asdict(InitialWeights()),
           'elapsedSeconds':elapsed,'peakRssBytes':rss_bytes,'candidateCount':result.explored_candidates,
