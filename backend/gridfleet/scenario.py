@@ -39,6 +39,7 @@ class Scenario:
         # Reconstruct independent immutable objects and run the same validation
         # used for imported workbooks. Initial cargo positions are not supplied.
         frozen_map=WarehouseMap.from_dict(warehouse_map.to_dict())
+        config.queue_capacities(f.id for f in frozen_map.facilities if f.type=='INBOUND')
         data=BytesIO();save_template(data,workload);data.seek(0)
         frozen_workload=load_workload(data,frozen_map)
         canonical={'schemaVersion':1,'map':frozen_map.to_dict(),'config':asdict(config),'algorithms':asdict(algorithms),

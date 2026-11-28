@@ -28,3 +28,11 @@ class AlgorithmFreezeTests(unittest.TestCase):
         self.assertNotEqual(default.content_hash,altered.content_hash)
         self.assertNotEqual(default.content_hash,Scenario.create(m,w,config,AlgorithmSettings(initial_beam_width=4)).content_hash)
         with self.assertRaises(ValueError):AlgorithmSettings(validator_max_states=0)
+
+class QueueConfigurationTests(unittest.TestCase):
+    def test_overrides_are_frozen_and_unknown_ports_rejected(self):
+        m=WarehouseMap.from_dict(MAP);w=Workload((),(),())
+        config=ScenarioConfig(inbound_queue_capacity=4,inbound_queue_capacities=(('IN-01',0),))
+        self.assertEqual(config.queue_capacities(['IN-01']),{'IN-01':0})
+        self.assertNotEqual(Scenario.create(m,w,config).content_hash,Scenario.create(m,w,ScenarioConfig()).content_hash)
+        with self.assertRaises(ValueError):Scenario.create(m,w,ScenarioConfig(inbound_queue_capacities=(('BAD',1),)))

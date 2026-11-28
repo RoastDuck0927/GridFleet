@@ -39,6 +39,7 @@ class ScenarioConfig:
     initial_avoid_radius: int = 5
     outbound_processing_time: float = 2.0
     inbound_queue_capacity: int | None = None
+    inbound_queue_capacities: tuple[tuple[str,int | None], ...] = ()
     time_safety_buffer: float = 0.01
 
     def __post_init__(self):
@@ -47,9 +48,19 @@ class ScenarioConfig:
             raise ValueError('seed must be integer and counts positive integers')
         if self.inbound_queue_capacity is not None and (type(self.inbound_queue_capacity) is not int or self.inbound_queue_capacity < 0):
             raise ValueError('inbound queue capacity must be nonnegative or unlimited')
+        if not isinstance(self.inbound_queue_capacities,tuple):
+            raise ValueError('per-port queue capacities must be immutable')
+        seen=set()
+        for entry in self.inbound_queue_capacities:
+            if not isinstance(entry,tuple) or len(entry)!=2:
+                raise ValueError('invalid per-port queue capacity')
+            port,value=entry
+            if not isinstance(port,str) or not port or port.strip()!=port or port in seen or (value is not None and (type(value) is not int or value<0)):
+                raise ValueError('invalid or duplicate per-port queue capacity')
+            seen.add(port)
         if self.assignment not in ('hungarian', 'nearest'):
             raise ValueError('unknown assignment strategy')
-        excluded = set(integer_fields) | {'seed', 'assignment', 'inbound_queue_capacity'}
+        excluded = set(integer_fields) | {'seed', 'assignment', 'inbound_queue_capacity', 'inbound_queue_capacities'}
         for item in fields(self):
             if item.name in excluded:
                 continue
@@ -69,3 +80,8 @@ class ScenarioConfig:
             raise ValueError('invalid energy configuration')
         if self.robot_height > self.pallet_clearance:
             raise ValueError('robot cannot pass below a pallet with the configured clearance')
+
+    def queue_capacities(self, port_ids):
+        ports=set(port_ids); overrides=dict(self.inbound_queue_capacities)
+        if not set(overrides)<=ports:raise ValueError('queue capacity references unknown inbound port')
+        return {port:overrides.get(port,self.inbound_queue_capacity) for port in ports}

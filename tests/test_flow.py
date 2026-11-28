@@ -266,3 +266,18 @@ class OutboundReadinessTests(unittest.TestCase):
         self.assertEqual(f.ready_outbound(1),())
         f.deliver('early',2);f.depart('early',4);f.advance_to(10)
         self.assertEqual([x[0] for x in f.ready_outbound(10)],['late'])
+
+class PerPortQueueTests(unittest.TestCase):
+    def test_independent_port_capacities(self):
+        from gridfleet.map import WarehouseMap
+        m=WarehouseMap.from_dict({'schemaVersion':1,'rows':3,'cols':6,'cellSizeMeters':1,
+          'grid':['IAAAIO','ASSSSA','AACAAA'],
+          'facilities':[{'id':'i1','row':0,'col':0,'type':'INBOUND'},{'id':'i2','row':0,'col':4,'type':'INBOUND'},
+                        {'id':'o','row':0,'col':5,'type':'OUTBOUND'},{'id':'c','row':2,'col':2,'type':'CHARGING'}]})
+        w=Workload((Inbound('a',0,'i1'),Inbound('b',0,'i1'),Inbound('c',0,'i2'),Inbound('d',0,'i2')),
+                   tuple(Outbound(x,10,'o') for x in ('a','b','c','d')),())
+        f=CargoFlow(m,w,(),validate_temporal(m,()),inbound_queue_capacity={'i1':0,'i2':2})
+        for cid in ('a','b','c','d'):f.arrive(cid,0)
+        self.assertEqual(f.records['a'].state,'AT_INBOUND');self.assertEqual(f.records['b'].state,'REJECTED')
+        self.assertEqual(list(f.queues['i2']),['c','d']);f.validate()
+        with self.assertRaises(ValueError):CargoFlow(m,w,(),validate_temporal(m,()),inbound_queue_capacity={'unknown':1})

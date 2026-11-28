@@ -45,11 +45,11 @@ class CargoRecord:
 class CargoFlow:
     def __init__(self, warehouse_map: WarehouseMap, workload: Workload, initial: tuple[Stock, ...],
                  verification: ValidationResult, *, outbound_processing_time: float = 2.0,
-                 inbound_queue_capacity: int | None = None):
+                 inbound_queue_capacity: int | dict[str, int | None] | None = None):
         warehouse_map.validate()
         if isinstance(outbound_processing_time, bool) or not isinstance(outbound_processing_time, (int,float)) or not isfinite(outbound_processing_time) or outbound_processing_time < 0:
             raise ValueError('invalid outbound processing time')
-        if inbound_queue_capacity is not None and (type(inbound_queue_capacity) is not int or inbound_queue_capacity<0):
+        if not isinstance(inbound_queue_capacity,dict) and inbound_queue_capacity is not None and (type(inbound_queue_capacity) is not int or inbound_queue_capacity<0):
             raise ValueError('invalid inbound queue capacity')
         # Do not trust a caller-supplied success flag alone; reproduce validation.
         from gridfleet.storage import validate_temporal
@@ -76,10 +76,15 @@ class CargoFlow:
                 raise ValueError('initial layout does not match outbound plan')
         self.map = warehouse_map
         self.processing_time = outbound_processing_time
-        self.queue_capacity = inbound_queue_capacity
         self.time = 0.0
         self.records = {}
         self.queues = {f.id:deque() for f in warehouse_map.facilities if f.type == 'INBOUND'}
+        if isinstance(inbound_queue_capacity,dict):
+            if not set(inbound_queue_capacity)<=set(self.queues) or any(v is not None and (type(v) is not int or v<0) for v in inbound_queue_capacity.values()):
+                raise ValueError('invalid per-port queue capacity')
+            self.queue_capacities={port:inbound_queue_capacity.get(port) for port in self.queues}
+        else:
+            self.queue_capacities={port:inbound_queue_capacity for port in self.queues}
         self.inbound_active = {p:None for p in self.queues}
         self.outbound_active = {f.id:None for f in warehouse_map.facilities if f.type == 'OUTBOUND'}
         self.inventory = {}
@@ -172,10 +177,10 @@ class CargoFlow:
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'NOT_ARRIVED' or at < cargo.arrival_time:
             raise ValueError('cargo is not eligible to arrive')
-        queue=self.queues[cargo.inbound_port]
-        if self.queue_capacity == 0 and self.inbound_active[cargo.inbound_port] is None and not queue:
+        queue=self.queues[cargo.inbound_port];capacity=self.queue_capacities[cargo.inbound_port]
+        if capacity == 0 and self.inbound_active[cargo.inbound_port] is None and not queue:
             cargo.state='AT_INBOUND'; self.inbound_active[cargo.inbound_port]=cargo_id
-        elif self.queue_capacity is not None and len(queue)>=self.queue_capacity:
+        elif capacity is not None and len(queue)>=capacity:
             cargo.state='REJECTED'; cargo.reason='inbound queue capacity exceeded'
         else:
             cargo.state='EXTERNAL_QUEUE'; queue.append(cargo_id)
