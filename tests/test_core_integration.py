@@ -57,6 +57,8 @@ class CoreIntegrationTests(unittest.TestCase):
         while engine.next_time is not None:engine.step()
         self.assertEqual(outcomes,['empty_arrived','lift_complete','loaded_arrived','drop_complete','depart'])
         self.assertEqual(flow.records['cargo'].state,'DEPARTED')
+        engine.finish(all_terminal=all(item.state in ('DEPARTED','REJECTED') for item in flow.records.values()))
+        self.assertEqual(engine.status,'COMPLETED')
         self.assertGreaterEqual(flow.records['cargo'].departed_time,flow.records['cargo'].release_time)
         self.assertGreaterEqual(battery.remaining_wh,charge_route_wh+config.energy_reserve*battery.capacity_wh)
         self.assertEqual(table.get(robot).version,3)

@@ -26,3 +26,16 @@ class EventTests(unittest.TestCase):
     def test_versions_never_move_backwards(self):
         eng=EventEngine(lambda e,x:None);eng.set_version('r',2)
         with self.assertRaises(ValueError):eng.set_version('r',1)
+
+class TerminationTests(unittest.TestCase):
+    def test_future_events_prevent_stall_or_completion(self):
+        eng=EventEngine(lambda e,x:None);eng.schedule(100,0,'future');eng.start()
+        with self.assertRaises(ValueError):eng.stall('waiting')
+        with self.assertRaises(ValueError):eng.finish(all_terminal=True)
+        eng.step()
+        with self.assertRaises(ValueError):eng.finish(all_terminal=False)
+        eng.finish(all_terminal=True);self.assertEqual(eng.status,'COMPLETED')
+    def test_stall_needs_real_reason(self):
+        eng=EventEngine(lambda e,x:None);eng.start()
+        with self.assertRaises(ValueError):eng.stall('')
+        eng.stall('no recovery route');self.assertEqual(eng.status,'STALLED')
