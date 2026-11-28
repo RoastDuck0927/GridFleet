@@ -17,3 +17,14 @@ class ScenarioTests(unittest.TestCase):
         m=WarehouseMap.from_dict(MAP)
         w=Workload((Inbound('a',-1,'IN-01'),),(Outbound('a',5,'OUT-01'),),())
         with self.assertRaises(WorkloadError):Scenario.create(m,w,ScenarioConfig())
+
+class AlgorithmFreezeTests(unittest.TestCase):
+    def test_weights_and_search_limits_change_fingerprint(self):
+        from gridfleet.scenario import AlgorithmSettings
+        from gridfleet.storage import InitialWeights
+        m=WarehouseMap.from_dict(MAP);w=Workload((),(),());config=ScenarioConfig()
+        default=Scenario.create(m,w,config)
+        altered=Scenario.create(m,w,config,AlgorithmSettings(initial_weights=InitialWeights(outbound=1,depth=0,blocking=0,traffic=0)))
+        self.assertNotEqual(default.content_hash,altered.content_hash)
+        self.assertNotEqual(default.content_hash,Scenario.create(m,w,config,AlgorithmSettings(initial_beam_width=4)).content_hash)
+        with self.assertRaises(ValueError):AlgorithmSettings(validator_max_states=0)
