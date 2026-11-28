@@ -98,6 +98,7 @@ class CargoFlow:
         self.reservations = {}
         self.carriers = {}
         self.busy_robots = {}
+        self.charging_robots = {}
         for cid, order in out_map.items():
             incoming = in_map.get(cid)
             stock = initial_map.get(cid)
@@ -165,6 +166,11 @@ class CargoFlow:
             if item.state=='DEPARTED' and (item.departed_time is None or item.departed_time<item.release_time):
                 raise ValueError('invalid departure time')
         if expected_inventory.keys() & expected_reservations.keys():raise ValueError('stock and reservation overlap')
+        chargers={f.id for f in self.map.facilities if f.type=='CHARGING'}
+        if any(not isinstance(robot,str) or not robot or station not in chargers for robot,station in self.charging_robots.items()) or len(set(self.charging_robots.values()))!=len(self.charging_robots):
+            raise ValueError('invalid or duplicate charging occupancy')
+        if set(self.charging_robots)&(set(expected_busy)|set(expected_carriers)):
+            raise ValueError('charging robot cannot carry cargo or perform lift')
         if (expected_inventory!=self.inventory or expected_reservations!=self.reservations or expected_carriers!=self.carriers or
                 expected_inbound!=self.inbound_active or expected_outbound!=self.outbound_active or expected_busy!=self.busy_robots or
                 set(expected_busy)&set(expected_carriers)):
@@ -251,7 +257,7 @@ class CargoFlow:
     @_checked
     def lift_inbound(self, cargo_id: str, robot: str, at: float, *, cross_dock: bool = False):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'AT_INBOUND' or cargo.pending_robot is not None or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots:
+        if cargo.state != 'AT_INBOUND' or cargo.pending_robot is not None or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
             raise ValueError('cargo or robot unavailable')
         if cross_dock and at < cargo.release_time:
             raise ValueError('cross-dock before release')
@@ -274,7 +280,7 @@ class CargoFlow:
         self._time(at);cargo=self.records[cargo_id]
         if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.reserved_cell is None or at<cargo.release_time:
             raise ValueError('cargo is not eligible for reserved cross-docking')
-        if not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots:
+        if not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
             raise ValueError('robot is unavailable')
         if self.outbound_active[cargo.outbound_port] is not None:
             raise ValueError('outbound port is occupied')
@@ -426,7 +432,7 @@ class CargoFlow:
     @_checked
     def lift_outbound(self, cargo_id: str, robot: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'STORED' or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots:
+        if cargo.state != 'STORED' or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
             raise ValueError('outbound cargo or robot not eligible')
         if self.inventory.get(cargo.cell) != cargo_id:
             raise ValueError('inventory inconsistent')
