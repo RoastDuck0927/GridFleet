@@ -1,0 +1,132 @@
+"""Incremental D* Lite on a finite four-neighbour unit-cost grid."""
+from heapq import heappop, heappush
+from itertools import count
+from math import inf
+
+Cell = tuple[int, int]
+
+class DStarLite:
+    def __init__(self, rows: int, cols: int, start: Cell, goal: Cell, blocked=()):
+        if type(rows) is not int or type(cols) is not int or rows <= 0 or cols <= 0:
+            raise ValueError('invalid dimensions')
+        self.rows, self.cols = rows, cols
+        self._check(start); self._check(goal)
+        self.start, self.last_start, self.goal = start, start, goal
+        self.blocked = set(blocked)
+        for cell in self.blocked: self._check(cell)
+        self.g: dict[Cell,float] = {}
+        self.rhs: dict[Cell,float] = {goal:0}
+        self.km = 0
+        self._heap = []
+        self._active = {}
+        self._counter = count()
+        self.expansions = 0
+        self.edge_updates = 0
+        self._insert(goal)
+
+    def _check(self, cell):
+        if not isinstance(cell,tuple) or len(cell)!=2 or any(type(x) is not int for x in cell) or not (0<=cell[0]<self.rows and 0<=cell[1]<self.cols):
+            raise ValueError(f'invalid cell {cell}')
+
+    def _neighbors(self, cell):
+        r,c=cell
+        for n in ((r-1,c),(r,c-1),(r,c+1),(r+1,c)):
+            if 0<=n[0]<self.rows and 0<=n[1]<self.cols: yield n
+
+    @staticmethod
+    def _heuristic(a,b): return abs(a[0]-b[0])+abs(a[1]-b[1])
+
+    def _cost(self,a,b):
+        return inf if a in self.blocked or b in self.blocked else 1
+
+    def _key(self, cell):
+        best=min(self.g.get(cell,inf),self.rhs.get(cell,inf))
+        return (best+self._heuristic(self.start,cell)+self.km,best)
+
+    def _insert(self,cell):
+        key=self._key(cell); generation=next(self._counter)
+        self._active[cell]=(key,generation)
+        heappush(self._heap,(key,generation,cell))
+
+    def _top(self):
+        while self._heap:
+            key,generation,cell=self._heap[0]
+            if self._active.get(cell)==(key,generation): return key
+            heappop(self._heap)
+        return (inf,inf)
+
+    def _pop(self):
+        self._top(); key,generation,cell=heappop(self._heap)
+        del self._active[cell]
+        return key,cell
+
+    def _update_vertex(self,cell):
+        if cell != self.goal:
+            self.rhs[cell]=min((self._cost(cell,n)+self.g.get(n,inf) for n in self._neighbors(cell)),default=inf)
+        self._active.pop(cell,None)
+        if self.g.get(cell,inf) != self.rhs.get(cell,inf): self._insert(cell)
+
+    def update_blocked(self, *, add=(), remove=()):
+        add,remove=set(add),set(remove)
+        if add & remove: raise ValueError('same cell added and removed')
+        for cell in add|remove: self._check(cell)
+        changed=(add-self.blocked)|(remove & self.blocked)
+        self.blocked.update(add); self.blocked.difference_update(remove)
+        affected=set(changed)
+        for cell in changed: affected.update(self._neighbors(cell))
+        for cell in sorted(affected): self._update_vertex(cell)
+        self.edge_updates += len(changed)
+
+    def move_start(self,start):
+        self._check(start)
+        self.km += self._heuristic(self.last_start,start)
+        self.last_start=self.start=start
+
+    def compute(self):
+        while self._top() < self._key(self.start) or self.rhs.get(self.start,inf) != self.g.get(self.start,inf):
+            if self._top() == (inf,inf): break
+            old,u=self._pop(); new=self._key(u)
+            self.expansions += 1
+            if old < new:
+                self._insert(u)
+            elif self.g.get(u,inf) > self.rhs.get(u,inf):
+                self.g[u]=self.rhs.get(u,inf)
+                for p in self._neighbors(u): self._update_vertex(p)
+            else:
+                self.g[u]=inf; self._update_vertex(u)
+                for p in self._neighbors(u): self._update_vertex(p)
+
+    def path(self):
+        self.compute()
+        if self.start in self.blocked or self.goal in self.blocked or self.g.get(self.start,inf) == inf:
+            return None
+        result=[self.start]; seen={self.start}
+        while result[-1] != self.goal:
+            current=result[-1]
+            choices=sorted((self._cost(current,n)+self.g.get(n,inf), n) for n in self._neighbors(current))
+            if not choices or choices[0][0] == inf or choices[0][1] in seen:
+                raise RuntimeError('inconsistent D* Lite path state')
+            nxt=choices[0][1]; result.append(nxt); seen.add(nxt)
+        return tuple(result)
+
+
+def for_task(warehouse_map, start: Cell, goal: Cell, *, loaded: bool,
+             inventory: set[Cell], allowed_facilities: frozenset[str] = frozenset(),
+             handling_cargo_cell: Cell | None = None) -> DStarLite:
+    """Construct one static navigation view; only task endpoints may be facilities."""
+    warehouse_map.validate()
+    facilities={f.id:f for f in warehouse_map.facilities}
+    if not allowed_facilities <= set(facilities):
+        raise ValueError('unknown facility')
+    if any((facilities[id].row,facilities[id].col) not in (start,goal) for id in allowed_facilities):
+        raise ValueError('facility permission must refer to a task endpoint')
+    if handling_cargo_cell is not None and handling_cargo_cell not in (start,goal):
+        raise ValueError('cargo exception must refer to a task endpoint')
+    allowed_cells={(facilities[id].row,facilities[id].col) for id in allowed_facilities}
+    blocked=set()
+    for r,row in enumerate(warehouse_map.grid):
+        for c,kind in enumerate(row):
+            cell=(r,c)
+            if kind == 'X' or (kind in 'IOC' and cell not in allowed_cells) or (loaded and cell in inventory and cell != handling_cargo_cell):
+                blocked.add(cell)
+    return DStarLite(warehouse_map.rows,warehouse_map.cols,start,goal,blocked)

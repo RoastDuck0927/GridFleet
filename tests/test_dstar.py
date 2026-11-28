@@ -1,0 +1,78 @@
+import random
+import unittest
+from collections import deque
+from gridfleet.dstar import DStarLite
+
+def oracle(rows,cols,start,goal,blocked):
+    if start in blocked or goal in blocked: return None
+    q=deque([(start,0)]); seen={start}
+    while q:
+        (r,c),d=q.popleft()
+        if (r,c)==goal:return d
+        for cell in ((r-1,c),(r,c-1),(r,c+1),(r+1,c)):
+            if 0<=cell[0]<rows and 0<=cell[1]<cols and cell not in blocked and cell not in seen:
+                seen.add(cell);q.append((cell,d+1))
+    return None
+
+class DStarTests(unittest.TestCase):
+    def assert_shortest(self,p,blocked):
+        route=p.path(); expected=oracle(p.rows,p.cols,p.start,p.goal,blocked)
+        self.assertEqual(None if route is None else len(route)-1,expected)
+        if route:
+            self.assertEqual((route[0],route[-1]),(p.start,p.goal))
+            self.assertTrue(all(cell not in blocked for cell in route))
+    def test_updates_and_moving_start(self):
+        p=DStarLite(6,7,(0,0),(5,6)); blocked=set(); original_g=id(p.g)
+        self.assert_shortest(p,blocked)
+        for cell in [(2,1),(2,2),(2,3),(2,4),(2,5)]:
+            blocked.add(cell);p.update_blocked(add=[cell]);self.assert_shortest(p,blocked)
+        p.move_start((1,0)); self.assert_shortest(p,blocked)
+        blocked.remove((2,3));p.update_blocked(remove=[(2,3)]);self.assert_shortest(p,blocked)
+        self.assertEqual(id(p.g),original_g);self.assertEqual(p.edge_updates,6);self.assertGreater(p.km,0)
+    def test_oracle_fixed_seed_updates(self):
+        rng=random.Random(42)
+        for _ in range(12):
+            rows=5;cols=6;start=(0,0);goal=(4,5)
+            blocked={cell for cell in ((r,c) for r in range(rows) for c in range(cols)) if cell not in (start,goal) and rng.random()<.25}
+            p=DStarLite(rows,cols,start,goal,blocked); self.assert_shortest(p,blocked)
+            for _ in range(8):
+                cell=(rng.randrange(rows),rng.randrange(cols))
+                if cell in (start,goal):continue
+                if cell in blocked: blocked.remove(cell);p.update_blocked(remove=[cell])
+                else: blocked.add(cell);p.update_blocked(add=[cell])
+                self.assert_shortest(p,blocked)
+    def test_blocked_goal_and_start(self):
+        p=DStarLite(2,2,(0,0),(1,1),{(1,1)})
+        self.assertIsNone(p.path());p.update_blocked(remove=[(1,1)]);self.assert_shortest(p,set())
+        p.update_blocked(add=[(0,0)]);self.assertIsNone(p.path())
+
+class RandomStartTests(unittest.TestCase):
+    def test_moving_start_and_obstacles_match_oracle(self):
+        rng=random.Random(17)
+        planner=DStarLite(7,8,(0,0),(6,7)); blocked=set()
+        for _ in range(60):
+            cell=(rng.randrange(7),rng.randrange(8))
+            if cell != planner.goal and cell != planner.start:
+                if cell in blocked:
+                    blocked.remove(cell); planner.update_blocked(remove=[cell])
+                else:
+                    blocked.add(cell); planner.update_blocked(add=[cell])
+            start=(rng.randrange(7),rng.randrange(8))
+            planner.move_start(start)
+            route=planner.path()
+            distance=oracle(7,8,start,planner.goal,blocked)
+            self.assertEqual(None if route is None else len(route)-1,distance)
+
+class TaskNavigationTests(unittest.TestCase):
+    def test_facility_endpoint_and_loaded_inventory(self):
+        from gridfleet.dstar import for_task
+        from test_storage import MAP
+        inventory={(1,3)}
+        empty=for_task(MAP,(1,1),(1,5),loaded=False,inventory=inventory,allowed_facilities=frozenset({'out'}))
+        self.assertIsNotNone(empty.path())
+        loaded=for_task(MAP,(1,1),(1,5),loaded=True,inventory=inventory,allowed_facilities=frozenset({'out'}))
+        self.assertIsNone(loaded.path())
+        with self.assertRaises(ValueError):
+            for_task(MAP,(1,1),(1,5),loaded=True,inventory=inventory,allowed_facilities=frozenset({'in','out'}))
+        with self.assertRaises(ValueError):
+            for_task(MAP,(1,1),(1,5),loaded=True,inventory=inventory,handling_cargo_cell=(1,3))
