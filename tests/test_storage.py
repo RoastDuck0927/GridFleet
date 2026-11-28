@@ -66,3 +66,29 @@ class DynamicStorageTests(unittest.TestCase):
         self.assertEqual(result.inbound_path[0], (0,0))
         self.assertEqual(result.inbound_path[-1], result.cell)
         self.assertEqual(result.evidence[0].cargo_id, 'a')
+
+class CandidateExpansionTests(unittest.TestCase):
+    def test_ranked_search_continues_into_later_batch(self):
+        from gridfleet.storage import allocate_storage
+        data={'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+              'grid':['IASSAXO','SSASASS','ASSSSAA','SSSSAXS','CXSSSAS'],
+              'facilities':[{'id':'i','row':0,'col':0,'type':'INBOUND'},
+                            {'id':'o','row':0,'col':6,'type':'OUTBOUND'},
+                            {'id':'c','row':4,'col':0,'type':'CHARGING'}]}
+        m=WarehouseMap.from_dict(data)
+        prior=(Stock('0',(1,3),10,'o'),Stock('1',(4,2),11,'o'),
+               Stock('2',(2,2),9,'o'),Stock('3',(3,0),5,'o'),Stock('4',(4,6),2,'o'))
+        result=allocate_storage(m,InitialCargo('new',6,'o'),'i',prior,batch_size=1)
+        self.assertEqual(result.cell,(1,5)); self.assertEqual(result.checked,2)
+        self.assertTrue(validate_temporal(m,prior+(Stock('new',result.cell,6,'o'),)).valid)
+
+class ScoringTests(unittest.TestCase):
+    def test_weights_and_traffic_change_choice_and_are_reported(self):
+        from gridfleet.storage import InitialWeights
+        weights = InitialWeights(outbound=0, depth=0, blocking=0, traffic=1)
+        layout = optimize_initial(MAP, (InitialCargo('x',1,'out'),), weights=weights,
+                                  traffic_cost={(1,2):1, (1,3):.5, (1,4):0})
+        self.assertEqual(layout.stocks[0].cell,(1,4))
+        self.assertEqual(layout.score,0)
+        self.assertEqual(dict(layout.score_breakdown)['traffic'],0)
+        with self.assertRaises(ValueError): InitialWeights(outbound=0,depth=0,blocking=0,traffic=0)

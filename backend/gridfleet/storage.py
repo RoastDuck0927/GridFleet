@@ -44,6 +44,19 @@ class LayoutResult:
     score: float
     evidence: tuple[Removal, ...]
     explored_candidates: int
+    score_breakdown: tuple[tuple[str, float], ...] = ()
+
+@dataclass(frozen=True)
+class InitialWeights:
+    outbound: float = 0.30
+    depth: float = 0.20
+    blocking: float = 0.15
+    traffic: float = 0.10
+
+    def __post_init__(self):
+        values = (self.outbound, self.depth, self.blocking, self.traffic)
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not isfinite(x) or x < 0 for x in values) or not isfinite(sum(values)) or sum(values) <= 0:
+            raise ValueError('weights must be finite, nonnegative and not all zero')
 
 class PlanningError(ValueError):
     """Bounded strategy did not find a layout; this does not prove infeasibility."""
@@ -122,12 +135,16 @@ def validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states:
 
 
 def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_width: int = 8,
-                     max_validator_states: int = 10000) -> LayoutResult:
+                     max_validator_states: int = 10000, weights: InitialWeights = InitialWeights(),
+                     future_inbound_demand: dict[str, float] | None = None,
+                     traffic_cost: dict[Cell, float] | None = None) -> LayoutResult:
     """Bounded deterministic beam search over scored, validated partial layouts.
 
-    Cost uses average virtual-outbound distance and release-rank/depth mismatch.
-    Depth is shortest distance to an aisle on the empty static grid. The objective
-    is intentionally scoped and does not claim global optimality.
+    Cost combines virtual-outbound distance, release-rank/depth mismatch,
+    loss of accessible empty storage weighted by future inbound demand, and
+    externally supplied normalized traffic cost. Initial placement has no
+    fictitious inbound-trip cost; the remaining weights are renormalized.
+    This bounded heuristic does not claim global optimality.
     """
     m.validate()
     if type(beam_width) is not int or beam_width <= 0:
@@ -160,6 +177,40 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
     ranks = {t: (i / max(1, len(time_values)-1)) for i,t in enumerate(time_values)}
     max_depth = max((depth[c] for c in cells), default=1) or 1
     max_distance = max(1, m.rows * m.cols)
+    inbound_ports = {f.id: (f.row, f.col) for f in m.facilities if f.type == 'INBOUND'}
+    demand = future_inbound_demand if future_inbound_demand is not None else {p:1.0 for p in inbound_ports}
+    if not isinstance(demand, dict) or not set(demand) <= set(inbound_ports) or any(isinstance(v, bool) or not isinstance(v, (int,float)) or not isfinite(v) or v < 0 for v in demand.values()) or not isfinite(sum(demand.values())):
+        raise ValueError('invalid future inbound demand')
+    traffic = traffic_cost if traffic_cost is not None else {}
+    if not isinstance(traffic, dict) or any(cell not in depth or isinstance(v, bool) or not isinstance(v, (int,float)) or not isfinite(v) or not 0 <= v <= 1 for cell,v in traffic.items()):
+        raise ValueError('traffic cost must map traversable cells to values in [0,1]')
+    if not isinstance(weights, InitialWeights):
+        raise ValueError('weights must be InitialWeights')
+    def accessible(source: Cell, occupied: set[Cell]) -> set[Cell]:
+        seen = {source}
+        queue = deque([source])
+        while queue:
+            current = queue.popleft()
+            for nxt in m.neighbors(*current):
+                if nxt not in seen and nxt not in occupied and m.grid[nxt[0]][nxt[1]] in 'SA':
+                    seen.add(nxt); queue.append(nxt)
+        return seen & set(cells)
+    base = {port:accessible(pos, set()) for port,pos in inbound_ports.items()}
+    weight_sum = weights.outbound + weights.depth + weights.blocking + weights.traffic
+    def breakdown(proposed, evidence):
+        distance = sum((len(ev.path)-1) / max_distance for ev in evidence) / len(proposed)
+        mismatch = sum(abs(depth[s.cell] / max_depth - ranks[s.release_time]) for s in proposed) / len(proposed)
+        occupied = {s.cell for s in proposed}
+        total_demand = sum(demand.values())
+        blocked = 0.0
+        if total_demand:
+            for port, amount in demand.items():
+                available_before = base[port] - occupied
+                if available_before:
+                    now = accessible(inbound_ports[port], occupied)
+                    blocked += amount / total_demand * len(available_before - now) / len(available_before)
+        congestion = sum(traffic.get(s.cell, 0.0) for s in proposed) / len(proposed)
+        return (('outbound',distance), ('depth',mismatch), ('blocking',blocked), ('traffic',congestion))
     beam: list[tuple[float, tuple[Stock, ...], tuple[Removal, ...]]] = [(0.0, (), ())]
     examined = 0
     for cargo in ordered:
@@ -174,18 +225,18 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                 result = validate_temporal(m, proposed, max_states=max_validator_states)
                 if not result.valid:
                     continue
-                by_id = {s.cargo_id:s for s in proposed}
-                distance = sum((len(ev.path)-1) / max_distance for ev in result.evidence) / len(proposed)
-                mismatch = sum(abs(depth[s.cell] / max_depth - ranks[s.release_time]) for s in proposed) / len(proposed)
-                score = 0.6 * distance + 0.4 * mismatch
-                tie = tuple(sorted((s.cargo_id, s.cell) for s in by_id.values()))
+                parts = dict(breakdown(proposed, result.evidence))
+                score = (weights.outbound * parts['outbound'] + weights.depth * parts['depth'] +
+                         weights.blocking * parts['blocking'] + weights.traffic * parts['traffic']) / weight_sum
+                tie = tuple(sorted((s.cargo_id, s.cell) for s in proposed))
                 next_beam.append((score, tie, proposed, result.evidence))
         next_beam.sort(key=lambda x: (x[0], x[1]))
         if not next_beam:
             raise PlanningError(f'bounded initial-layout search found no complete candidate after {cargo.cargo_id}; not an infeasibility proof')
         beam = [(score, proposed, evidence) for score, _, proposed, evidence in next_beam[:beam_width]]
     score, stocks, evidence = beam[0]
-    return LayoutResult(tuple(sorted(stocks, key=lambda s:s.cargo_id)), score, evidence, examined)
+    parts = breakdown(stocks, evidence) if stocks else ()
+    return LayoutResult(tuple(sorted(stocks, key=lambda s:s.cargo_id)), score, evidence, examined, parts)
 
 @dataclass(frozen=True)
 class ProtectedInbound:
