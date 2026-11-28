@@ -137,3 +137,22 @@ class CrossDockChecksTests(unittest.TestCase):
             f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,500),
                 config=ScenarioConfig(),to_charger_wh=5,waiting_wh=2,charger_reachable=True)
         self.assertEqual(table.get('r').version,1);self.assertEqual(f.records['a'].state,'CARRIED_INBOUND')
+
+class ConservationTests(unittest.TestCase):
+    def test_each_transition_preserves_ledger(self):
+        f=FlowTests().make();f.validate()
+        f.arrive('a',0);f.validate();f.arrive('b',0);f.validate()
+        f.admit('in',0);f.validate();f.reserve('a',0);f.validate()
+        f.lift_inbound('a','r',0);f.validate();f.store('a',1);f.validate()
+        f.lift_outbound('a','r',10);f.validate();f.deliver('a',11);f.validate()
+        f.depart('a',13);f.validate()
+    def test_detects_corrupt_index_and_duplicate_ownership(self):
+        f=FlowTests().make();f.arrive('a',0);f.admit('in',0);f.reserve('a',0);f.lift_inbound('a','r',0)
+        f.carriers['other']='a'
+        with self.assertRaises(ValueError):f.validate()
+
+class CorruptionSafetyTests(unittest.TestCase):
+    def test_invalid_state_blocks_further_operations(self):
+        f=FlowTests().make();f.arrive('a',0);f.queues['in'].append('a')
+        with self.assertRaises(ValueError):f.admit('in',0)
+        self.assertEqual(f.records['a'].state,'EXTERNAL_QUEUE')

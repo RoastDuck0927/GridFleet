@@ -6,11 +6,21 @@ physical safety. They do not themselves schedule a robot or reserve a trajectory
 from collections import deque
 from dataclasses import dataclass
 from math import isfinite
+from functools import wraps
 
 from gridfleet.map import WarehouseMap
 from gridfleet.storage import Stock, ValidationResult
 from gridfleet.workload import Workload
 
+
+def _checked(operation):
+    @wraps(operation)
+    def run(self, *args, **kwargs):
+        self.validate()
+        result=operation(self, *args, **kwargs)
+        self.validate()
+        return result
+    return run
 
 @dataclass
 class CargoRecord:
@@ -76,16 +86,71 @@ class CargoFlow:
             if stock:
                 self.inventory[stock.cell] = cid
 
+    def validate(self):
+        """Check cargo conservation and consistency of every indexed resource."""
+        states={'NOT_ARRIVED','EXTERNAL_QUEUE','AT_INBOUND','CARRIED_INBOUND',
+                'STORED','CARRIED_OUTBOUND','AT_OUTBOUND','DEPARTED','REJECTED'}
+        expected_inventory={}; expected_reservations={}; expected_carriers={}
+        expected_inbound={key:None for key in self.inbound_active}
+        expected_outbound={key:None for key in self.outbound_active}
+        queued=[]
+        for port,queue in self.queues.items():
+            for cid in queue:
+                item=self.records.get(cid)
+                if item is None or item.state!='EXTERNAL_QUEUE' or item.inbound_port!=port:
+                    raise ValueError('queue and cargo state disagree')
+                queued.append(cid)
+        if len(queued)!=len(set(queued)):raise ValueError('cargo appears multiple times in queues')
+        for cid,item in self.records.items():
+            if item.cargo_id!=cid or item.state not in states:raise ValueError('invalid cargo record')
+            if (item.state=='EXTERNAL_QUEUE') != (cid in queued):raise ValueError('cargo missing from queue')
+            if item.state=='AT_INBOUND':
+                if item.inbound_port not in expected_inbound or expected_inbound[item.inbound_port] is not None:
+                    raise ValueError('inbound resource duplicated')
+                expected_inbound[item.inbound_port]=cid
+            if item.state=='AT_OUTBOUND':
+                if item.outbound_port not in expected_outbound or expected_outbound[item.outbound_port] is not None:
+                    raise ValueError('outbound resource duplicated')
+                if item.outbound_started is None or item.outbound_started<item.release_time:
+                    raise ValueError('invalid outbound release')
+                expected_outbound[item.outbound_port]=cid
+            if item.state=='STORED':
+                if item.cell is None or item.cell in expected_inventory:raise ValueError('duplicate or missing stock cell')
+                r,c=item.cell
+                if not (0<=r<self.map.rows and 0<=c<self.map.cols) or self.map.grid[r][c]!='S':raise ValueError('illegal stock cell')
+                expected_inventory[item.cell]=cid
+            elif item.cell is not None:raise ValueError('non-stored cargo has a stock cell')
+            if item.state in ('CARRIED_INBOUND','CARRIED_OUTBOUND'):
+                if not item.robot or item.robot in expected_carriers:raise ValueError('duplicate or missing carrier')
+                expected_carriers[item.robot]=cid
+            elif item.robot is not None:raise ValueError('non-carried cargo has a carrier')
+            if item.reserved_cell is not None:
+                if item.state not in ('AT_INBOUND','CARRIED_INBOUND') or item.reserved_cell in expected_reservations:
+                    raise ValueError('invalid storage reservation')
+                r,c=item.reserved_cell
+                if not (0<=r<self.map.rows and 0<=c<self.map.cols) or self.map.grid[r][c]!='S':raise ValueError('illegal reservation cell')
+                expected_reservations[item.reserved_cell]=cid
+            if item.state=='CARRIED_INBOUND' and item.reserved_cell is None:
+                raise ValueError('inbound cargo lost its reservation')
+            if item.state=='DEPARTED' and (item.departed_time is None or item.departed_time<item.release_time):
+                raise ValueError('invalid departure time')
+        if expected_inventory.keys() & expected_reservations.keys():raise ValueError('stock and reservation overlap')
+        if (expected_inventory!=self.inventory or expected_reservations!=self.reservations or expected_carriers!=self.carriers or
+                expected_inbound!=self.inbound_active or expected_outbound!=self.outbound_active):
+            raise ValueError('cargo indexes disagree with records')
+
     def _time(self, at: float):
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at < self.time:
             raise ValueError('time must be finite and monotonic')
 
+    @_checked
     def arrive(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'NOT_ARRIVED' or at < cargo.arrival_time:
             raise ValueError('cargo is not eligible to arrive')
         cargo.state = 'EXTERNAL_QUEUE'; self.queues[cargo.inbound_port].append(cargo_id); self.time = at
 
+    @_checked
     def admit(self, port: str, at: float) -> str:
         self._time(at)
         if port not in self.queues or self.inbound_active[port] is not None or not self.queues[port]:
@@ -111,6 +176,7 @@ class CargoFlow:
         return allocate_storage(self.map, InitialCargo(cargo.cargo_id, cargo.release_time, cargo.outbound_port),
                                 cargo.inbound_port, tuple(projected), protected_inbounds=tuple(protected))
 
+    @_checked
     def reserve(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'AT_INBOUND' or cargo.reserved_cell is not None:
@@ -121,6 +187,7 @@ class CargoFlow:
         self.reservations[result.cell] = cargo_id; cargo.reserved_cell = result.cell; self.time = at
         return result
 
+    @_checked
     def reject_if_no_storage(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'AT_INBOUND' or cargo.reserved_cell is not None:
@@ -136,6 +203,7 @@ class CargoFlow:
         cargo.state = 'REJECTED'; cargo.reason = result.reason; self.time = at
         return result
 
+    @_checked
     def lift_inbound(self, cargo_id: str, robot: str, at: float, *, cross_dock: bool = False):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'AT_INBOUND' or not isinstance(robot,str) or not robot or robot in self.carriers:
@@ -150,6 +218,7 @@ class CargoFlow:
         cargo.state = 'CARRIED_OUTBOUND' if cross_dock else 'CARRIED_INBOUND'
         cargo.robot = robot; self.carriers[robot] = cargo_id; self.time = at
 
+    @_checked
     def convert_carried_to_crossdock(self, cargo_id, at, *, trajectory, table, battery, config,
                                      to_charger_wh, waiting_wh, charger_reachable):
         """Replace a carried-inbound plan only after safe-stop reservation succeeds.
@@ -204,6 +273,7 @@ class CargoFlow:
         cargo.reserved_cell=None; cargo.state='CARRIED_OUTBOUND'; self.time=at
         return plan
 
+    @_checked
     def store(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         cell = cargo.reserved_cell
@@ -230,6 +300,7 @@ class CargoFlow:
         cargo.robot = None; cargo.reserved_cell = None; cargo.cell = cell
         cargo.state = 'STORED'; self.inventory[cell] = cargo_id; self.time = at
 
+    @_checked
     def lift_outbound(self, cargo_id: str, robot: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'STORED' or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers:
@@ -243,6 +314,7 @@ class CargoFlow:
         del self.inventory[cargo.cell]; cargo.cell = None; cargo.robot = robot
         cargo.state = 'CARRIED_OUTBOUND'; self.carriers[robot] = cargo_id; self.time = at
 
+    @_checked
     def deliver(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'CARRIED_OUTBOUND' or at < cargo.release_time or self.outbound_active[cargo.outbound_port] is not None:
@@ -250,6 +322,7 @@ class CargoFlow:
         del self.carriers[cargo.robot]; cargo.robot = None; cargo.state = 'AT_OUTBOUND'
         cargo.outbound_started = at; self.outbound_active[cargo.outbound_port] = cargo_id; self.time = at
 
+    @_checked
     def depart(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'AT_OUTBOUND' or at < cargo.outbound_started + self.processing_time:
