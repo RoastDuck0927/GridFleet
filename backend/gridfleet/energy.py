@@ -51,31 +51,39 @@ class Battery:
         return charger_reachable and self.remaining_wh>=sum(values)+reserve*self.capacity_wh
 
 class ChargingStation:
-    """Single-occupant charging resource; routing and waiting are separate."""
-    def __init__(self, station_id: str, power_w: float):
-        if not isinstance(station_id,str) or not station_id.strip(): raise ValueError('invalid station ID')
+    """Single-occupant charging resource; release only after physical exit."""
+    def __init__(self, station_id: str, power_w: float, *, warehouse_map):
+        from gridfleet.map import WarehouseMap
+        if not isinstance(station_id,str) or not station_id.strip() or not isinstance(warehouse_map,WarehouseMap):raise ValueError('invalid station or map')
+        warehouse_map.validate()
+        facility=next((f for f in warehouse_map.facilities if f.id==station_id and f.type=='CHARGING'),None)
+        if facility is None:raise ValueError('unknown charging facility')
         power=_finite(power_w,'power')
-        if power<=0: raise ValueError('charging power must be positive')
-        self.id=station_id; self.power_w=power; self.occupant=None
+        if power<=0:raise ValueError('charging power must be positive')
+        self.id=station_id;self.power_w=power;self.cell=(facility.row,facility.col);self.map=warehouse_map;self.occupant=None
 
-    def enter(self, robot_id: str, *, loaded: bool):
-        if not isinstance(robot_id,str) or not robot_id or type(loaded) is not bool:
-            raise ValueError('invalid robot or load status')
-        if loaded or self.occupant is not None: raise ValueError('station unavailable or robot loaded')
+    def enter(self,robot_id: str,*,loaded: bool,table,at: float):
+        from gridfleet.reservations import ReservationTable
+        if not isinstance(robot_id,str) or not robot_id or type(loaded) is not bool or not isinstance(table,ReservationTable):
+            raise ValueError('invalid robot, table or load status')
+        if loaded or self.occupant is not None or table.now!=at or table.warehouse_map!=self.map:raise ValueError('station unavailable, loaded or map/clock mismatch')
+        plan=table.get(robot_id)
+        center=((self.cell[0]+.5)*table.cell_size,(self.cell[1]+.5)*table.cell_size)
+        if plan is None or plan.trajectory.position_at(at)!=center or plan.trajectory.velocity_at(at)!=0:
+            raise ValueError('robot is not stopped at the charging station')
         self.occupant=robot_id
 
-    def charge(self, robot_id: str, battery: Battery, duration_s: float) -> Battery:
-        if self.occupant != robot_id: raise ValueError('robot does not occupy station')
-        return battery.charge(self.power_w,duration_s)
-
-    def leave(self, robot_id: str, battery: Battery, *, task_wh: float, to_charger_wh: float,
-              waiting_wh: float, reserve_fraction: float, charger_reachable: bool):
-        if self.occupant != robot_id: raise ValueError('robot does not occupy station')
-        if not battery.can_accept(task_wh,to_charger_wh,waiting_wh,reserve_fraction,
-                                  charger_reachable=charger_reachable):
+    def release_after_exit(self,robot_id: str,meter,*,table,at: float,loaded: bool,task_wh: float,
+                           to_charger_wh: float,waiting_wh: float,reserve_fraction: float,charger_reachable: bool):
+        from gridfleet.reservations import ReservationTable
+        if self.occupant!=robot_id or not isinstance(meter,EnergyMeter) or meter.robot_id!=robot_id or meter.time!=at or meter.state=='CHARGING' or not isinstance(table,ReservationTable) or table.now!=at or loaded is not False or table.warehouse_map!=self.map:
+            raise ValueError('station owner, energy, load, map or logical time mismatch')
+        plan=table.get(robot_id)
+        if plan is None or any(x.cell==self.cell and x.start<=at<x.end for x in plan.intervals):
+            raise ValueError('robot envelope has not cleared the charging station')
+        if not meter.battery.can_accept(task_wh,to_charger_wh,waiting_wh,reserve_fraction,charger_reachable=charger_reachable):
             raise ValueError('insufficient energy for safe exit')
         self.occupant=None
-
 
 def trajectory_energy(trajectory, *, move_power_w, idle_power_w, operation_power_w=0, operation_seconds=0):
     """Integrate a trajectory's actual straight motion and stationary gaps."""
@@ -191,13 +199,14 @@ def choose_charger_route(warehouse_map, start, battery: Battery, config, *, star
 
 class EnergyMeter:
     """Logical-time power integration; station scheduling remains external."""
-    def __init__(self,battery: Battery,config,*,initial_time: float = 0):
+    def __init__(self,battery: Battery,config,*,initial_time: float = 0,robot_id: str | None = None):
         from gridfleet.config import ScenarioConfig
         if not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig) or battery.capacity_wh!=config.battery_capacity_wh:
             raise ValueError('battery and energy configuration do not match')
         at=_finite(initial_time,'initial_time')
         if at<0:raise ValueError('initial time must be nonnegative')
-        self.battery=battery;self.config=config;self.time=at;self.state='IDLE'
+        if robot_id is not None and (not isinstance(robot_id,str) or not robot_id):raise ValueError('invalid robot ID')
+        self.battery=battery;self.config=config;self.time=at;self.state='IDLE';self.robot_id=robot_id;self._station=None
 
     def preview_at(self,at: float,*,minimum_remaining_wh: float = 0):
         now=_finite(at,'time');minimum=_finite(minimum_remaining_wh,'minimum_remaining_wh')
@@ -208,7 +217,9 @@ class EnergyMeter:
                 'EMPTY_MOVE':self.config.empty_power,'LOADED_MOVE':self.config.loaded_power,
                 'LIFT':self.config.lift_drop_power,'DROP':self.config.lift_drop_power}
         if self.state=='CHARGING':
-            next_battery=self.battery.charge(self.config.charging_power,duration)
+            if self._station is None or self._station.occupant!=self.robot_id:
+                raise ValueError('charging station ownership is inconsistent')
+            next_battery=self.battery.charge(self._station.power_w,duration)
         else:
             consumed=energy_for(powers[self.state],duration)
             next_battery=self.battery.consume(consumed)
@@ -221,13 +232,29 @@ class EnergyMeter:
         self.battery=result;self.time=float(at)
         return result
 
-    def transition(self,state: str,at: float,*,minimum_remaining_wh: float = 0):
+    def transition(self,state: str,at: float,*,minimum_remaining_wh: float = 0,
+                   station: ChargingStation | None = None, loaded: bool | None = None,
+                   exit_budget: dict | None = None):
         if state not in ('IDLE','WAIT','TURN','EMPTY_MOVE','LOADED_MOVE','LIFT','DROP','CHARGING'):
             raise ValueError('unknown energy state')
-        # The caller must first establish station occupancy and safe charging
-        # transitions; this meter performs accounting, not scheduling.
-        self.advance_to(at,minimum_remaining_wh=minimum_remaining_wh)
-        self.state=state
+        entering=state=='CHARGING' and self.state!='CHARGING'
+        leaving=self.state=='CHARGING' and state!='CHARGING'
+        if self._station is not None and self._station.occupant==self.robot_id and state in ('LOADED_MOVE','LIFT','DROP'):
+            raise ValueError('occupied charging station requires an empty robot')
+        if entering:
+            if not self.robot_id or not isinstance(station,ChargingStation) or station.occupant!=self.robot_id or loaded is not False:
+                raise ValueError('charging requires an occupied station and an empty robot')
+            if self._station is not None and self._station is not station and self._station.occupant==self.robot_id:
+                raise ValueError('previous charging station is still occupied')
+        if leaving and (not isinstance(exit_budget,dict) or set(exit_budget)!={'task_wh','to_charger_wh','waiting_wh','reserve_fraction','charger_reachable'}):
+            raise ValueError('safe charging exit requires an explicit energy budget')
+        result=self.preview_at(at,minimum_remaining_wh=minimum_remaining_wh)
+        if leaving and not result.can_accept(**exit_budget):
+            raise ValueError('unsafe energy budget for leaving charge state')
+        self.battery=result;self.time=float(at);self.state=state
+        if entering:self._station=station
+        # A stopped charging session still occupies the station until the
+        # independently reserved trajectory has physically cleared it.
 
 
 def advance_energy_batch(meters: dict[str,EnergyMeter], at: float, *, minimums: dict[str,float] | None = None):

@@ -16,7 +16,7 @@ class AtomicLiftIntegrationTests(unittest.TestCase):
         w=Workload((Inbound('a',0,'in'),),(Outbound('a',10,'out'),),())
         flow=CargoFlow(MAP,w,(),validate_temporal(MAP,()));conf=ScenarioConfig();battery=Battery(500,500)
         flow.arrive('a',0);flow.admit('in',0);storage=flow.reserve('a',0)
-        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
         def build(path,start):
             return build_trajectory(path,cell_size=1,acceleration=conf.acceleration,deceleration=conf.deceleration,
                   max_speed=conf.max_speed,direction_change_time=conf.direction_change_time,start_time=start)

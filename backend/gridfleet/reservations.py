@@ -28,7 +28,13 @@ class ReservationConflict(ValueError):
     pass
 
 class ReservationTable:
-    def __init__(self, rows, cols, *, cell_size, half_row, half_col, time_buffer):
+    def __init__(self, rows, cols, *, cell_size, half_row, half_col, time_buffer, warehouse_map=None):
+        if warehouse_map is not None:
+            from gridfleet.map import WarehouseMap
+            if not isinstance(warehouse_map,WarehouseMap) or (rows,cols,cell_size)!=(warehouse_map.rows,warehouse_map.cols,warehouse_map.cell_size_meters):
+                raise ValueError('reservation map mismatch')
+            warehouse_map.validate()
+        self.warehouse_map=warehouse_map
         self.rows=rows; self.cols=cols; self.cell_size=cell_size
         self.half_row=half_row; self.half_col=half_col; self.time_buffer=time_buffer
         self._plans={}

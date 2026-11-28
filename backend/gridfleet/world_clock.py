@@ -14,7 +14,7 @@ class WorldClock:
         if set(meters)!=set(table.robot_ids()) or any(not isinstance(x,EnergyMeter) for x in meters.values()):
             raise ValueError('energy meters must correspond to reserved robots')
         if len({id(x) for x in meters.values()})!=len(meters):raise ValueError('duplicate energy meter')
-        if (table.rows,table.cols,table.cell_size)!=(flow.map.rows,flow.map.cols,flow.map.cell_size_meters):raise ValueError('map mismatch')
+        if table.warehouse_map!=flow.map:raise ValueError('map mismatch')
         if inventory is not None and inventory.map!=flow.map:raise ValueError('inventory map mismatch')
         self.flow=flow;self.table=table;self.meters=dict(meters);self.inventory=inventory
         self._check_clocks(flow.time);self._check_inventory(flow.time)

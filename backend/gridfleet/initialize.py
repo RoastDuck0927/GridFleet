@@ -41,7 +41,7 @@ def initialize(scenario: Scenario, *, progress=None) -> InitializedWorld:
                    future_inbound_demand=demand)
     table=ReservationTable(m.rows,m.cols,cell_size=m.cell_size_meters,
        half_row=conf.robot_length/2+conf.safety_margin,half_col=conf.robot_width/2+conf.safety_margin,
-       time_buffer=conf.time_safety_buffer)
+       time_buffer=conf.time_safety_buffer,warehouse_map=m)
     blocked={(r,c) for r,row in enumerate(m.grid) for c,k in enumerate(row) if k in 'XIOC'}
     choices=[(r,c) for r,row in enumerate(m.grid) for c,k in enumerate(row) if k in 'SA']
     random.Random(conf.seed).shuffle(choices)

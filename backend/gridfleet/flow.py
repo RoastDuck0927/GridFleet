@@ -280,7 +280,7 @@ class CargoFlow:
             raise ValueError('outbound port is occupied')
         if not isinstance(trajectory,Trajectory) or not isinstance(table,ReservationTable) or not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig):
             raise ValueError('invalid planning objects')
-        if (table.rows,table.cols,table.cell_size)!=(self.map.rows,self.map.cols,self.map.cell_size_meters) or table.time_buffer<config.time_safety_buffer or battery.capacity_wh!=config.battery_capacity_wh or table.now!=at or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
+        if table.warehouse_map!=self.map or table.time_buffer<config.time_safety_buffer or battery.capacity_wh!=config.battery_capacity_wh or table.now!=at or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
             raise ValueError('planning components or logical clock do not match scenario')
         source=next(f for f in self.map.facilities if f.id==cargo.inbound_port)
         outlet=next(f for f in self.map.facilities if f.id==cargo.outbound_port)
@@ -342,7 +342,7 @@ class CargoFlow:
             raise ValueError('outbound port is currently occupied')
         if not isinstance(trajectory,Trajectory) or not isinstance(table,ReservationTable) or not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig):
             raise ValueError('invalid planning objects')
-        if (table.rows,table.cols,table.cell_size)!=(self.map.rows,self.map.cols,self.map.cell_size_meters) or table.time_buffer < config.time_safety_buffer or table.now!=at or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
+        if table.warehouse_map!=self.map or table.time_buffer < config.time_safety_buffer or table.now!=at or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
             raise ValueError('reservation table does not match map, safety buffer or logical clock')
         if battery.capacity_wh != config.battery_capacity_wh:
             raise ValueError('battery capacity does not match robot configuration')

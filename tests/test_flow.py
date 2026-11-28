@@ -95,7 +95,7 @@ class CarriedCrossDockTests(unittest.TestCase):
         from gridfleet.motion import build_trajectory
         from gridfleet.reservations import ReservationTable
         f=FlowTests().make(); f.arrive('a',0); f.admit('in',0); result=f.reserve('a',0);f.lift_inbound('a','r',0)
-        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
         stationary=build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
         table.commit('r',stationary)
         if with_other:
@@ -206,7 +206,7 @@ class AtomicCrossDockLiftTests(unittest.TestCase):
         from gridfleet.motion import Trajectory,build_trajectory
         from gridfleet.reservations import ReservationTable
         f=FlowTests().make();f.arrive('a',0);f.admit('in',0);r=f.reserve('a',0)
-        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
         stationary=build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
         table.commit('r',stationary)
         if with_other:

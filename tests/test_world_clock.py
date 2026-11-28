@@ -14,7 +14,7 @@ from test_storage import MAP
 class WorldClockTests(unittest.TestCase):
     def setup_world(self):
         flow=CargoFlow(MAP,Workload((),(),()),(),validate_temporal(MAP,()))
-        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
         def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
         table.commit('r1',stop((1,1)));table.commit('r2',stop((1,3)))
         meters={'r1':EnergyMeter(Battery(500,100),ScenarioConfig()),'r2':EnergyMeter(Battery(500,25.01),ScenarioConfig())}

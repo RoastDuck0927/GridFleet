@@ -23,7 +23,7 @@ class TwoRobotCoreTests(unittest.TestCase):
         w=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
                    (Outbound('a',0,'out'),Outbound('b',0,'out')),())
         flow=CargoFlow(m,w,(),validate_temporal(m,()));conf=ScenarioConfig()
-        table=ReservationTable(5,7,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table=ReservationTable(5,7,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=m)
         batteries={'r1':Battery(500,500),'r2':Battery(500,500)}
         def build(path,at):
             return build_trajectory(path,cell_size=1,acceleration=conf.acceleration,deceleration=conf.deceleration,

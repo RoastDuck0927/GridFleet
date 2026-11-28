@@ -15,7 +15,7 @@ class CoreIntegrationTests(unittest.TestCase):
     def test_released_crossdock_with_real_paths_reservations_and_energy(self):
         config=ScenarioConfig();workload=Workload((Inbound('cargo',0,'in'),),(Outbound('cargo',0,'out'),),())
         flow=CargoFlow(MAP,workload,(),validate_temporal(MAP,()))
-        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
         robot='r'; battery=Battery(500,500)
         def build(path,at):
             return build_trajectory(path,cell_size=1,acceleration=config.acceleration,deceleration=config.deceleration,

@@ -23,7 +23,7 @@ class YieldTests(unittest.TestCase):
         from test_m1 import MAP
         from gridfleet.map import WarehouseMap
         m=WarehouseMap.from_dict(MAP)
-        t=ReservationTable(3,5,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        t=ReservationTable(3,5,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=m)
         def stationary(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
         old=t.commit('a',stationary((1,1)));t.commit('b',stationary((1,2)))
         kw=dict(robot_id='a',at=0,candidates=[(1,2),(0,1)],warehouse_map=m,inventory=set(),loaded=False,
@@ -43,7 +43,7 @@ class YieldClockTests(unittest.TestCase):
         from gridfleet.reservations import ReservationTable
         from test_m1 import MAP
         from gridfleet.map import WarehouseMap
-        m=WarehouseMap.from_dict(MAP);t=ReservationTable(3,5,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        m=WarehouseMap.from_dict(MAP);t=ReservationTable(3,5,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=m)
         old=t.commit('r',build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
         t.advance_to(2)
         with self.assertRaises(ValueError):
