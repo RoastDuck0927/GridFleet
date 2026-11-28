@@ -36,3 +36,13 @@ class StoredResponseTests(unittest.TestCase):
         self.assertEqual(report.mean_inbound_response_s,7)
         self.assertEqual(report.unfinished_outbound,1)
         self.assertEqual(report.outbound_completion_rate,0)
+
+class TimeWeightedTests(unittest.TestCase):
+    def test_piecewise_integral_not_sample_average(self):
+        from gridfleet.metrics import TimeWeightedMetric
+        m=TimeWeightedMetric(2)
+        self.assertIsNone(m.mean(0))
+        m.update(1,10);m.update(2,4)
+        self.assertEqual(m.mean(10),(2+10+4*8)/10)
+        self.assertEqual(m.mean(10),m.mean(10))
+        with self.assertRaises(ValueError):m.update(1,0)

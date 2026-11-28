@@ -36,3 +36,30 @@ def cargo_report(flow: CargoFlow) -> CargoReport:
                        sum(inbound_responses)/len(inbound_responses) if inbound_responses else None,
                        len(outbound_responses),sum(outbound_responses)/len(outbound_responses) if outbound_responses else None,
                        tuple(sorted((x.cargo_id,x.reason or 'unspecified') for x in rejected)))
+
+class TimeWeightedMetric:
+    """Integrate a piecewise constant measurement over logical time."""
+    def __init__(self, initial_value: float = 0, *, initial_time: float = 0):
+        from math import isfinite
+        if any(isinstance(x,bool) or not isinstance(x,(int,float)) or not isfinite(x) for x in (initial_value,initial_time)) or initial_time<0:
+            raise ValueError('invalid initial metric state')
+        self.start_time=float(initial_time);self.last_time=float(initial_time)
+        self.value=float(initial_value);self.integral=0.0
+
+    def update(self, at: float, value: float):
+        from math import isfinite
+        if any(isinstance(x,bool) or not isinstance(x,(int,float)) or not isfinite(x) for x in (at,value)) or at<self.last_time:
+            raise ValueError('metric time must be finite and monotonic')
+        new_integral=self.integral+self.value*(at-self.last_time)
+        if not isfinite(new_integral):raise ValueError('metric integral overflow')
+        self.integral=new_integral;self.last_time=float(at);self.value=float(value)
+
+    def mean(self, at: float):
+        from math import isfinite
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<self.last_time:
+            raise ValueError('metric end time must be finite and monotonic')
+        elapsed=at-self.start_time
+        if elapsed==0:return None
+        total=self.integral+self.value*(at-self.last_time)
+        if not isfinite(total):raise ValueError('metric integral overflow')
+        return total/elapsed
