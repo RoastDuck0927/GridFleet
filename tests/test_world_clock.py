@@ -52,3 +52,36 @@ class ClockRollbackTests(unittest.TestCase):
         self.assertEqual((world.flow.time,world.table.now,world.inventory.now),(0,0,0))
         self.assertEqual({k:v.battery for k,v in world.meters.items()},before)
         self.assertTrue(all(v.time==0 for v in world.meters.values()))
+
+class MotionEnergyConsistencyTests(unittest.TestCase):
+    def test_idle_cannot_advance_across_movement(self):
+        world=WorldClockTests().setup_world()
+        move=build_trajectory([(1,1),(1,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        world.table.replace_at_stop('r1',move,0)
+        with self.assertRaises(ValueError):world.advance(0,move.end_time,minimums={'r1':0,'r2':0})
+        self.assertEqual(world.flow.time,0);self.assertEqual(world.table.now,0)
+        world.meters['r1'].transition('EMPTY_MOVE',0)
+        world.advance(0,move.end_time,minimums={'r1':0,'r2':0})
+        self.assertEqual(world.flow.time,move.end_time)
+    def test_cannot_claim_loaded_motion_without_cargo(self):
+        world=WorldClockTests().setup_world()
+        move=build_trajectory([(1,1),(1,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        world.table.replace_at_stop('r1',move,0);world.meters['r1'].transition('LOADED_MOVE',0)
+        with self.assertRaises(ValueError):world.advance(0,move.end_time,minimums={'r1':0,'r2':0})
+        self.assertEqual(world.flow.time,0)
+
+class LoadedEnvelopeClockTests(unittest.TestCase):
+    def test_carried_cargo_requires_pallet_sized_reservation(self):
+        from gridfleet.workload import Inbound,Outbound
+        flow=CargoFlow(MAP,Workload((Inbound('a',0,'in'),),(Outbound('a',0,'out'),),()),(),validate_temporal(MAP,()))
+        flow.arrive('a',0);flow.admit('in',0);flow.lift_inbound('a','r',0,cross_dock=True)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        stop=build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r',stop)
+        meter=EnergyMeter(Battery(500,500),ScenarioConfig())
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP))
+        with self.assertRaises(ValueError):clock.advance(0,1,minimums={'r':25})
+        self.assertEqual(clock.flow.time,0)
+        table.replace_at_stop('r',stop,0,half_row=.475,half_col=.475)
+        clock.advance(0,1,minimums={'r':25})
+        self.assertEqual(clock.flow.time,1)

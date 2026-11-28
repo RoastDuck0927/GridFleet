@@ -36,6 +36,30 @@ class WorldClock:
             raise ValueError('cannot skip a planned inventory change')
         if not isinstance(minimums,dict) or set(minimums)!=set(self.meters):
             raise ValueError('a current energy safety minimum is required for every robot')
+        for robot,meter in self.meters.items():
+            plan=self.table.get(robot)
+            if plan is None or plan.effective_time>before:
+                raise ValueError('robot has no current committed trajectory')
+            carrier=robot in self.flow.carriers
+            if meter.state=='CHARGING' and (meter._station is None or self.flow.charging_robots.get(robot)!=meter._station.id):
+                raise ValueError('charging energy state disagrees with world occupancy')
+            if robot in self.flow.charging_robots and meter.state in ('LIFT','DROP','LOADED_MOVE'):
+                raise ValueError('charging robot cannot carry or handle cargo')
+            if carrier:
+                required_row=max(meter.config.robot_length,meter.config.pallet_length)/2+meter.config.safety_margin
+                required_col=max(meter.config.robot_width,meter.config.pallet_width)/2+meter.config.safety_margin
+                if plan.half_row<required_row or plan.half_col<required_col:
+                    raise ValueError('loaded robot lacks a cargo-sized safety envelope')
+            if after>before:
+                active=[segment for segment in plan.trajectory.segments if segment.start_time<after and segment.end_time>before]
+                moving=meter.state in ('EMPTY_MOVE','LOADED_MOVE')
+                if moving:
+                    if robot in self.flow.busy_robots or (meter.state=='LOADED_MOVE')!=carrier:
+                        raise ValueError('motion load or atomic operation state mismatch')
+                    if len(active)!=1 or active[0].start_time>before or active[0].end_time<after:
+                        raise ValueError('motion energy state does not cover the whole trajectory segment')
+                elif active:
+                    raise ValueError('stationary energy state conflicts with planned motion')
         # Preflight every energy ledger before any component clock moves.
         prepared={robot:meter.preview_at(after,minimum_remaining_wh=minimums[robot]) for robot,meter in self.meters.items()}
         previous={robot:(meter.battery,meter.time) for robot,meter in self.meters.items()}

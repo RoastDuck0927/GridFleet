@@ -13,6 +13,8 @@ class ReservationPlan:
     intervals: tuple[CellInterval,...]
     effective_time: float
     locked_until: float
+    half_row: float
+    half_col: float
 
 @dataclass(frozen=True)
 class ReservationProposal:
@@ -23,6 +25,8 @@ class ReservationProposal:
     effective_time: float
     blocked_cells: frozenset[tuple[int,int]]
     locked_until: float
+    half_row: float
+    half_col: float
 
 class ReservationConflict(ValueError):
     pass
@@ -76,7 +80,9 @@ class ReservationTable:
             raise ValueError('invalid robot ID or already reserved')
         intervals=self._coverage(trajectory,half_row,half_col)
         self._check(robot_id,intervals,blocked_cells)
-        result=ReservationPlan(robot_id,1,trajectory,intervals,0.0,0.0)
+        result=ReservationPlan(robot_id,1,trajectory,intervals,0.0,0.0,
+                               max(self.half_row,half_row if half_row is not None else self.half_row),
+                               max(self.half_col,half_col if half_col is not None else self.half_col))
         self._plans[robot_id]=result
         return result
 
@@ -100,7 +106,9 @@ class ReservationTable:
                 for x in new if x.end>max(0,at-self.time_buffer)]
         combined=tuple(prefix+future)
         self._check(robot_id,combined,blocked_cells)
-        proposal=ReservationProposal(robot_id,old.version,trajectory,combined,at,frozenset(blocked_cells),locked_until)
+        proposal=ReservationProposal(robot_id,old.version,trajectory,combined,at,frozenset(blocked_cells),locked_until,
+                                     max(self.half_row,half_row if half_row is not None else self.half_row),
+                                     max(self.half_col,half_col if half_col is not None else self.half_col))
         self._pending[id(proposal)]=proposal
         return proposal
 
@@ -113,7 +121,7 @@ class ReservationTable:
         if proposal.effective_time<self.now:
             raise ReservationConflict('reservation proposal is in the past')
         self._check(proposal.robot_id,proposal.intervals,proposal.blocked_cells|frozenset(blocked_cells))
-        result=ReservationPlan(proposal.robot_id,old.version+1,proposal.trajectory,proposal.intervals,proposal.effective_time,proposal.locked_until)
+        result=ReservationPlan(proposal.robot_id,old.version+1,proposal.trajectory,proposal.intervals,proposal.effective_time,proposal.locked_until,proposal.half_row,proposal.half_col)
         self._plans[proposal.robot_id]=result
         self._pending.pop(id(proposal),None)
         return result

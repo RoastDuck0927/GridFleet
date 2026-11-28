@@ -38,7 +38,8 @@ class ChargingIntegrationTests(unittest.TestCase):
         self.assertEqual(station.occupant,'r')
         with self.assertRaises(ValueError):coordinator.release_after_exit('r','charge',360,exit_budget=budget)
         route=trajectory([(1,0),(1,1)],360);table.replace_at_stop('r',route,360);meter.transition('EMPTY_MOVE',360)
-        end=route.end_time+.02;world.advance(360,end,minimums={'r':25})
+        world.advance(360,route.end_time,minimums={'r':25});meter.transition('IDLE',route.end_time)
+        end=route.end_time+.02;world.advance(route.end_time,end,minimums={'r':25})
         coordinator.release_after_exit('r','charge',end,exit_budget=budget)
         self.assertIsNone(station.occupant)
 
@@ -65,3 +66,12 @@ class ChargingMovementIntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):world.advance(0,11,minimums={'r':0})
         self.assertEqual((flow.time,table.now,meter.time),(0,0,0))
         self.assertEqual(meter.battery.remaining_wh,100);self.assertEqual(station.occupant,'r')
+
+class ChargingStateConsistencyTests(unittest.TestCase):
+    def test_handling_state_inside_station_cannot_advance(self):
+        flow,table,meter,station,_=ChargingIntegrationTests().build(Workload((),(),()))
+        coordinator=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        world=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP))
+        coordinator.enter('r','charge',0);meter.transition('LIFT',0)
+        with self.assertRaises(ValueError):world.advance(0,1,minimums={'r':0})
+        self.assertEqual(world.flow.time,0);self.assertEqual(station.occupant,'r')
