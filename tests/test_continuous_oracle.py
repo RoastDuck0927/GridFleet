@@ -82,3 +82,31 @@ class AnalyticOracleTests(unittest.TestCase):
             try: table.commit('b',b)
             except ReservationConflict: continue
             self.assertFalse(analytic_collision(a,b,.4,.4),delay)
+
+class RandomAnalyticOracleTests(unittest.TestCase):
+    def test_fixed_seed_varied_routes(self):
+        import random
+        rng=random.Random(29)
+        def path(start,end):
+            result=[start];r,c=start
+            # Move along one axis then the other, randomly choose order.
+            axes=[0,1]
+            if rng.randrange(2):axes.reverse()
+            for axis in axes:
+                while (r,c)[axis]!=end[axis]:
+                    if axis==0:r+=1 if end[0]>r else -1
+                    else:c+=1 if end[1]>c else -1
+                    result.append((r,c))
+            return result
+        accepted=0
+        for _ in range(200):
+            cells=[(rng.randrange(5),rng.randrange(5)) for _ in range(4)]
+            a=trajectory(path(cells[0],cells[1]),rng.randrange(4))
+            b=trajectory(path(cells[2],cells[3]),rng.randrange(15))
+            table=ReservationTable(5,5,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+            table.commit('a',a)
+            try:table.commit('b',b)
+            except ReservationConflict:continue
+            accepted+=1
+            self.assertFalse(analytic_collision(a,b,.4,.4),(cells,a,b))
+        self.assertGreater(accepted,0)
