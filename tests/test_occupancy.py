@@ -1,0 +1,25 @@
+import math
+import unittest
+from gridfleet.motion import build_trajectory
+from gridfleet.occupancy import coverage
+
+class CoverageTests(unittest.TestCase):
+    def test_covers_independent_dense_geometry_and_persistent_stop(self):
+        trajectory=build_trajectory([(1,1),(1,2),(1,3),(2,3)],cell_size=1,
+                   acceleration=.5,deceleration=.5,max_speed=2,start_time=2,direction_change_time=1)
+        reservations=coverage(trajectory,4,5,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        by_cell={}
+        for item in reservations:by_cell.setdefault(item.cell,[]).append((item.start,item.end))
+        for i in range(int((trajectory.end_time+2)*100)+1):
+            t=i/100; r,c=trajectory.position_at(t)
+            for row in range(4):
+                for col in range(5):
+                    overlaps=(r+.4>=row and r-.4<=row+1 and c+.4>=col and c-.4<=col+1)
+                    if overlaps:
+                        self.assertTrue(any(a<=t<b for a,b in by_cell.get((row,col),[])),(t,row,col))
+        self.assertTrue(any(math.isinf(b) for a,b in by_cell[(2,3)]))
+    def test_boundary_and_stationary(self):
+        t=build_trajectory([(0,0)],cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        intervals=coverage(t,2,2,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        self.assertEqual(len(intervals),1); self.assertTrue(math.isinf(intervals[0].end))
+        with self.assertRaises(ValueError): coverage(t,2,2,cell_size=1,half_row=.6,half_col=.4,time_buffer=.01)

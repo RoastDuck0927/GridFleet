@@ -1,0 +1,76 @@
+"""Conservative continuous-time cell coverage for axis-aligned trajectories.
+
+This generates occupancy intervals, not a traffic manager. Callers must check
+against static obstacles, inventory, facilities, and other reservations.
+"""
+from dataclasses import dataclass
+from math import inf, isfinite
+from gridfleet.motion import Trajectory
+
+@dataclass(frozen=True)
+class CellInterval:
+    cell: tuple[int,int]
+    start: float
+    end: float
+
+
+def coverage(trajectory: Trajectory, rows: int, cols: int, *, cell_size: float,
+             half_row: float, half_col: float, time_buffer: float) -> tuple[CellInterval,...]:
+    if type(rows) is not int or type(cols) is not int or rows<=0 or cols<=0:
+        raise ValueError('invalid grid dimensions')
+    values=(cell_size,half_row,half_col,time_buffer)
+    if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) for v in values):
+        raise ValueError('coverage parameters must be finite')
+    if cell_size<=0 or half_row<=0 or half_col<=0 or time_buffer<=0:
+        raise ValueError('dimensions and time buffer must be positive')
+    extents=(half_row,half_col); bounds=(rows*cell_size,cols*cell_size)
+    points=[trajectory.initial]+[s.end for s in trajectory.segments]
+    for point in points:
+        if any(point[i]-extents[i]<0 or point[i]+extents[i]>bounds[i] for i in range(2)):
+            raise ValueError('body envelope leaves the grid')
+    intervals=[]
+    def add(cell,begin,end):
+        intervals.append(CellInterval(cell,max(0.0,begin-time_buffer),end+time_buffer if end!=inf else inf))
+    def stationary(pos,begin,end):
+        if end<=begin:return
+        for r in range(rows):
+            for c in range(cols):
+                if (pos[0]+half_row>=r*cell_size and pos[0]-half_row<=(r+1)*cell_size and
+                    pos[1]+half_col>=c*cell_size and pos[1]-half_col<=(c+1)*cell_size):
+                    add((r,c),begin,end)
+    last=trajectory.initial; last_time=0.0
+    for segment in trajectory.segments:
+        if segment.start_time<last_time or segment.start!=last:
+            raise ValueError('discontinuous trajectory')
+        stationary(last,last_time,segment.start_time)
+        a,b=segment.start,segment.end
+        moving=[i for i in range(2) if a[i]!=b[i]]
+        if len(moving)!=1: raise ValueError('trajectory segment must move on one axis')
+        axis=moving[0]; other=1-axis
+        if abs(abs(b[axis]-a[axis])-segment.profile.distance)>1e-8:
+            raise ValueError('segment length does not match profile')
+        sign=1 if b[axis]>a[axis] else -1
+        for r in range(rows):
+            for c in range(cols):
+                indices=(r,c)
+                other_low=indices[other]*cell_size; other_high=other_low+cell_size
+                if a[other]+extents[other]<other_low or a[other]-extents[other]>other_high:
+                    continue
+                low=indices[axis]*cell_size-extents[axis]
+                high=(indices[axis]+1)*cell_size+extents[axis]
+                if sign>0: enter,leave=low-a[axis],high-a[axis]
+                else: enter,leave=a[axis]-high,a[axis]-low
+                enter=max(0.0,enter); leave=min(segment.profile.distance,leave)
+                if enter>leave:continue
+                add((r,c), segment.start_time+segment.profile.time_at_distance(enter),
+                    segment.start_time+segment.profile.time_at_distance(leave))
+        last=segment.end;last_time=segment.end_time
+    stationary(last,last_time,inf)
+    # Merge overlapping buffered intervals on each resource.
+    merged=[]
+    for item in sorted(intervals,key=lambda x:(x.cell,x.start,x.end)):
+        if merged and merged[-1].cell==item.cell and item.start<=merged[-1].end:
+            previous=merged[-1]
+            merged[-1]=CellInterval(item.cell,previous.start,max(previous.end,item.end))
+        else:merged.append(item)
+    return tuple(merged)
