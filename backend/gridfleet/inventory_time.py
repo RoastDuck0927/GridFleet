@@ -40,6 +40,12 @@ class InventoryTimeline:
             if previous.cell==item.cell and previous.start<item.end and item.start<previous.end:
                 raise ValueError('overlapping pallet position')
         self._items.append(item)
+    def cancel_future(self,cargo_id: str):
+        """Cancel only a not-yet-started planned pallet interval."""
+        matches=[i for i,item in enumerate(self._items) if item.cargo_id==cargo_id and item.start>self.now]
+        if len(matches)!=1:raise ValueError('no uniquely cancellable future pallet')
+        del self._items[matches[0]]
+
     def close_on_pickup(self,cargo_id: str,at: float):
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<0:raise ValueError('invalid pickup time')
         if at!=self.now:raise ValueError('pickup must occur at current logical time')

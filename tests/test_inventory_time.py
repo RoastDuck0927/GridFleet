@@ -34,3 +34,11 @@ class NoPlannedDisappearanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):t.add(PalletInterval('a',(1,2),0,10))
         t.add(PalletInterval('a',(1,2),0));t.advance_to(5);t.close_on_pickup('a',5)
         with self.assertRaises(ValueError):t.add(PalletInterval('a',(1,3),6))
+
+class FutureCancellationTests(unittest.TestCase):
+    def test_only_unplaced_future_interval_can_be_cancelled(self):
+        t=InventoryTimeline(MAP);t.add(PalletInterval('a',(1,2),10));t.advance_to(5)
+        t.cancel_future('a');self.assertEqual(t.intervals,())
+        t.add(PalletInterval('a',(1,3),10));t.advance_to(10)
+        with self.assertRaises(ValueError):t.cancel_future('a')
+        self.assertEqual(t.intervals[0].cell,(1,3))
