@@ -12,7 +12,7 @@ class EventTests(unittest.TestCase):
         eng.schedule(2,3,'later');eng.schedule(2,1,'first')
         eng.schedule(2,0,'stale',entity='r',version=1)
         eng.schedule(9,1,'future');eng.start();eng.pause()
-        self.assertEqual(eng.step(),4); self.assertEqual(seen,['first','cascade','later'])
+        self.assertEqual(eng.step(),3); self.assertEqual(seen,['first','cascade','later'])
         self.assertEqual(eng.status,'PAUSED');self.assertEqual(eng.time,2)
         self.assertEqual(eng.next_time,9);self.assertEqual(advances,[(0,2)])
         eng.resume();eng.step();self.assertEqual(eng.time,9);self.assertIsNone(eng.next_time)
@@ -71,3 +71,11 @@ class ReservationVersionIntegrationTests(unittest.TestCase):
         eng.start()
         while eng.next_time is not None:eng.step()
         self.assertEqual(seen,['new']);self.assertEqual(eng.time,new.trajectory.end_time)
+
+class StaleFutureTests(unittest.TestCase):
+    def test_stale_future_does_not_advance_clock_or_prevent_completion(self):
+        eng=EventEngine(lambda e,x:None);eng.set_version('r',2)
+        eng.schedule(100,0,'obsolete',entity='r',version=1);eng.start()
+        self.assertIsNone(eng.next_time);self.assertEqual(eng.step(),0)
+        self.assertEqual(eng.time,0)
+        eng.finish(all_terminal=True);self.assertEqual(eng.status,'COMPLETED')

@@ -50,7 +50,14 @@ class EventEngine:
     def stop(self):
         if self.status not in ('RUNNING','PAUSED'):raise ValueError('cannot stop')
         self.status='STOPPED'
+    def _discard_stale_heads(self):
+        while self._queue:
+            event=self._queue[0]
+            if event.version is None or self.versions.get(event.entity)==event.version:break
+            heappop(self._queue)
+
     def finish(self, *, all_terminal: bool):
+        self._discard_stale_heads()
         if self.status not in ('RUNNING','PAUSED') or type(all_terminal) is not bool:
             raise ValueError('invalid completion request')
         if not all_terminal or self._queue:
@@ -58,16 +65,20 @@ class EventEngine:
         self.status='COMPLETED'
 
     def stall(self, reason: str):
+        self._discard_stale_heads()
         if self.status not in ('RUNNING','PAUSED') or not isinstance(reason,str) or not reason.strip():
             raise ValueError('invalid stall request')
         if self._queue:raise ValueError('cannot stall while future events are pending')
         self.failure=reason;self.status='STALLED'
 
     @property
-    def next_time(self):return self._queue[0].time if self._queue else None
+    def next_time(self):
+        self._discard_stale_heads()
+        return self._queue[0].time if self._queue else None
 
     def step(self):
         if self.status not in ('RUNNING','PAUSED'):raise ValueError('engine is not runnable')
+        self._discard_stale_heads()
         if not self._queue:return 0
         target=self._queue[0].time
         try:
