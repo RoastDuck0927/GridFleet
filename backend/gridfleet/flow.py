@@ -36,6 +36,9 @@ class CargoRecord:
     pending_robot: str | None = None
     pending_until: float | None = None
     pending_plan_version: int | None = None
+    pending_outbound_robot: str | None = None
+    pending_outbound_until: float | None = None
+    pending_outbound_version: int | None = None
     stored_at: float | None = None
     outbound_started: float | None = None
     departed_time: float | None = None
@@ -159,6 +162,13 @@ class CargoFlow:
                 if item.pending_robot in expected_busy or item.pending_robot in expected_carriers:
                     raise ValueError('robot has conflicting operation')
                 expected_busy[item.pending_robot]=cid
+            outbound_pending=(item.pending_outbound_robot,item.pending_outbound_until,item.pending_outbound_version)
+            if any(v is not None for v in outbound_pending):
+                if item.state!='STORED' or any(v is None for v in outbound_pending):
+                    raise ValueError('invalid pending outbound lift')
+                if item.pending_outbound_robot in expected_busy or item.pending_outbound_robot in expected_carriers:
+                    raise ValueError('robot has conflicting operation')
+                expected_busy[item.pending_outbound_robot]=cid
             if item.state=='CARRIED_INBOUND' and item.reserved_cell is None:
                 raise ValueError('inbound cargo lost its reservation')
             if item.stored_at is not None and (item.arrival_time is None or item.stored_at<item.arrival_time or item.stored_at>self.time):
@@ -212,7 +222,7 @@ class CargoFlow:
         from gridfleet.storage import InitialCargo, ProtectedInbound, allocate_storage
         # Until the traffic layer can account for a carried outbound pallet's
         # complete trajectory, it cannot be treated as already clear.
-        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') or item.pending_robot is not None for item in self.records.values()):
+        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') or item.pending_robot is not None or item.pending_outbound_robot is not None for item in self.records.values()):
             raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
         projected = []
         protected = []
@@ -384,7 +394,7 @@ class CargoFlow:
         cell = cargo.reserved_cell
         if cargo.state != 'CARRIED_INBOUND' or cell is None or self.reservations.get(cell) != cargo_id or cell in self.inventory:
             raise ValueError('cargo has no valid destination reservation')
-        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') or item.pending_robot is not None for item in self.records.values()):
+        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') or item.pending_robot is not None or item.pending_outbound_robot is not None for item in self.records.values()):
             raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
         from gridfleet.storage import _path, validate_temporal
         projected = []
@@ -414,11 +424,11 @@ class CargoFlow:
         from gridfleet.storage import _path
         self.validate();self._time(at)
         if at!=self.time:raise ValueError('readiness must use current logical time')
-        if any(item.state in ('CARRIED_OUTBOUND','AT_OUTBOUND') or item.pending_robot is not None for item in self.records.values()):
+        if any(item.state in ('CARRIED_OUTBOUND','AT_OUTBOUND') or item.pending_robot is not None or item.pending_outbound_robot is not None for item in self.records.values()):
             return ()
         result=[]
         for item in sorted(self.records.values(),key=lambda c:(c.release_time,c.cargo_id)):
-            if item.state!='STORED' or at<item.release_time:continue
+            if item.state!='STORED' or item.pending_outbound_robot is not None or at<item.release_time:continue
             outlet=next(f for f in self.map.facilities if f.id==item.outbound_port)
             path=_path(self.map,item.cell,(outlet.row,outlet.col),set(self.inventory)-{item.cell})
             if path is not None:result.append((item.cargo_id,path))
@@ -427,7 +437,7 @@ class CargoFlow:
     @_checked
     def lift_outbound(self, cargo_id: str, robot: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'STORED' or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
+        if cargo.state != 'STORED' or cargo.pending_outbound_robot is not None or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
             raise ValueError('outbound cargo or robot not eligible')
         if self.inventory.get(cargo.cell) != cargo_id:
             raise ValueError('inventory inconsistent')

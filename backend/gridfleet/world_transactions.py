@@ -11,6 +11,54 @@ class WorldTransactions:
             raise ValueError('world transactions require a synchronized inventory timeline')
         self.clock=clock
 
+    def begin_outbound_lift(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
+        """Commit a real outbound trajectory and lock the lift before starting."""
+        from gridfleet.reservations import ReservationTable
+        from gridfleet.motion import Trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters or not isinstance(trajectory,Trajectory):
+            raise ValueError('world clock, robot or trajectory mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
+        if cargo.state!='STORED' or cargo.pending_outbound_robot is not None or at<cargo.release_time:
+            raise ValueError('cargo is not released and available')
+        if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or meter.state not in ('IDLE','WAIT'):
+            raise ValueError('robot is not idle and empty')
+        if flow.outbound_active[cargo.outbound_port] is not None:raise ValueError('outbound port currently occupied')
+        validate_kinematics(trajectory,config)
+        size=flow.map.cell_size_meters;source=((cargo.cell[0]+.5)*size,(cargo.cell[1]+.5)*size)
+        outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
+        target=((outlet.row+.5)*size,(outlet.col+.5)*size);lift_end=at+config.lift_time
+        if trajectory.start_time!=at or trajectory.initial!=source or trajectory.position_at(trajectory.end_time)!=target or not trajectory.segments or trajectory.segments[0].start_time<lift_end:
+            raise ValueError('trajectory must wait for lift and end at outbound')
+        if any(at<item.start<lift_end for item in timeline.intervals):
+            raise ValueError('pending inventory event must be handled before planning lift')
+        forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row)
+                   if k=='X' or (k in 'IOC' and (r,c)!=(outlet.row,outlet.col))}
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden,half_row=half_row,
+                                       half_col=half_col,locked_until=lift_end)
+        trial=deepcopy(timeline);trial.advance_to(lift_end);trial.close_on_pickup(cargo_id,lift_end)
+        future=tuple(CellInterval(x.cell,max(lift_end,x.start),x.end) for x in proposal.intervals if x.end>lift_end)
+        if trial.conflicts(future,loaded=True):raise ValueError('loaded trajectory intersects projected inventory')
+        battery_after_lift=meter.battery.consume(energy_for(config.lift_drop_power,config.lift_time))
+        remaining=trajectory_energy(trajectory,move_power_w=config.loaded_power,idle_power_w=config.idle_power,
+                                    operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not battery_after_lift.can_accept(remaining,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit outbound task')
+        old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__);old_meter=deepcopy(meter.__dict__)
+        try:
+            plan=table.commit_proposal(proposal,blocked_cells=forbidden)
+            cargo.pending_outbound_robot=robot;cargo.pending_outbound_until=lift_end;cargo.pending_outbound_version=plan.version
+            flow.busy_robots[robot]=cargo_id;meter.transition('LIFT',at);flow.validate()
+            return plan
+        except Exception:
+            table._plans[robot]=old_plan
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
+            meter.__dict__.clear();meter.__dict__.update(old_meter)
+            raise
+
     def complete_outbound_lift(self,cargo_id,robot,at,*,expected_version,to_charger_wh,waiting_wh,charger_reachable):
         """Complete an already timed lift and atomically remove static stock.
 
@@ -21,7 +69,7 @@ class WorldTransactions:
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
-        if cargo.state!='STORED' or at<cargo.release_time or meter.state!='LIFT' or at-meter.state_since<config.lift_time:
+        if cargo.state!='STORED' or at<cargo.release_time or meter.state!='LIFT' or at-meter.state_since<config.lift_time or cargo.pending_outbound_robot!=robot or cargo.pending_outbound_until!=at or cargo.pending_outbound_version!=expected_version:
             raise ValueError('cargo release or atomic lift duration not satisfied')
         plan=table.get(robot)
         if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since:
@@ -50,12 +98,16 @@ class WorldTransactions:
                                     operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
         if not meter.battery.can_accept(moving_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
             raise ValueError('energy budget does not permit outbound task')
-        trial_flow=deepcopy(flow);trial_flow.lift_outbound(cargo_id,robot,at)
+        def clear_pending(target_flow):
+            item=target_flow.records[cargo_id]
+            item.pending_outbound_robot=None;item.pending_outbound_until=None;item.pending_outbound_version=None
+            del target_flow.busy_robots[robot]
+        trial_flow=deepcopy(flow);clear_pending(trial_flow);trial_flow.lift_outbound(cargo_id,robot,at)
         # Single-writer commit: both operations were preflighted. Roll back if
         # an unexpected exception occurs during either assignment.
         old_flow=deepcopy(flow.__dict__);old_timeline=deepcopy(timeline.__dict__)
         try:
-            flow.lift_outbound(cargo_id,robot,at);timeline.close_on_pickup(cargo_id,at)
+            clear_pending(flow);flow.lift_outbound(cargo_id,robot,at);timeline.close_on_pickup(cargo_id,at)
             clock._check_inventory(at)
         except Exception:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
