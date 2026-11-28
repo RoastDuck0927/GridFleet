@@ -35,4 +35,13 @@ uv run --locked gridfleet --help
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-当前 CLI 仅提供帮助和版本信息，尚不能运行仿真。各阶段进度、实际测试结果和限制见 [开发状态](docs/STATE.md)。
+当前 CLI 提供地图模板与校验、Excel 模板、计划生成与校验，尚不能运行仿真。各阶段进度、实际测试结果和限制见 [开发状态](docs/STATE.md)。
+
+
+```bash
+uv run --locked gridfleet map-default map.json
+uv run --locked gridfleet map-validate map.json
+uv run --locked gridfleet workload-template template.xlsx
+uv run --locked gridfleet workload-generate map.json workload.xlsx --seed 42 --initial-count 2 --inbound-count 3
+uv run --locked gridfleet workload-validate map.json workload.xlsx
+```
