@@ -103,3 +103,15 @@ class ConcurrentProposalTests(unittest.TestCase):
         table.commit_proposal(a)
         with self.assertRaises(ReservationConflict):table.commit_proposal(b)
         self.assertEqual(table.get('b'),b_old)
+
+class ReservationClockTests(unittest.TestCase):
+    def test_clock_prevents_past_plan_or_stale_prepared_commit(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        old=table.commit('a',traj([(1,0)]))
+        proposal=table.propose_at_stop('a',traj([(1,0),(1,1)],start=1),1)
+        table.advance_to(2)
+        with self.assertRaises(ReservationConflict):table.commit_proposal(proposal)
+        with self.assertRaises(ValueError):table.propose_at_stop('a',traj([(1,0)],start=1),1)
+        with self.assertRaises(ValueError):table.advance_to(1)
+        with self.assertRaises(ValueError):table.commit('b',traj([(2,0)]))
+        self.assertEqual(table.get('a'),old)

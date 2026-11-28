@@ -31,6 +31,12 @@ class ReservationTable:
         self.half_row=half_row; self.half_col=half_col; self.time_buffer=time_buffer
         self._plans={}
         self._pending=WeakValueDictionary()
+        self.now=0.0
+
+    def advance_to(self, at):
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<self.now:
+            raise ValueError('reservation clock must be finite and monotonic')
+        self.now=float(at)
 
     def get(self,robot_id): return self._plans.get(robot_id)
 
@@ -50,6 +56,8 @@ class ReservationTable:
                         raise ReservationConflict(f'cell {candidate.cell} conflicts with {other}')
 
     def commit(self,robot_id,trajectory: Trajectory,*,blocked_cells=frozenset(),half_row=None,half_col=None):
+        if self.now!=0:
+            raise ValueError('initial robot reservations must be committed at time zero')
         if not isinstance(robot_id,str) or not robot_id or robot_id in self._plans:
             raise ValueError('invalid robot ID or already reserved')
         intervals=self._coverage(trajectory,half_row,half_col)
@@ -61,7 +69,7 @@ class ReservationTable:
     def propose_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None):
         old=self._plans.get(robot_id)
         if old is None: raise ValueError('robot has no existing plan')
-        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<old.effective_time:
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<max(old.effective_time,self.now):
             raise ValueError('invalid replacement time')
         if abs(old.trajectory.velocity_at(at))>1e-10:
             raise ValueError('replacement requires a full stop')
@@ -85,6 +93,8 @@ class ReservationTable:
         old=self._plans.get(proposal.robot_id)
         if old is None or old.version!=proposal.expected_version:
             raise ReservationConflict('reservation version changed since proposal')
+        if proposal.effective_time<self.now:
+            raise ReservationConflict('reservation proposal is in the past')
         self._check(proposal.robot_id,proposal.intervals,proposal.blocked_cells|frozenset(blocked_cells))
         result=ReservationPlan(proposal.robot_id,old.version+1,proposal.trajectory,proposal.intervals,proposal.effective_time)
         self._plans[proposal.robot_id]=result

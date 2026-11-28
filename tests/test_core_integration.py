@@ -53,7 +53,7 @@ class CoreIntegrationTests(unittest.TestCase):
                 engine.schedule(event.time+flow.processing_time,0,'depart')
             elif event.kind=='depart':flow.depart('cargo',event.time)
             flow.validate();outcomes.append(event.kind)
-        engine=EventEngine(handler);engine.schedule(empty.end_time,0,'empty_arrived');engine.start()
+        engine=EventEngine(handler,advance=lambda before,after:table.advance_to(after));engine.schedule(empty.end_time,0,'empty_arrived');engine.start()
         while engine.next_time is not None:engine.step()
         self.assertEqual(outcomes,['empty_arrived','lift_complete','loaded_arrived','drop_complete','depart'])
         self.assertEqual(flow.records['cargo'].state,'DEPARTED')
