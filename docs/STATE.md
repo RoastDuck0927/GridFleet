@@ -36,3 +36,10 @@
 ## 已知缺陷与下一步
 
 仿真、输入、优化算法、Web 及所有业务功能均未实现。下一步从 M1 地图、世界状态和输入校验开始，按 T01–02 验收。
+
+## 云端开发环境迁移（2026-11-28）
+
+- 仓库工作目录：服务器 `/root/GridFleet`；包含完整 Git 历史，今后以此工作树为开发基准。本机原目录保留为迁移时备份，不与云端自动同步。
+- Ubuntu x86_64，Python 3.12.3，uv 0.11.15；项目环境位于 `.venv`。服务器有 2 核、约 3.4 GiB 内存；尚未进行性能评估。
+- 云端验证：`uv sync --locked --offline --no-index --find-links /root/.local/share/gridfleet-wheelhouse --python /usr/bin/python3` 成功；CLI 帮助正常，`uv run --locked --offline python -m unittest discover -s tests -v` 通过 2 项。
+- 初次在线构建依赖下载长时间无响应，已复制锁定的 setuptools wheel 到上述目录供离线构建；后续新增依赖仍需解决服务器的依赖源访问。当前尚未配置公网 Web 服务，亦无仿真可运行。
