@@ -1,0 +1,282 @@
+"""Conservative temporal inventory validation and bounded initial-layout search.
+
+This is spatial feasibility evidence, not a traffic reservation or a proof
+that the complete simulation can execute. No runtime inventory is moved here.
+"""
+from __future__ import annotations
+from collections import deque
+from dataclasses import dataclass
+from math import isfinite
+
+from gridfleet.map import WarehouseMap
+
+Cell = tuple[int, int]
+
+@dataclass(frozen=True)
+class Stock:
+    cargo_id: str
+    cell: Cell
+    release_time: float | None
+    outbound_port: str | None
+
+@dataclass(frozen=True)
+class Removal:
+    cargo_id: str
+    release_time: float
+    path: tuple[Cell, ...]
+
+@dataclass(frozen=True)
+class ValidationResult:
+    valid: bool
+    evidence: tuple[Removal, ...]
+    reason: str
+    explored: int
+
+@dataclass(frozen=True)
+class InitialCargo:
+    cargo_id: str
+    release_time: float
+    outbound_port: str
+
+@dataclass(frozen=True)
+class LayoutResult:
+    stocks: tuple[Stock, ...]
+    score: float
+    evidence: tuple[Removal, ...]
+    explored_candidates: int
+
+class PlanningError(ValueError):
+    """Bounded strategy did not find a layout; this does not prove infeasibility."""
+
+
+def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell]) -> tuple[Cell, ...] | None:
+    queue = deque([start])
+    parents: dict[Cell, Cell | None] = {start: None}
+    while queue:
+        p = queue.popleft()
+        if p == destination:
+            result = []
+            while p is not None:
+                result.append(p)
+                p = parents[p]
+            return tuple(reversed(result))
+        for q in m.neighbors(*p):
+            if q in parents or q in occupied:
+                continue
+            r, c = q
+            if q != destination and m.grid[r][c] not in 'SA':
+                continue
+            parents[q] = p
+            queue.append(q)
+    return None
+
+
+def validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states: int = 10000) -> ValidationResult:
+    m.validate()
+    if type(max_states) is not int or max_states <= 0:
+        raise ValueError('max_states must be positive')
+    ids, cells = set(), set()
+    outlets = {f.id: (f.row, f.col) for f in m.facilities if f.type == 'OUTBOUND'}
+    for stock in stocks:
+        if not isinstance(stock.cargo_id, str) or not stock.cargo_id or stock.cargo_id in ids:
+            raise ValueError('duplicate or invalid cargo ID')
+        if not isinstance(stock.cell, tuple) or len(stock.cell) != 2 or any(type(v) is not int for v in stock.cell):
+            raise ValueError('invalid storage cell')
+        r, c = stock.cell
+        if not (0 <= r < m.rows and 0 <= c < m.cols) or m.grid[r][c] != 'S' or stock.cell in cells:
+            raise ValueError('duplicate or invalid storage cell')
+        if stock.release_time is None:
+            if stock.outbound_port is not None:
+                raise ValueError('permanent cargo cannot have outbound port')
+        elif isinstance(stock.release_time, bool) or not isinstance(stock.release_time, (int,float)) or not isfinite(stock.release_time) or stock.release_time < 0 or stock.outbound_port not in outlets:
+            raise ValueError('invalid release or outbound port')
+        ids.add(stock.cargo_id); cells.add(stock.cell)
+    indexed = {s.cargo_id: s for s in stocks}
+    pending = frozenset(s.cargo_id for s in stocks if s.release_time is not None)
+    permanent = {s.cell for s in stocks if s.release_time is None}
+    stack = [(pending, ())]
+    visited = set()
+    explored = 0
+    while stack and explored < max_states:
+        remaining, evidence = stack.pop()
+        if remaining in visited:
+            continue
+        visited.add(remaining); explored += 1
+        if not remaining:
+            return ValidationResult(True, evidence, 'validated', explored)
+        earliest = min(indexed[cid].release_time for cid in remaining)
+        occupied = permanent | {indexed[cid].cell for cid in remaining}
+        candidates = []
+        for cid in sorted(remaining):
+            item = indexed[cid]
+            if item.release_time != earliest:
+                continue
+            route = _path(m, item.cell, outlets[item.outbound_port], occupied - {item.cell})
+            if route is not None:
+                candidates.append((cid, route))
+        for cid, route in reversed(candidates):
+            item = indexed[cid]
+            stack.append((remaining - {cid}, evidence + (Removal(cid, item.release_time, route),)))
+    reason = 'search limit reached' if stack else 'no release-ordered path found by validator'
+    return ValidationResult(False, (), reason, explored)
+
+
+def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_width: int = 8,
+                     max_validator_states: int = 10000) -> LayoutResult:
+    """Bounded deterministic beam search over scored, validated partial layouts.
+
+    Cost uses average virtual-outbound distance and release-rank/depth mismatch.
+    Depth is shortest distance to an aisle on the empty static grid. The objective
+    is intentionally scoped and does not claim global optimality.
+    """
+    m.validate()
+    if type(beam_width) is not int or beam_width <= 0:
+        raise ValueError('beam_width must be positive')
+    outlets = {f.id for f in m.facilities if f.type == 'OUTBOUND'}
+    ids = set()
+    for item in cargos:
+        if not isinstance(item.cargo_id, str) or not item.cargo_id or item.cargo_id in ids or isinstance(item.release_time, bool) or not isinstance(item.release_time,(int,float)) or not isfinite(item.release_time) or item.release_time < 0 or item.outbound_port not in outlets:
+            raise ValueError('invalid or duplicate initial cargo')
+        ids.add(item.cargo_id)
+    cells = [(r,c) for r,row in enumerate(m.grid) for c,kind in enumerate(row) if kind == 'S']
+    if len(cargos) > len(cells):
+        raise PlanningError('insufficient storage cells for all specified cargo')
+    aisles = [(r,c) for r,row in enumerate(m.grid) for c,kind in enumerate(row) if kind == 'A']
+    if cargos and not aisles:
+        raise PlanningError('depth scoring requires an aisle')
+    # Graph distances over static storage and aisles, never over facility cells.
+    depth = {}
+    queue = deque(aisles)
+    for pos in aisles: depth[pos] = 0
+    while queue:
+        pos = queue.popleft()
+        for nxt in m.neighbors(*pos):
+            if nxt not in depth and m.grid[nxt[0]][nxt[1]] in 'SA':
+                depth[nxt] = depth[pos] + 1
+                queue.append(nxt)
+    cells = [cell for cell in cells if cell in depth]
+    ordered = sorted(cargos, key=lambda x: (-x.release_time, x.cargo_id))
+    time_values = sorted({x.release_time for x in cargos})
+    ranks = {t: (i / max(1, len(time_values)-1)) for i,t in enumerate(time_values)}
+    max_depth = max((depth[c] for c in cells), default=1) or 1
+    max_distance = max(1, m.rows * m.cols)
+    beam: list[tuple[float, tuple[Stock, ...], tuple[Removal, ...]]] = [(0.0, (), ())]
+    examined = 0
+    for cargo in ordered:
+        next_beam = []
+        for _, existing, _ in beam:
+            used = {s.cell for s in existing}
+            for cell in cells:
+                if cell in used:
+                    continue
+                examined += 1
+                proposed = existing + (Stock(cargo.cargo_id, cell, cargo.release_time, cargo.outbound_port),)
+                result = validate_temporal(m, proposed, max_states=max_validator_states)
+                if not result.valid:
+                    continue
+                by_id = {s.cargo_id:s for s in proposed}
+                distance = sum((len(ev.path)-1) / max_distance for ev in result.evidence) / len(proposed)
+                mismatch = sum(abs(depth[s.cell] / max_depth - ranks[s.release_time]) for s in proposed) / len(proposed)
+                score = 0.6 * distance + 0.4 * mismatch
+                tie = tuple(sorted((s.cargo_id, s.cell) for s in by_id.values()))
+                next_beam.append((score, tie, proposed, result.evidence))
+        next_beam.sort(key=lambda x: (x[0], x[1]))
+        if not next_beam:
+            raise PlanningError(f'bounded initial-layout search found no complete candidate after {cargo.cargo_id}; not an infeasibility proof')
+        beam = [(score, proposed, evidence) for score, _, proposed, evidence in next_beam[:beam_width]]
+    score, stocks, evidence = beam[0]
+    return LayoutResult(tuple(sorted(stocks, key=lambda s:s.cargo_id)), score, evidence, examined)
+
+@dataclass(frozen=True)
+class ProtectedInbound:
+    cargo_id: str
+    inbound_port: str
+    reserved_cell: Cell
+
+@dataclass(frozen=True)
+class AllocationResult:
+    cell: Cell | None
+    score: float | None
+    inbound_path: tuple[Cell, ...]
+    evidence: tuple[Removal, ...]
+    checked: int
+    reason: str
+
+
+def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
+                     projected: tuple[Stock, ...], *,
+                     protected_inbounds: tuple[ProtectedInbound, ...] = (),
+                     batch_size: int = 20, max_validator_states: int = 10000) -> AllocationResult:
+    """Search all ranked candidates until one passes conservative static checks.
+
+    `projected` includes actual inventory and pending reservations. The caller
+    must atomically reserve the returned cell and independently coordinate
+    continuous-time traffic; this function does not modify the world.
+    """
+    if type(batch_size) is not int or batch_size <= 0:
+        raise ValueError('batch_size must be positive')
+    m.validate()
+    ports = {f.id: f for f in m.facilities}
+    if inbound_port not in ports or ports[inbound_port].type != 'INBOUND':
+        raise ValueError('invalid inbound port')
+    if cargo.cargo_id in {s.cargo_id for s in projected}:
+        raise ValueError('cargo is already in projected inventory')
+    # Validate inputs, including duplicate cells and permanent-stock consistency,
+    # without assuming the currently projected layout has a feasible sequence.
+    baseline = validate_temporal(m, projected, max_states=max_validator_states)
+    if not baseline.valid:
+        return AllocationResult(None, None, (), (), 0, 'projected inventory failed validation: ' + baseline.reason)
+    port = ports[inbound_port]
+    start = (port.row, port.col)
+    outlet = ports.get(cargo.outbound_port)
+    if not outlet or outlet.type != 'OUTBOUND':
+        raise ValueError('invalid outbound port')
+    if isinstance(cargo.release_time, bool) or not isinstance(cargo.release_time, (int, float)) or not isfinite(cargo.release_time) or cargo.release_time < 0 or not isinstance(cargo.cargo_id, str) or not cargo.cargo_id:
+        raise ValueError('invalid cargo')
+    indexed = {s.cargo_id:s for s in projected}
+    for prior in protected_inbounds:
+        if prior.cargo_id not in indexed or indexed[prior.cargo_id].cell != prior.reserved_cell:
+            raise ValueError('protected inbound must match projected reservation')
+        facility = ports.get(prior.inbound_port)
+        if not facility or facility.type != 'INBOUND':
+            raise ValueError('protected inbound must reference an inbound port')
+    occupied = {s.cell for s in projected}
+    ranked = []
+    for r, row in enumerate(m.grid):
+        for c, kind in enumerate(row):
+            cell = (r,c)
+            if kind != 'S' or cell in occupied:
+                continue
+            in_path = _path(m, start, cell, occupied)
+            if in_path is None:
+                continue
+            # Empty-map output estimate is a ranking heuristic, not a rejection
+            # based on present temporary blocking.
+            out_path = _path(m, cell, (outlet.row,outlet.col), set())
+            if out_path is None:
+                continue
+            score = 0.45 * (len(in_path)-1) + 0.55 * (len(out_path)-1)
+            ranked.append((score, cell, in_path))
+    ranked.sort(key=lambda entry: (entry[0], entry[1]))
+    checked = 0
+    search_limited = False
+    for begin in range(0, len(ranked), batch_size):
+        for score, cell, in_path in ranked[begin:begin + batch_size]:
+            checked += 1
+            updated = projected + (Stock(cargo.cargo_id, cell, cargo.release_time, cargo.outbound_port),)
+            future_occupied = occupied | {cell}
+            safe = True
+            for prior in protected_inbounds:
+                f = ports[prior.inbound_port]
+                if _path(m, (f.row,f.col), prior.reserved_cell, future_occupied - {prior.reserved_cell}) is None:
+                    safe = False
+                    break
+            if not safe:
+                continue
+            validation = validate_temporal(m, updated, max_states=max_validator_states)
+            if validation.valid:
+                return AllocationResult(cell, score, in_path, validation.evidence, checked, 'validated candidate')
+            search_limited |= validation.reason == 'search limit reached'
+    reason = ('validator search limit reached for at least one candidate' if search_limited else
+              'no candidate passed conservative static validation; traffic availability was not evaluated')
+    return AllocationResult(None, None, (), (), checked, reason)
