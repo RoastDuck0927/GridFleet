@@ -16,9 +16,10 @@ class Event:
     payload: Any = field(default=None,compare=False)
 
 class EventEngine:
-    def __init__(self, handler: Callable, *, advance: Callable | None = None, max_same_time: int = 100000):
+    def __init__(self, handler: Callable, *, advance: Callable | None = None,
+                 after_batch: Callable | None = None, max_same_time: int = 100000):
         if type(max_same_time) is not int or max_same_time<=0:raise ValueError('invalid same-time limit')
-        self.handler=handler; self.advance=advance; self.max_same_time=max_same_time
+        self.handler=handler; self.advance=advance; self.after_batch=after_batch; self.max_same_time=max_same_time
         self.time=0.0; self.status='CREATED'; self.failure=None
         self._counter=count(); self._queue=[]; self.versions={}; self.processed=[]
 
@@ -72,12 +73,17 @@ class EventEngine:
         try:
             if self.advance and target>self.time:self.advance(self.time,target)
             self.time=target; count_at_time=0
-            while self._queue and self._queue[0].time==target and self.status in ('RUNNING','PAUSED'):
-                if count_at_time>=self.max_same_time:raise RuntimeError('same-time event limit exceeded')
-                event=heappop(self._queue);count_at_time+=1
-                if event.version is not None and self.versions.get(event.entity)!=event.version:
-                    continue
-                self.handler(event,self);self.processed.append(event)
+            while True:
+                while self._queue and self._queue[0].time==target and self.status in ('RUNNING','PAUSED'):
+                    if count_at_time>=self.max_same_time:raise RuntimeError('same-time event limit exceeded')
+                    event=heappop(self._queue);count_at_time+=1
+                    if event.version is not None and self.versions.get(event.entity)!=event.version:
+                        continue
+                    self.handler(event,self);self.processed.append(event)
+                if self.after_batch and self.status in ('RUNNING','PAUSED'):
+                    self.after_batch(target,self)
+                if self.status not in ('RUNNING','PAUSED') or not self._queue or self._queue[0].time!=target:
+                    break
             return count_at_time
         except Exception as exc:
             self.status='FAILED';self.failure=f'{type(exc).__name__}: {exc}'

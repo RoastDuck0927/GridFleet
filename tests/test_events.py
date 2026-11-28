@@ -39,3 +39,20 @@ class TerminationTests(unittest.TestCase):
         eng=EventEngine(lambda e,x:None);eng.start()
         with self.assertRaises(ValueError):eng.stall('')
         eng.stall('no recovery route');self.assertEqual(eng.status,'STALLED')
+
+class BatchDispatchTests(unittest.TestCase):
+    def test_dispatch_only_after_all_same_time_events_and_repeat_if_needed(self):
+        seen=[]
+        def handle(e,engine):seen.append(e.kind)
+        def dispatch(at,engine):
+            seen.append('dispatch')
+            if seen.count('dispatch')==1:engine.schedule(at,0,'created')
+        eng=EventEngine(handle,after_batch=dispatch)
+        eng.schedule(2,1,'arrival');eng.schedule(2,0,'release');eng.start();eng.step()
+        self.assertEqual(seen,['release','arrival','dispatch','created','dispatch'])
+    def test_zero_time_dispatch_loop_is_bounded(self):
+        def dispatch(at,engine):engine.schedule(at,0,'again')
+        eng=EventEngine(lambda e,x:None,after_batch=dispatch,max_same_time=3)
+        eng.schedule(1,0,'first');eng.start()
+        with self.assertRaises(RuntimeError):eng.step()
+        self.assertEqual(eng.status,'FAILED')
