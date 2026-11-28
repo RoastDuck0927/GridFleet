@@ -43,9 +43,14 @@ class ReservationTable:
     def get(self,robot_id): return self._plans.get(robot_id)
 
     def _coverage(self,trajectory,half_row=None,half_col=None):
+        row=self.half_row if half_row is None else half_row
+        col=self.half_col if half_col is None else half_col
+        if any(isinstance(x,bool) or not isinstance(x,(int,float)) or not isfinite(x) for x in (row,col)) or row+1e-12<self.half_row or col+1e-12<self.half_col:
+            raise ValueError('footprint cannot be smaller than the table baseline')
+        # Rounding tolerance never reduces the actual reserved envelope.
+        row=max(row,self.half_row);col=max(col,self.half_col)
         return coverage(trajectory,self.rows,self.cols,cell_size=self.cell_size,
-                        half_row=self.half_row if half_row is None else half_row,
-                        half_col=self.half_col if half_col is None else half_col,time_buffer=self.time_buffer)
+                        half_row=row,half_col=col,time_buffer=self.time_buffer)
 
     def _check(self,robot_id,intervals,blocked_cells):
         for candidate in intervals:

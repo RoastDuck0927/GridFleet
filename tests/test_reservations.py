@@ -125,3 +125,9 @@ class AtomicOperationTests(unittest.TestCase):
         self.assertEqual(table.get('a'),operation)
         result=table.replace_at_stop('a',traj([(1,0),(1,1)],start=2),2)
         self.assertEqual(result.version,3)
+
+class MinimumFootprintTests(unittest.TestCase):
+    def test_smaller_than_robot_envelope_is_rejected(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        with self.assertRaises(ValueError):table.commit('a',traj([(1,1)]),half_row=.1,half_col=.4)
+        self.assertIsNone(table.get('a'))
