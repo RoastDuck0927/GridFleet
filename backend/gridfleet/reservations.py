@@ -41,6 +41,7 @@ class ReservationTable:
         self.now=float(at)
 
     def get(self,robot_id): return self._plans.get(robot_id)
+    def robot_ids(self): return frozenset(self._plans)
 
     def _coverage(self,trajectory,half_row=None,half_col=None):
         row=self.half_row if half_row is None else half_row
