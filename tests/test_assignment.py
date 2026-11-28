@@ -74,3 +74,17 @@ class FairAssignmentOracleTests(unittest.TestCase):
                 if len({t for _,t in pairs})!=len(pairs) or any(x not in costs for x in pairs):continue
                 possibilities.append(score(pairs))
             self.assertEqual(score(fair_hungarian(robots,tasks,edges)),max(possibilities))
+
+class ReservationRetryTests(unittest.TestCase):
+    def test_conflict_retries_with_another_feasible_robot(self):
+        from gridfleet.assignment import WaitingTask,dispatch_with_commit
+        edges=(E('r1','a',1),E('r2','a',2));calls=[]
+        def commit(r,t):calls.append((r,t));return r!='r1'
+        result=dispatch_with_commit(('r1','r2'),(WaitingTask('a',10,1),),edges,commit)
+        self.assertEqual(result.assigned,(('r2','a'),))
+        self.assertEqual(result.rejected_edges,(('r1','a'),))
+        self.assertEqual(calls,[('r1','a'),('r2','a')])
+    def test_failed_commit_does_not_force_infeasible_edge(self):
+        from gridfleet.assignment import WaitingTask,dispatch_with_commit
+        result=dispatch_with_commit(('r1','r2'),(WaitingTask('a',10,1),),(E('r1','a',1),),lambda r,t:False)
+        self.assertEqual(result.assigned,());self.assertEqual(result.rejected_edges,(('r1','a'),))

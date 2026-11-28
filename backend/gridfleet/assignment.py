@@ -127,3 +127,40 @@ def fair_hungarian(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
     if len(result)!=cardinality or any(pair not in costs for pair in result):
         raise RuntimeError('selected task set lost feasibility')
     return result
+
+@dataclass(frozen=True)
+class DispatchResult:
+    assigned: tuple[tuple[str,str], ...]
+    rejected_edges: tuple[tuple[str,str], ...]
+
+
+def dispatch_with_commit(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
+                         edges: tuple[FeasibleEdge,...], commit, *, aging_seconds: float = 300.0):
+    """Match feasible edges and retry on an atomic reservation conflict.
+
+    commit(robot_id, task_id) must atomically commit and return True, or leave
+    all state unchanged and return False. Exceptions abort the batch. Successful
+    earlier commits remain in force if a later commit raises.
+    """
+    _validate(robots,tuple(Task(t.id,t.priority) for t in tasks),edges)
+    if not callable(commit):raise ValueError('commit must be callable')
+    free=set(robots); remaining={t.id:t for t in tasks}; candidates=list(edges)
+    assigned=[]; rejected=[]
+    while free and remaining and candidates:
+        choices=fair_hungarian(tuple(sorted(free)),tuple(remaining.values()),tuple(candidates),aging_seconds=aging_seconds)
+        if not choices:break
+        # Commit in stable order; after the first conflict recompute over the
+        # remaining graph. Earlier successful reservations remain committed.
+        conflict=False
+        for robot,task in choices:
+            accepted=commit(robot,task)
+            if type(accepted) is not bool:raise ValueError('commit must return bool')
+            if accepted:
+                assigned.append((robot,task));free.remove(robot);del remaining[task]
+                candidates=[e for e in candidates if e.robot!=robot and e.task!=task]
+            else:
+                rejected.append((robot,task));candidates=[e for e in candidates if (e.robot,e.task)!=(robot,task)]
+                conflict=True
+                break
+        if not conflict:break
+    return DispatchResult(tuple(sorted(assigned)),tuple(rejected))
