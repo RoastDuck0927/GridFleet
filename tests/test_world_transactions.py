@@ -169,7 +169,7 @@ class OutboundDeliveryTransactionTests(unittest.TestCase):
 class InboundLiftTransactionTests(unittest.TestCase):
     def test_inbound_lift_move_and_storage_use_real_trajectory(self):
         from gridfleet.workload import Inbound
-        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',20,'out'),),())
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',100,'out'),),())
         flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
         flow.arrive('a',0);flow.admit('in',0);cell=flow.reserve('a',0).cell
         route=for_task(MAP,(0,0),cell,loaded=True,inventory=set(),allowed_facilities=frozenset({'in'})).path()
@@ -203,3 +203,26 @@ class InboundLiftTransactionTests(unittest.TestCase):
         end=now+conf.drop_time;clock.advance(now,end,minimums={'r':25+charge})
         tx.complete_storage_drop('a','r',end,expected_version=drop.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
         self.assertEqual(flow.inventory,{cell:'a'});self.assertEqual(clock.inventory.intervals[0].start,end)
+        # Preserve the stored pallet until its actual release, then run its
+        # real loaded route, delivery drop and outbound processing.
+        meter.transition('WAIT',end);clock.advance(end,100,minimums={'r':25+charge})
+        out_route=for_task(MAP,cell,(1,5),loaded=True,inventory=set(),allowed_facilities=frozenset({'out'})).path()
+        out_move=build(out_route,100+conf.lift_time);out_future=Trajectory(out_move.segments,out_move.initial,100)
+        charge_route=for_task(MAP,(1,5),(1,0),loaded=False,inventory=set(),allowed_facilities=frozenset({'out','charge'})).path()
+        out_charge=trajectory_energy(build(charge_route,0),move_power_w=conf.empty_power,idle_power_w=conf.idle_power)
+        lift=tx.begin_outbound_lift('a','r',100,trajectory=out_future,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
+        lift_end=100+conf.lift_time;clock.advance(100,lift_end,minimums={'r':25+out_charge})
+        tx.complete_outbound_lift('a','r',lift_end,expected_version=lift.version,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
+        now=lift_end
+        for segment in out_move.segments:
+            if segment.start_time>now:
+                meter.transition('WAIT',now);clock.advance(now,segment.start_time,minimums={'r':25+out_charge});now=segment.start_time
+            meter.transition('LOADED_MOVE',now);clock.advance(now,segment.end_time,minimums={'r':25+out_charge});now=segment.end_time
+        meter.transition('IDLE',now)
+        handoff=tx.begin_delivery_drop('a','r',now,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
+        handoff_end=now+conf.drop_time;clock.advance(now,handoff_end,minimums={'r':25+out_charge})
+        tx.complete_delivery_drop('a','r',handoff_end,expected_version=handoff.version,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
+        meter.transition('WAIT',handoff_end);done=handoff_end+flow.processing_time
+        clock.advance(handoff_end,done,minimums={'r':25+out_charge});flow.depart('a',done)
+        self.assertEqual(flow.records['a'].state,'DEPARTED');self.assertEqual(flow.inventory,{})
+        self.assertEqual(clock.inventory.intervals[0].end,lift_end);flow.validate()

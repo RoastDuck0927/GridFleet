@@ -63,9 +63,9 @@ class ReservationTable:
         return coverage(trajectory,self.rows,self.cols,cell_size=self.cell_size,
                         half_row=row,half_col=col,time_buffer=self.time_buffer)
 
-    def _check(self,robot_id,intervals,blocked_cells):
+    def _check(self,robot_id,intervals,blocked_cells,blocked_from=0):
         for candidate in intervals:
-            if candidate.cell in blocked_cells:
+            if candidate.cell in blocked_cells and candidate.end>blocked_from:
                 raise ReservationConflict(f'blocked cell {candidate.cell}')
             for other,plan in self._plans.items():
                 if other==robot_id:continue
@@ -105,7 +105,7 @@ class ReservationTable:
         future=[CellInterval(x.cell,max(x.start,max(0,at-self.time_buffer)),x.end)
                 for x in new if x.end>max(0,at-self.time_buffer)]
         combined=tuple(prefix+future)
-        self._check(robot_id,combined,blocked_cells)
+        self._check(robot_id,combined,blocked_cells,at)
         proposal=ReservationProposal(robot_id,old.version,trajectory,combined,at,frozenset(blocked_cells),locked_until,
                                      max(self.half_row,half_row if half_row is not None else self.half_row),
                                      max(self.half_col,half_col if half_col is not None else self.half_col))
@@ -120,7 +120,7 @@ class ReservationTable:
             raise ReservationConflict('reservation version changed since proposal')
         if proposal.effective_time<self.now:
             raise ReservationConflict('reservation proposal is in the past')
-        self._check(proposal.robot_id,proposal.intervals,proposal.blocked_cells|frozenset(blocked_cells))
+        self._check(proposal.robot_id,proposal.intervals,proposal.blocked_cells|frozenset(blocked_cells),proposal.effective_time)
         result=ReservationPlan(proposal.robot_id,old.version+1,proposal.trajectory,proposal.intervals,proposal.effective_time,proposal.locked_until,proposal.half_row,proposal.half_col)
         self._plans[proposal.robot_id]=result
         self._pending.pop(id(proposal),None)
