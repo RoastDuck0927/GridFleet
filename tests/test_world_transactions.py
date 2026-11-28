@@ -193,12 +193,10 @@ class InboundLiftTransactionTests(unittest.TestCase):
         clock.advance(0,conf.lift_time,minimums={'r':25+charge})
         tx.complete_inbound_lift('a','r',conf.lift_time,expected_version=plan.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
         self.assertIsNone(flow.inbound_active['in']);self.assertEqual(flow.carriers,{'r':'a'})
-        now=conf.lift_time
-        for segment in move.segments:
-            if segment.start_time>now:
-                meter.transition('WAIT',now);clock.advance(now,segment.start_time,minimums={'r':25+charge});now=segment.start_time
-            meter.transition('LOADED_MOVE',now);clock.advance(now,segment.end_time,minimums={'r':25+charge});now=segment.end_time
-        meter.transition('IDLE',now)
+        from gridfleet.motion_execution import MotionExecution
+        meter.transition('IDLE',conf.lift_time)
+        execution=MotionExecution(clock,'r',minimums={'r':25+charge});now=execution.run()
+        self.assertEqual(execution.engine.status,'COMPLETED')
         drop=tx.begin_storage_drop('a','r',now,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
         end=now+conf.drop_time;clock.advance(now,end,minimums={'r':25+charge})
         tx.complete_storage_drop('a','r',end,expected_version=drop.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
@@ -213,12 +211,9 @@ class InboundLiftTransactionTests(unittest.TestCase):
         lift=tx.begin_outbound_lift('a','r',100,trajectory=out_future,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
         lift_end=100+conf.lift_time;clock.advance(100,lift_end,minimums={'r':25+out_charge})
         tx.complete_outbound_lift('a','r',lift_end,expected_version=lift.version,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
-        now=lift_end
-        for segment in out_move.segments:
-            if segment.start_time>now:
-                meter.transition('WAIT',now);clock.advance(now,segment.start_time,minimums={'r':25+out_charge});now=segment.start_time
-            meter.transition('LOADED_MOVE',now);clock.advance(now,segment.end_time,minimums={'r':25+out_charge});now=segment.end_time
-        meter.transition('IDLE',now)
+        meter.transition('IDLE',lift_end)
+        execution=MotionExecution(clock,'r',minimums={'r':25+out_charge});now=execution.run()
+        self.assertEqual(execution.engine.status,'COMPLETED')
         handoff=tx.begin_delivery_drop('a','r',now,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
         handoff_end=now+conf.drop_time;clock.advance(now,handoff_end,minimums={'r':25+out_charge})
         tx.complete_delivery_drop('a','r',handoff_end,expected_version=handoff.version,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
@@ -226,3 +221,22 @@ class InboundLiftTransactionTests(unittest.TestCase):
         clock.advance(handoff_end,done,minimums={'r':25+out_charge});flow.depart('a',done)
         self.assertEqual(flow.records['a'].state,'DEPARTED');self.assertEqual(flow.inventory,{})
         self.assertEqual(clock.inventory.intervals[0].end,lift_end);flow.validate()
+
+class MotionExecutionTests(unittest.TestCase):
+    def prepare(self):
+        from gridfleet.motion_execution import MotionExecution
+        clock,plan,move,charge=OutboundLiftTransactionTests().prepare();tx=WorldTransactions(clock)
+        tx.complete_outbound_lift('a','r',2,expected_version=plan.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        clock.meters['r'].transition('IDLE',2)
+        return clock,MotionExecution,charge
+    def test_budget_failure_does_not_advance_world_time(self):
+        clock,execution_type,charge=self.prepare();execution=execution_type(clock,'r',minimums={'r':500})
+        with self.assertRaises(ValueError):execution.run()
+        self.assertEqual(clock.flow.time,2);self.assertEqual(clock.table.now,2)
+        self.assertEqual(execution.engine.status,'FAILED')
+    def test_replaced_plan_is_rejected_before_motion(self):
+        clock,execution_type,charge=self.prepare();execution=execution_type(clock,'r',minimums={'r':25+charge})
+        stationary=build_trajectory([(1,4)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,start_time=2)
+        clock.table.replace_at_stop('r',stationary,2,half_row=.475,half_col=.475)
+        with self.assertRaises(ValueError):execution.run()
+        self.assertEqual(clock.flow.time,2);self.assertEqual(execution.engine.status,'FAILED')

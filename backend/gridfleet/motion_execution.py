@@ -1,0 +1,58 @@
+"""Event-driven execution of one already reserved trajectory.
+
+This primitive does not assign jobs or plan paths.  Other vehicles retain
+independent plans and their energy states must already be configured by the
+single-writer caller.
+"""
+from gridfleet.events import EventEngine
+from gridfleet.world_clock import WorldClock
+
+class MotionExecution:
+    def __init__(self,clock: WorldClock,robot: str,*,minimums: dict[str,float]):
+        if not isinstance(clock,WorldClock) or robot not in clock.meters:
+            raise ValueError('invalid world clock or robot')
+        if not isinstance(minimums,dict) or set(minimums)!=set(clock.meters):
+            raise ValueError('energy floor required for every robot')
+        now=clock.flow.time;clock._check_clocks(now);clock._check_inventory(now);clock.flow.validate()
+        plan=clock.table.get(robot);meter=clock.meters[robot]
+        if plan is None or plan.effective_time>now or plan.locked_until>now or meter.state not in ('IDLE','WAIT'):
+            raise ValueError('robot is unavailable for trajectory execution')
+        if robot in clock.flow.busy_robots or robot in clock.flow.charging_robots or any(item.robot==robot and (item.pending_drop_until is not None or item.pending_delivery_until is not None) for item in clock.flow.records.values()):
+            raise ValueError('robot cannot move during an operation or charging occupancy')
+        if any(s.start_time<now<s.end_time for s in plan.trajectory.segments):
+            raise ValueError('execution cannot begin within a motion segment')
+        self.clock=clock;self.robot=robot;self.version=plan.version;self.minimums=dict(minimums)
+        self.loaded=robot in clock.flow.carriers
+        self.engine=EventEngine(self._handle,advance=self._advance);self.engine.time=now
+        segments=[s for s in plan.trajectory.segments if s.end_time>now]
+        for segment in segments:
+            if segment.start_time<now:raise ValueError('segment starts before execution')
+            self.engine.schedule(segment.start_time,1,'MOVE',entity=robot,version=plan.version)
+            self.engine.schedule(segment.end_time,0,'WAIT',entity=robot,version=plan.version)
+        finish=max(now,plan.trajectory.end_time)
+        self.engine.schedule(finish,2,'FINISH',entity=robot,version=plan.version)
+        self.engine.set_version(robot,plan.version)
+
+    def _current(self):
+        plan=self.clock.table.get(self.robot)
+        if plan is None or plan.version!=self.version:
+            raise ValueError('trajectory reservation changed during execution')
+        if (self.robot in self.clock.flow.carriers)!=self.loaded:
+            raise ValueError('load changed during trajectory execution')
+
+    def _advance(self,before,after):
+        self._current();self.clock.advance(before,after,minimums=self.minimums)
+
+    def _handle(self,event,engine):
+        self._current();meter=self.clock.meters[self.robot]
+        if event.kind=='MOVE':meter.transition('LOADED_MOVE' if self.loaded else 'EMPTY_MOVE',event.time)
+        elif event.kind=='WAIT':meter.transition('WAIT',event.time)
+        elif event.kind=='FINISH':meter.transition('IDLE',event.time)
+        else:raise ValueError('unknown trajectory event')
+
+    def run(self):
+        if self.engine.status=='CREATED':self.engine.start()
+        if self.engine.status!='RUNNING':raise ValueError('trajectory execution is not running')
+        while self.engine.next_time is not None:self.engine.step()
+        self.engine.finish(all_terminal=True)
+        return self.clock.flow.time
