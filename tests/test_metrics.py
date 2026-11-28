@@ -46,3 +46,11 @@ class TimeWeightedTests(unittest.TestCase):
         self.assertEqual(m.mean(10),(2+10+4*8)/10)
         self.assertEqual(m.mean(10),m.mean(10))
         with self.assertRaises(ValueError):m.update(1,0)
+
+class PercentileTests(unittest.TestCase):
+    def test_explicit_interpolation_and_no_samples(self):
+        from gridfleet.metrics import percentile95
+        self.assertIsNone(percentile95([]))
+        self.assertEqual(percentile95([3]),3)
+        self.assertAlmostEqual(percentile95([0,10,20]),19)
+        with self.assertRaises(ValueError):percentile95([float('nan')])

@@ -18,6 +18,21 @@ class CargoReport:
     outbound_response_samples: int
     mean_outbound_response_s: float | None
     failure_reasons: tuple[tuple[str,str], ...]
+    p95_inbound_response_s: float | None
+    p95_outbound_response_s: float | None
+
+
+def percentile95(values):
+    """Linear interpolation at rank 0.95*(n-1), or None without samples."""
+    from math import floor,isfinite
+    samples=tuple(values)
+    if any(isinstance(x,bool) or not isinstance(x,(int,float)) or not isfinite(x) for x in samples):
+        raise ValueError('percentile samples must be finite')
+    ordered=sorted(samples)
+    if not ordered:return None
+    index=.95*(len(ordered)-1);left=floor(index);fraction=index-left
+    if left==len(ordered)-1:return float(ordered[left])
+    return ordered[left]+fraction*(ordered[left+1]-ordered[left])
 
 
 def cargo_report(flow: CargoFlow) -> CargoReport:
@@ -35,7 +50,8 @@ def cargo_report(flow: CargoFlow) -> CargoReport:
                        len(rejected),len(unfinished),len(crossdock),len(inbound_responses),
                        sum(inbound_responses)/len(inbound_responses) if inbound_responses else None,
                        len(outbound_responses),sum(outbound_responses)/len(outbound_responses) if outbound_responses else None,
-                       tuple(sorted((x.cargo_id,x.reason or 'unspecified') for x in rejected)))
+                       tuple(sorted((x.cargo_id,x.reason or 'unspecified') for x in rejected)),
+                       percentile95(inbound_responses),percentile95(outbound_responses))
 
 class TimeWeightedMetric:
     """Integrate a piecewise constant measurement over logical time."""
