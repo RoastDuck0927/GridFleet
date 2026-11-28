@@ -70,3 +70,60 @@ def nearest(robots: tuple[str,...], tasks: tuple[Task,...], edges: tuple[Feasibl
         if choices:
             _,robot=choices[0];free.remove(robot);assigned.append((robot,task.id))
     return tuple(sorted(assigned))
+
+@dataclass(frozen=True)
+class WaitingTask:
+    id: str
+    priority: int
+    wait_seconds: float
+
+
+def fair_hungarian(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
+                   edges: tuple[FeasibleEdge,...], *, aging_seconds: float = 300.0):
+    """Maximum cardinality, then lexicographic task rank, then travel cost.
+
+    Once a task crosses the aging threshold, older tasks rank first. The
+    algorithm preserves the maximum feasible matching cardinality while fixing
+    the highest-ranked feasible task set, preventing priority-score saturation
+    from erasing age. It does not guarantee service of an infeasible task.
+    """
+    if isinstance(aging_seconds,bool) or not isinstance(aging_seconds,(int,float)) or not isfinite(aging_seconds) or aging_seconds<=0:
+        raise ValueError('invalid aging threshold')
+    if any(isinstance(t.wait_seconds,bool) or not isinstance(t.wait_seconds,(int,float)) or not isfinite(t.wait_seconds) or t.wait_seconds<0 for t in tasks):
+        raise ValueError('invalid task wait')
+    base=tuple(Task(t.id,t.priority) for t in tasks)
+    costs=_validate(robots,base,edges)
+    robots=tuple(sorted(robots));tasks=tuple(sorted(tasks,key=lambda t:t.id))
+    if not robots or not tasks or not costs:return ()
+    from scipy.optimize import linear_sum_assignment
+    n=min(len(robots),len(tasks))
+    if n>1000:raise ValueError('batch exceeds supported size')
+    def maximum(required):
+        # Cardinality dominates count of required tasks; per-call objective
+        # then maximizes how many of the required set are present.
+        matrix=[]
+        for r in robots:
+            row=[(-(n+1)-(1 if t.id in required else 0)) if (r,t.id) in costs else 1 for t in tasks]
+            matrix.append(row+[0]*len(robots))
+        ri,ci=linear_sum_assignment(matrix)
+        matched={(robots[r],tasks[c].id) for r,c in zip(ri,ci) if c<len(tasks) and (robots[r],tasks[c].id) in costs}
+        return matched
+    cardinality=len(maximum(set()))
+    order=sorted(tasks,key=lambda t:(0 if t.wait_seconds>=aging_seconds else 1,
+                 -t.wait_seconds if t.wait_seconds>=aging_seconds else 0,-t.priority,t.id))
+    selected=set()
+    for task in order:
+        if len(selected)==cardinality:break
+        required=selected|{task.id};matching=maximum(required)
+        if len(matching)==cardinality and required <= {task_id for _,task_id in matching}:
+            selected=required
+    if len(selected)!=cardinality:raise RuntimeError('failed to construct maximum feasible task set')
+    selected_tasks=tuple(sorted(selected)); max_time=max(costs.values()) or 1
+    # Every selected task must be matched. A selected set is admitted only after
+    # the feasibility checks above; an infeasible edge has a dominating cost.
+    matrix=[[costs[(r,t)]/max_time if (r,t) in costs else n+1 for r in robots] for t in selected_tasks]
+    ti,ri=linear_sum_assignment(matrix)
+    result=tuple(sorted((robots[r],selected_tasks[t]) for t,r in zip(ti,ri)))
+    if len(result)!=cardinality or any(pair not in costs for pair in result):
+        raise RuntimeError('selected task set lost feasibility')
+    return result

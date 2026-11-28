@@ -37,3 +37,40 @@ class AssignmentOracleTests(unittest.TestCase):
                 if len({t for _,t in selected})!=len(selected) or any(x not in costs for x in selected):continue
                 possible.append((len(selected),sum(priorities[t] for _,t in selected),-sum(costs[x] for x in selected)))
             self.assertEqual(actual,max(possible))
+
+class FairAssignmentTests(unittest.TestCase):
+    def test_old_task_outranks_new_high_priority_after_threshold(self):
+        from gridfleet.assignment import WaitingTask,fair_hungarian
+        tasks=(WaitingTask('old',0,301),WaitingTask('new',10000,1))
+        edges=(E('r','old',100),E('r','new',1))
+        self.assertEqual(fair_hungarian(('r',),tasks,edges),(('r','old'),))
+    def test_fairness_does_not_reduce_matching_cardinality(self):
+        from gridfleet.assignment import WaitingTask,fair_hungarian
+        tasks=(WaitingTask('old',0,301),WaitingTask('other',100,1))
+        edges=(E('r1','old',1),E('r1','other',1),E('r2','old',9))
+        self.assertEqual(fair_hungarian(('r1','r2'),tasks,edges),(('r1','other'),('r2','old')))
+    def test_infeasible_old_task_does_not_block_others(self):
+        from gridfleet.assignment import WaitingTask,fair_hungarian
+        tasks=(WaitingTask('old',0,9999),WaitingTask('new',100,0))
+        self.assertEqual(fair_hungarian(('r',),tasks,(E('r','new',1),)),(('r','new'),))
+
+class FairAssignmentOracleTests(unittest.TestCase):
+    def test_exhaustive_task_ranking_and_cost(self):
+        import itertools,random
+        from gridfleet.assignment import WaitingTask,fair_hungarian
+        rng=random.Random(83);robots=('r0','r1','r2');ids=('a','b','c','d')
+        for _ in range(50):
+            tasks=tuple(WaitingTask(x,rng.randrange(8),rng.randrange(600)) for x in ids)
+            ranked=sorted(tasks,key=lambda t:(0 if t.wait_seconds>=300 else 1,
+                -t.wait_seconds if t.wait_seconds>=300 else 0,-t.priority,t.id))
+            edges=tuple(E(r,t,rng.randrange(10)) for r in robots for t in ids if rng.random()<.55)
+            costs={(e.robot,e.task):e.estimated_seconds for e in edges}
+            def score(pairs):
+                chosen={t for _,t in pairs}
+                return (len(pairs),tuple(int(t.id in chosen) for t in ranked),-sum(costs[x] for x in pairs))
+            possibilities=[]
+            for choices in itertools.product((None,)+ids,repeat=len(robots)):
+                pairs=tuple((r,t) for r,t in zip(robots,choices) if t is not None)
+                if len({t for _,t in pairs})!=len(pairs) or any(x not in costs for x in pairs):continue
+                possibilities.append(score(pairs))
+            self.assertEqual(score(fair_hungarian(robots,tasks,edges)),max(possibilities))
