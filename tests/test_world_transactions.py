@@ -81,3 +81,40 @@ class OutboundTransactionRollbackTests(unittest.TestCase):
         self.assertEqual(clock.flow.carriers,{})
         self.assertEqual(clock.inventory.intervals[0].end,float('inf'))
         clock.flow.validate();clock._check_inventory(2)
+
+class StorageDropTransactionTests(unittest.TestCase):
+    def prepare(self):
+        from gridfleet.workload import Inbound
+        conf=ScenarioConfig()
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',20,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        flow.arrive('a',0);flow.admit('in',0);result=flow.reserve('a',0);flow.lift_inbound('a','r',0)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([result.cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2),half_row=.475,half_col=.475)
+        timeline=InventoryTimeline(MAP);meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        return WorldClock(flow,table,{'r':meter},timeline),result.cell
+    def test_storage_is_published_only_after_protected_drop(self):
+        clock,cell=self.prepare();tx=WorldTransactions(clock)
+        plan=tx.begin_storage_drop('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.inventory,{})
+        with self.assertRaises(ValueError):
+            tx.complete_storage_drop('a','r',0,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        end=clock.meters['r'].config.drop_time;clock.advance(0,end,minimums={'r':30})
+        tx.complete_storage_drop('a','r',end,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.inventory,{cell:'a'});self.assertEqual(clock.flow.carriers,{})
+        self.assertEqual(clock.inventory.intervals[0].start,end);clock._check_inventory(end)
+    def test_storage_commit_exception_rolls_back_both_components(self):
+        from unittest.mock import patch
+        clock,cell=self.prepare();tx=WorldTransactions(clock)
+        plan=tx.begin_storage_drop('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        end=clock.meters['r'].config.drop_time;clock.advance(0,end,minimums={'r':30})
+        original=InventoryTimeline.add;calls=[]
+        def fail_second(instance,item):
+            calls.append(1)
+            if len(calls)==2:raise RuntimeError('injected failure')
+            return original(instance,item)
+        with patch.object(InventoryTimeline,'add',new=fail_second):
+            with self.assertRaises(RuntimeError):
+                tx.complete_storage_drop('a','r',end,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.carriers,{'r':'a'});self.assertEqual(clock.flow.inventory,{})
+        self.assertEqual(clock.inventory.intervals,());clock.flow.validate();clock._check_inventory(end)

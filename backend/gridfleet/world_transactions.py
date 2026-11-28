@@ -113,3 +113,67 @@ class WorldTransactions:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             timeline.__dict__.clear();timeline.__dict__.update(old_timeline)
             raise
+
+    def begin_storage_drop(self,cargo_id,robot,at,*,to_charger_wh,waiting_wh,charger_reachable):
+        """Lock the loaded vehicle at its reserved slot for the full drop."""
+        from gridfleet.motion import Trajectory
+        from gridfleet.inventory_time import PalletInterval
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
+        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or flow.carriers.get(robot)!=cargo_id or cargo.reserved_cell is None or meter.state not in ('IDLE','WAIT'):
+            raise ValueError('cargo or robot is not ready for storage')
+        size=flow.map.cell_size_meters;cell=cargo.reserved_cell
+        target=((cell[0]+.5)*size,(cell[1]+.5)*size);finish=at+config.drop_time
+        old_plan=table.get(robot)
+        if old_plan is None or old_plan.trajectory.position_at(at)!=target or old_plan.trajectory.velocity_at(at)!=0:
+            raise ValueError('robot must stop at its reserved storage cell')
+        trial_flow=deepcopy(flow);trial_flow.store(cargo_id,finish)
+        trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,finish))
+        for other in table.robot_ids()-{robot}:
+            if trial_timeline.conflicts(table.get(other).intervals,loaded=True):
+                # Existing pallets may overlap an empty robot; only this new
+                # pallet is relevant to the insertion check.
+                if (cargo_id,cell) in trial_timeline.conflicts(table.get(other).intervals,loaded=True):
+                    raise ValueError('new pallet conflicts with an existing vehicle reservation')
+        drop_wh=energy_for(config.lift_drop_power,config.drop_time)
+        if not meter.battery.can_accept(drop_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit storage drop')
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        proposal=table.propose_at_stop(robot,Trajectory((),target,at),at,half_row=half_row,half_col=half_col,locked_until=finish)
+        old_meter=deepcopy(meter.__dict__)
+        try:
+            plan=table.commit_proposal(proposal);meter.transition('DROP',at)
+            return plan
+        except Exception:
+            table._plans[robot]=old_plan;meter.__dict__.clear();meter.__dict__.update(old_meter)
+            raise
+
+    def complete_storage_drop(self,cargo_id,robot,at,*,expected_version,to_charger_wh,waiting_wh,charger_reachable):
+        """Atomically publish actual stationary inventory after a protected drop."""
+        from gridfleet.inventory_time import PalletInterval
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];plan=table.get(robot);config=meter.config
+        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or cargo.reserved_cell is None or meter.state!='DROP' or at-meter.state_since!=config.drop_time:
+            raise ValueError('storage drop is not complete')
+        cell=cargo.reserved_cell;size=flow.map.cell_size_meters;target=((cell[0]+.5)*size,(cell[1]+.5)*size)
+        if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since or plan.trajectory.position_at(at)!=target or any(s.start_time<at and s.end_time>meter.state_since for s in plan.trajectory.segments):
+            raise ValueError('storage drop reservation is absent, stale or unprotected')
+        if not meter.battery.can_accept(0,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit completion')
+        trial_flow=deepcopy(flow);trial_flow.store(cargo_id,at)
+        trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,at))
+        for other in table.robot_ids()-{robot}:
+            if (cargo_id,cell) in trial_timeline.conflicts(table.get(other).intervals,loaded=True):
+                raise ValueError('new pallet conflicts with an existing vehicle reservation')
+        old_flow=deepcopy(flow.__dict__);old_timeline=deepcopy(timeline.__dict__)
+        try:
+            flow.store(cargo_id,at);timeline.add(PalletInterval(cargo_id,cell,at));clock._check_inventory(at)
+        except Exception:
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
+            timeline.__dict__.clear();timeline.__dict__.update(old_timeline)
+            raise
