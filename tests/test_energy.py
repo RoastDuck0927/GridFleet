@@ -36,3 +36,20 @@ class ChargingStationTests(unittest.TestCase):
         s.leave('r',b,task_wh=20,to_charger_wh=10,waiting_wh=1,reserve_fraction=.05,charger_reachable=True)
         s.enter('other',loaded=False)
         with self.assertRaises(ValueError): s.charge('r',b,1)
+
+class ChargerSelectionTests(unittest.TestCase):
+    def test_wait_and_arrival_energy_affect_station_choice(self):
+        from gridfleet.energy import ChargerOption, select_charger
+        b=Battery(500,100)
+        options=(ChargerOption('near',10,1000,500,True),ChargerOption('far',100,0,500,True),
+                 ChargerOption('unreachable',1,0,500,False))
+        choice=select_charger(b,options,empty_power_w=100,idle_power_w=10,reserve_fraction=.05,target_soc=.9)
+        self.assertEqual(choice.id,'far')
+        self.assertAlmostEqual(choice.travel_energy_wh,100*100/3600)
+        self.assertIsNone(select_charger(Battery(500,25),options,empty_power_w=100,idle_power_w=10,reserve_fraction=.05,target_soc=.9))
+    def test_trajectory_includes_turn_and_operation_energy(self):
+        from gridfleet.motion import build_trajectory
+        from gridfleet.energy import trajectory_energy
+        t=build_trajectory([(1,1),(1,2),(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=3)
+        expected=(sum(s.profile.duration for s in t.segments)*100+3*10+2*200)/3600
+        self.assertAlmostEqual(trajectory_energy(t,move_power_w=100,idle_power_w=10,operation_power_w=200,operation_seconds=2),expected)

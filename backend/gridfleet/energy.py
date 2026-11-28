@@ -75,3 +75,55 @@ class ChargingStation:
                                   charger_reachable=charger_reachable):
             raise ValueError('insufficient energy for safe exit')
         self.occupant=None
+
+
+def trajectory_energy(trajectory, *, move_power_w, idle_power_w, operation_power_w=0, operation_seconds=0):
+    """Integrate a trajectory's actual straight motion and stationary gaps."""
+    from gridfleet.motion import Trajectory
+    if not isinstance(trajectory,Trajectory):raise ValueError('invalid trajectory')
+    move=sum(s.profile.duration for s in trajectory.segments)
+    total=trajectory.end_time-trajectory.start_time
+    if total < move-1e-9:raise ValueError('overlapping trajectory segments')
+    return (energy_for(move_power_w,move)+energy_for(idle_power_w,max(0,total-move))+
+            energy_for(operation_power_w,operation_seconds))
+
+@dataclass(frozen=True)
+class ChargerOption:
+    id: str
+    travel_seconds: float
+    wait_seconds: float
+    charging_power: float
+    reachable: bool
+
+@dataclass(frozen=True)
+class ChargerChoice:
+    id: str
+    travel_energy_wh: float
+    waiting_energy_wh: float
+    charge_seconds: float
+    total_seconds: float
+
+
+def select_charger(battery: Battery, options: tuple[ChargerOption,...], *,
+                   empty_power_w: float, idle_power_w: float,
+                   reserve_fraction: float, target_soc: float):
+    reserve=_finite(reserve_fraction,'reserve_fraction'); target=_finite(target_soc,'target_soc')
+    if not 0<=reserve<1 or not 0<=target<=1:raise ValueError('invalid reserve or target')
+    if len({option.id for option in options})!=len(options):raise ValueError('duplicate charger ID')
+    candidates=[]
+    for option in options:
+        if not isinstance(option.id,str) or not option.id or type(option.reachable) is not bool:
+            raise ValueError('invalid charger')
+        travel=energy_for(empty_power_w,option.travel_seconds)
+        waiting=energy_for(idle_power_w,option.wait_seconds)
+        power=_finite(option.charging_power,'charging_power')
+        if power<=0:raise ValueError('charging power must be positive')
+        if not option.reachable or battery.remaining_wh<travel+waiting+reserve*battery.capacity_wh:
+            continue
+        remaining=battery.remaining_wh-travel-waiting
+        desired=max(0.0,target*battery.capacity_wh-remaining)
+        charge=desired/power*3600
+        total=option.travel_seconds+option.wait_seconds+charge
+        if not isfinite(total):raise ValueError('charging time overflow')
+        candidates.append(ChargerChoice(option.id,travel,waiting,charge,total))
+    return min(candidates,key=lambda x:(x.total_seconds,x.id)) if candidates else None

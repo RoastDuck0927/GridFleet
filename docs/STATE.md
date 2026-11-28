@@ -125,3 +125,9 @@ M2 的安全越库/卸货需要后续连续轨迹和预约，按 ROADMAP 允许�
 - 独立穷举 oracle 对照三货物单通道所有 162 个货位排列/释放时间组合，时序验证结果一致。覆盖仅限该小地图，不代表全局完备。
 - 增加等待图的持续环检测，排除未达到阈值和有已知未来释放的等待；恢复动作、未来业务事件协调、能源死锁分类和整体验收尚未实现。
 - 云端 `OPENBLAS_NUM_THREADS=1 uv run --locked --offline python -m unittest discover -s tests -q`：76 项通过；`git diff --check` 通过。M2–M4 仍在进行。
+
+
+### 能源估计增量（2026-11-28）
+
+- 按真实直线运动时长、换向等待和作业时长分别积分功率；充电仓选择按空载行驶、队列等待、充电时间及可达性、安全冗余过滤和排序。预计排队及行驶时长仍需未来调度器和路径预约提供，运行中复核尚未接入。
+- 云端 `OPENBLAS_NUM_THREADS=1 uv run --locked --offline python -m unittest discover -s tests -q`：78 项通过；`git diff --check` 通过。M2–M4 尚未验收。
