@@ -38,6 +38,10 @@ class OutboundLiftTransactionTests(unittest.TestCase):
         plan=tx.begin_outbound_lift('a','r',0,trajectory=future,to_charger_wh=charge_wh,waiting_wh=0,charger_reachable=True)
         self.assertEqual(flow.inventory,{(1,4):'a'});self.assertEqual(flow.busy_robots,{'r':'a'})
         self.assertEqual(timeline.intervals[0].end,float('inf'));flow.validate()
+        with self.assertRaises(ValueError):clock.advance(0,3,minimums={'r':0})
+        meter.transition('WAIT',0)
+        with self.assertRaises(ValueError):clock.advance(0,1,minimums={'r':0})
+        meter.transition('LIFT',0)
         with self.assertRaises(ValueError):
             flow.lift_outbound('a','r',0)
         with self.assertRaises(ValueError):
@@ -97,6 +101,7 @@ class StorageDropTransactionTests(unittest.TestCase):
         clock,cell=self.prepare();tx=WorldTransactions(clock)
         plan=tx.begin_storage_drop('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertEqual(clock.flow.inventory,{})
+        with self.assertRaises(ValueError):clock.advance(0,clock.meters['r'].config.drop_time+1,minimums={'r':0})
         with self.assertRaises(ValueError):clock.flow.store('a',0)
         with self.assertRaisesRegex(ValueError,'not eligible'):
             clock.flow.convert_carried_to_crossdock('a',20,trajectory=None,table=None,battery=None,config=None,to_charger_wh=0,waiting_wh=0,charger_reachable=True)

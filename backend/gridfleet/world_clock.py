@@ -37,6 +37,8 @@ class WorldClock:
             raise ValueError('cannot skip a planned inventory change')
         if not isinstance(minimums,dict) or set(minimums)!=set(self.meters):
             raise ValueError('a current energy safety minimum is required for every robot')
+        pending_lifts={item.pending_outbound_robot:item for item in self.flow.records.values() if item.pending_outbound_robot is not None}
+        pending_drops={item.robot:item for item in self.flow.records.values() if item.pending_drop_until is not None}
         for robot,meter in self.meters.items():
             plan=self.table.get(robot)
             if plan is None or plan.effective_time>before:
@@ -44,6 +46,14 @@ class WorldClock:
             validate_kinematics(plan.trajectory,meter.config)
             if self.table.half_row<meter.config.robot_length/2+meter.config.safety_margin or self.table.half_col<meter.config.robot_width/2+meter.config.safety_margin:
                 raise ValueError('reservation baseline is smaller than robot safety envelope')
+            if robot in pending_lifts:
+                item=pending_lifts[robot]
+                if meter.state!='LIFT' or plan.version!=item.pending_outbound_version or plan.locked_until<item.pending_outbound_until or after>item.pending_outbound_until:
+                    raise ValueError('pending outbound lift must complete at its protected event')
+            if robot in pending_drops:
+                item=pending_drops[robot]
+                if meter.state!='DROP' or plan.version!=item.pending_drop_version or plan.locked_until<item.pending_drop_until or after>item.pending_drop_until:
+                    raise ValueError('pending storage drop must complete at its protected event')
             carrier=robot in self.flow.carriers
             if meter.state=='CHARGING' and (meter._station is None or self.flow.charging_robots.get(robot)!=meter._station.id):
                 raise ValueError('charging energy state disagrees with world occupancy')
