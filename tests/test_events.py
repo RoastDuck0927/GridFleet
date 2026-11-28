@@ -79,3 +79,10 @@ class StaleFutureTests(unittest.TestCase):
         self.assertIsNone(eng.next_time);self.assertEqual(eng.step(),0)
         self.assertEqual(eng.time,0)
         eng.finish(all_terminal=True);self.assertEqual(eng.status,'COMPLETED')
+
+class TerminalImmutabilityTests(unittest.TestCase):
+    def test_cannot_enqueue_after_stop_or_completion(self):
+        eng=EventEngine(lambda e,x:None);eng.start();eng.stop()
+        with self.assertRaises(ValueError):eng.schedule(1,0,'event')
+        done=EventEngine(lambda e,x:None);done.start();done.finish(all_terminal=True)
+        with self.assertRaises(ValueError):done.schedule(1,0,'event')

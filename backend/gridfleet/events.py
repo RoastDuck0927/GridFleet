@@ -24,6 +24,8 @@ class EventEngine:
         self._counter=count(); self._queue=[]; self.versions={}; self.processed=[]
 
     def schedule(self,time,priority,kind,*,entity=None,version=None,payload=None):
+        if self.status in ('COMPLETED','STALLED','STOPPED','FAILED'):
+            raise ValueError('cannot schedule after termination')
         if isinstance(time,bool) or not isinstance(time,(int,float)) or not isfinite(time) or time<self.time:
             raise ValueError('event time must be finite and not in the past')
         if type(priority) is not int or not isinstance(kind,str) or not kind:
