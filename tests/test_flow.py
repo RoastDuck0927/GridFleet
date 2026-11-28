@@ -89,3 +89,51 @@ class UnloadChecksTests(unittest.TestCase):
         self.assertIn(f.records['a'].reserved_cell, f.reservations)
         f.deliver('b',20); f.depart('b',22); f.store('a',22)
         self.assertEqual(f.records['a'].state,'STORED')
+
+class CarriedCrossDockTests(unittest.TestCase):
+    def prepare(self):
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationTable
+        f=FlowTests().make(); f.arrive('a',0); f.admit('in',0); result=f.reserve('a',0);f.lift_inbound('a','r',0)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        stationary=build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r',stationary)
+        future=build_trajectory([(1,1),(1,2),(1,3),(1,4),(1,5)],cell_size=1,
+                 acceleration=.5,deceleration=.5,max_speed=2,start_time=10)
+        return f,result,table,future
+    def test_success_changes_ownership_and_reservation_atomically(self):
+        from gridfleet.energy import Battery
+        from gridfleet.config import ScenarioConfig
+        f,result,table,future=self.prepare()
+        plan=f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,500),
+                  config=ScenarioConfig(),to_charger_wh=5,waiting_wh=2,charger_reachable=True)
+        self.assertEqual(plan.version,2);self.assertEqual(f.records['a'].state,'CARRIED_OUTBOUND')
+        self.assertEqual(f.carriers['r'],'a');self.assertNotIn(result.cell,f.reservations)
+    def test_unsafe_energy_keeps_old_plan_and_reservation(self):
+        from gridfleet.energy import Battery
+        from gridfleet.config import ScenarioConfig
+        f,result,table,future=self.prepare();old=table.get('r')
+        with self.assertRaises(ValueError):
+            f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,1),
+                  config=ScenarioConfig(),to_charger_wh=5,waiting_wh=2,charger_reachable=True)
+        self.assertEqual(table.get('r'),old);self.assertEqual(f.reservations[result.cell],'a')
+        self.assertEqual(f.records['a'].state,'CARRIED_INBOUND')
+
+class CrossDockChecksTests(unittest.TestCase):
+    def test_kinematics_and_conflict_cannot_drop_original_reservation(self):
+        from gridfleet.energy import Battery
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.motion import build_trajectory
+        f,result,table,future=CarriedCrossDockTests().prepare()
+        bad=build_trajectory([(1,1),(1,2),(1,3),(1,4),(1,5)],cell_size=1,
+              acceleration=100,deceleration=100,max_speed=100,start_time=10)
+        with self.assertRaisesRegex(ValueError,'kinematics'):
+            f.convert_carried_to_crossdock('a',10,trajectory=bad,table=table,battery=Battery(500,500),
+                config=ScenarioConfig(),to_charger_wh=5,waiting_wh=2,charger_reachable=True)
+        self.assertEqual(table.get('r').version,1); self.assertEqual(f.reservations[result.cell],'a')
+        station=build_trajectory([(1,4)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('other',station)
+        with self.assertRaises(ValueError):
+            f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,500),
+                config=ScenarioConfig(),to_charger_wh=5,waiting_wh=2,charger_reachable=True)
+        self.assertEqual(table.get('r').version,1);self.assertEqual(f.records['a'].state,'CARRIED_INBOUND')

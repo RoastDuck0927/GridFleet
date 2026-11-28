@@ -150,6 +150,60 @@ class CargoFlow:
         cargo.state = 'CARRIED_OUTBOUND' if cross_dock else 'CARRIED_INBOUND'
         cargo.robot = robot; self.carriers[robot] = cargo_id; self.time = at
 
+    def convert_carried_to_crossdock(self, cargo_id, at, *, trajectory, table, battery, config,
+                                     to_charger_wh, waiting_wh, charger_reachable):
+        """Replace a carried-inbound plan only after safe-stop reservation succeeds.
+
+        Caller supplies a conservative post-delivery charging/waiting budget;
+        this method calculates loaded travel energy from the real trajectory.
+        """
+        from gridfleet.energy import Battery, energy_for
+        from gridfleet.motion import MotionProfile, Trajectory
+        from gridfleet.reservations import ReservationTable
+        from gridfleet.config import ScenarioConfig
+        self._time(at); cargo=self.records[cargo_id]
+        if cargo.state != 'CARRIED_INBOUND' or at < cargo.release_time or cargo.robot is None:
+            raise ValueError('carried cargo is not eligible for cross-docking')
+        if self.carriers.get(cargo.robot) != cargo_id or self.reservations.get(cargo.reserved_cell) != cargo_id:
+            raise ValueError('cargo ownership or storage reservation inconsistent')
+        if self.outbound_active[cargo.outbound_port] is not None:
+            raise ValueError('outbound port is currently occupied')
+        if not isinstance(trajectory,Trajectory) or not isinstance(table,ReservationTable) or not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig):
+            raise ValueError('invalid planning objects')
+        if (table.rows,table.cols,table.cell_size)!=(self.map.rows,self.map.cols,self.map.cell_size_meters) or table.time_buffer < config.time_safety_buffer:
+            raise ValueError('reservation table does not match map or safety buffer')
+        if battery.capacity_wh != config.battery_capacity_wh:
+            raise ValueError('battery capacity does not match robot configuration')
+        for segment in trajectory.segments:
+            expected=MotionProfile.build(segment.profile.distance,config.acceleration,config.deceleration,config.max_speed)
+            if segment.profile != expected:
+                raise ValueError('trajectory kinematics do not match robot configuration')
+        outlet=next(f for f in self.map.facilities if f.id == cargo.outbound_port)
+        target=((outlet.row+.5)*self.map.cell_size_meters,(outlet.col+.5)*self.map.cell_size_meters)
+        if trajectory.start_time != at or trajectory.position_at(trajectory.end_time) != target:
+            raise ValueError('trajectory must start now and end at the correct outbound port')
+        loaded_wh=energy_for(config.loaded_power,trajectory.end_time-at)
+        if not battery.can_accept(loaded_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit cross-docking')
+        allowed={(outlet.row,outlet.col)}
+        # The initial endpoint may be an inbound handoff but no other facility
+        # may be traversed. Continuous envelope conflicts remain conservative.
+        for f in self.map.facilities:
+            center=((f.row+.5)*self.map.cell_size_meters,(f.col+.5)*self.map.cell_size_meters)
+            if f.type == 'INBOUND' and center == trajectory.initial:
+                allowed.add((f.row,f.col))
+        blocked=set(self.inventory)
+        blocked.update(cell for cell,owner in self.reservations.items() if owner != cargo_id)
+        blocked.update((r,c) for r,row in enumerate(self.map.grid) for c,kind in enumerate(row)
+                       if kind=='X' or (kind in 'IOC' and (r,c) not in allowed))
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        plan=table.replace_at_stop(cargo.robot,trajectory,at,blocked_cells=blocked,
+                                   half_row=half_row,half_col=half_col)
+        del self.reservations[cargo.reserved_cell]
+        cargo.reserved_cell=None; cargo.state='CARRIED_OUTBOUND'; self.time=at
+        return plan
+
     def store(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
         cell = cargo.reserved_cell
