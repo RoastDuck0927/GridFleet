@@ -33,6 +33,7 @@ class CargoRecord:
     cell: tuple[int, int] | None = None
     robot: str | None = None
     reserved_cell: tuple[int, int] | None = None
+    stored_at: float | None = None
     outbound_started: float | None = None
     departed_time: float | None = None
     reason: str | None = None
@@ -136,6 +137,8 @@ class CargoFlow:
                 expected_reservations[item.reserved_cell]=cid
             if item.state=='CARRIED_INBOUND' and item.reserved_cell is None:
                 raise ValueError('inbound cargo lost its reservation')
+            if item.stored_at is not None and (item.arrival_time is None or item.stored_at<item.arrival_time or item.stored_at>self.time):
+                raise ValueError('invalid storage completion time')
             if item.state=='DEPARTED' and (item.departed_time is None or item.departed_time<item.release_time):
                 raise ValueError('invalid departure time')
         if expected_inventory.keys() & expected_reservations.keys():raise ValueError('stock and reservation overlap')
@@ -310,7 +313,7 @@ class CargoFlow:
                     raise ValueError('unload would block a pending inbound path')
         del self.reservations[cell]; del self.carriers[cargo.robot]
         cargo.robot = None; cargo.reserved_cell = None; cargo.cell = cell
-        cargo.state = 'STORED'; self.inventory[cell] = cargo_id; self.time = at
+        cargo.state = 'STORED'; cargo.stored_at = at; self.inventory[cell] = cargo_id; self.time = at
 
     @_checked
     def lift_outbound(self, cargo_id: str, robot: str, at: float):
