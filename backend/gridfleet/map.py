@@ -122,3 +122,16 @@ class WarehouseMap:
             if all(any(n in seen for n in self.neighbors(f.row, f.col)) for f in self.facilities):
                 return
         raise MapError("facilities have no common traversable component")
+
+
+def default_map() -> WarehouseMap:
+    """Return the documented 30x50 baseline template with dedicated aisles."""
+    rows,cols=30,50
+    grid=[['A' if r in (0,rows-1) or c in (0,cols-1) or r%5==0 or c%5==0 else 'S'
+           for c in range(cols)] for r in range(rows)]
+    grid[0][0]='I';grid[0][cols-1]='O';grid[rows-1][0]='C'
+    return WarehouseMap.from_dict({'schemaVersion':1,'rows':rows,'cols':cols,'cellSizeMeters':1,
+        'grid':[''.join(row) for row in grid],
+        'facilities':[{'id':'IN-01','row':0,'col':0,'type':'INBOUND'},
+                      {'id':'OUT-01','row':0,'col':cols-1,'type':'OUTBOUND'},
+                      {'id':'CH-01','row':rows-1,'col':0,'type':'CHARGING'}]})
