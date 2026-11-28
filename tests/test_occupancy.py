@@ -23,3 +23,15 @@ class CoverageTests(unittest.TestCase):
         intervals=coverage(t,2,2,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
         self.assertEqual(len(intervals),1); self.assertTrue(math.isinf(intervals[0].end))
         with self.assertRaises(ValueError): coverage(t,2,2,cell_size=1,half_row=.6,half_col=.4,time_buffer=.01)
+
+class MalformedTrajectoryTests(unittest.TestCase):
+    def test_rejects_forged_motion_profile_and_early_segment(self):
+        from dataclasses import replace
+        from gridfleet.motion import Trajectory
+        valid=build_trajectory([(1,1),(1,2)],cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        segment=valid.segments[0]
+        forged=replace(segment.profile,peak_speed=100)
+        invalid=Trajectory((replace(segment,profile=forged),),valid.initial,0)
+        with self.assertRaises(ValueError):coverage(invalid,3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        early=Trajectory(valid.segments,valid.initial,10)
+        with self.assertRaises(ValueError):coverage(early,3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)

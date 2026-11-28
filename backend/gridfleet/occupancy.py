@@ -5,7 +5,7 @@ against static obstacles, inventory, facilities, and other reservations.
 """
 from dataclasses import dataclass
 from math import inf, isfinite
-from gridfleet.motion import Trajectory
+from gridfleet.motion import MotionProfile, StraightSegment, Trajectory
 
 @dataclass(frozen=True)
 class CellInterval:
@@ -16,6 +16,9 @@ class CellInterval:
 
 def coverage(trajectory: Trajectory, rows: int, cols: int, *, cell_size: float,
              half_row: float, half_col: float, time_buffer: float) -> tuple[CellInterval,...]:
+    if not isinstance(trajectory,Trajectory):raise ValueError('invalid trajectory')
+    if isinstance(trajectory.start_time,bool) or not isinstance(trajectory.start_time,(int,float)) or not isfinite(trajectory.start_time) or trajectory.start_time<0:
+        raise ValueError('invalid trajectory start time')
     if type(rows) is not int or type(cols) is not int or rows<=0 or cols<=0:
         raise ValueError('invalid grid dimensions')
     values=(cell_size,half_row,half_col,time_buffer)
@@ -24,8 +27,12 @@ def coverage(trajectory: Trajectory, rows: int, cols: int, *, cell_size: float,
     if cell_size<=0 or half_row<=0 or half_col<=0 or time_buffer<=0:
         raise ValueError('dimensions and time buffer must be positive')
     extents=(half_row,half_col); bounds=(rows*cell_size,cols*cell_size)
+    if not isinstance(trajectory.segments,tuple) or any(not isinstance(s,StraightSegment) for s in trajectory.segments):
+        raise ValueError('invalid trajectory segments')
     points=[trajectory.initial]+[s.end for s in trajectory.segments]
     for point in points:
+        if not isinstance(point,tuple) or len(point)!=2 or any(isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) for v in point):
+            raise ValueError('invalid trajectory point')
         if any(point[i]-extents[i]<0 or point[i]+extents[i]>bounds[i] for i in range(2)):
             raise ValueError('body envelope leaves the grid')
     intervals=[]
@@ -40,7 +47,12 @@ def coverage(trajectory: Trajectory, rows: int, cols: int, *, cell_size: float,
                     add((r,c),begin,end)
     last=trajectory.initial; last_time=0.0
     for segment in trajectory.segments:
-        if segment.start_time<last_time or segment.start!=last:
+        if not isinstance(segment,StraightSegment) or not isinstance(segment.profile,MotionProfile) or isinstance(segment.start_time,bool) or not isinstance(segment.start_time,(int,float)) or not isfinite(segment.start_time):
+            raise ValueError('invalid trajectory segment')
+        expected=MotionProfile.build(segment.profile.distance,segment.profile.acceleration,segment.profile.deceleration,segment.profile.max_speed)
+        if segment.profile!=expected:
+            raise ValueError('invalid motion profile')
+        if segment.start_time<max(last_time,trajectory.start_time) or segment.start!=last:
             raise ValueError('discontinuous trajectory')
         stationary(last,last_time,segment.start_time)
         a,b=segment.start,segment.end
