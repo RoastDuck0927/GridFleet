@@ -131,3 +131,13 @@ class MinimumFootprintTests(unittest.TestCase):
         table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
         with self.assertRaises(ValueError):table.commit('a',traj([(1,1)]),half_row=.1,half_col=.4)
         self.assertIsNone(table.get('a'))
+
+class StaticInventoryTests(unittest.TestCase):
+    def test_loaded_path_rejects_stock_but_empty_path_can_pass_under(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        path=traj([(1,0),(1,1),(1,2)])
+        with self.assertRaises(ReservationConflict):table.commit('loaded',path,blocked_cells={(1,1)})
+        self.assertIsNone(table.get('loaded'))
+        # Empty robots can pass beneath stationary pallets; the physical map
+        # still supplies obstacles and facilities independently.
+        self.assertIsNotNone(table.commit('empty',path,blocked_cells=set()))
