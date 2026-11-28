@@ -33,6 +33,9 @@ class CargoRecord:
     cell: tuple[int, int] | None = None
     robot: str | None = None
     reserved_cell: tuple[int, int] | None = None
+    pending_robot: str | None = None
+    pending_until: float | None = None
+    pending_plan_version: int | None = None
     stored_at: float | None = None
     outbound_started: float | None = None
     departed_time: float | None = None
@@ -82,6 +85,7 @@ class CargoFlow:
         self.inventory = {}
         self.reservations = {}
         self.carriers = {}
+        self.busy_robots = {}
         for cid, order in out_map.items():
             incoming = in_map.get(cid)
             stock = initial_map.get(cid)
@@ -95,7 +99,7 @@ class CargoFlow:
         """Check cargo conservation and consistency of every indexed resource."""
         states={'NOT_ARRIVED','EXTERNAL_QUEUE','AT_INBOUND','CARRIED_INBOUND',
                 'STORED','CARRIED_OUTBOUND','AT_OUTBOUND','DEPARTED','REJECTED'}
-        expected_inventory={}; expected_reservations={}; expected_carriers={}
+        expected_inventory={}; expected_reservations={}; expected_carriers={}; expected_busy={}
         expected_inbound={key:None for key in self.inbound_active}
         expected_outbound={key:None for key in self.outbound_active}
         queued=[]
@@ -135,6 +139,13 @@ class CargoFlow:
                 r,c=item.reserved_cell
                 if not (0<=r<self.map.rows and 0<=c<self.map.cols) or self.map.grid[r][c]!='S':raise ValueError('illegal reservation cell')
                 expected_reservations[item.reserved_cell]=cid
+            pending=(item.pending_robot,item.pending_until,item.pending_plan_version)
+            if any(v is not None for v in pending):
+                if item.state!='AT_INBOUND' or any(v is None for v in pending) or item.reserved_cell is not None:
+                    raise ValueError('invalid pending cross-dock lift')
+                if item.pending_robot in expected_busy or item.pending_robot in expected_carriers:
+                    raise ValueError('robot has conflicting operation')
+                expected_busy[item.pending_robot]=cid
             if item.state=='CARRIED_INBOUND' and item.reserved_cell is None:
                 raise ValueError('inbound cargo lost its reservation')
             if item.stored_at is not None and (item.arrival_time is None or item.stored_at<item.arrival_time or item.stored_at>self.time):
@@ -143,7 +154,8 @@ class CargoFlow:
                 raise ValueError('invalid departure time')
         if expected_inventory.keys() & expected_reservations.keys():raise ValueError('stock and reservation overlap')
         if (expected_inventory!=self.inventory or expected_reservations!=self.reservations or expected_carriers!=self.carriers or
-                expected_inbound!=self.inbound_active or expected_outbound!=self.outbound_active):
+                expected_inbound!=self.inbound_active or expected_outbound!=self.outbound_active or expected_busy!=self.busy_robots or
+                set(expected_busy)&set(expected_carriers)):
             raise ValueError('cargo indexes disagree with records')
 
     def _time(self, at: float):
@@ -177,7 +189,7 @@ class CargoFlow:
         from gridfleet.storage import InitialCargo, ProtectedInbound, allocate_storage
         # Until the traffic layer can account for a carried outbound pallet's
         # complete trajectory, it cannot be treated as already clear.
-        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') for item in self.records.values()):
+        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') or item.pending_robot is not None for item in self.records.values()):
             raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
         projected = []
         protected = []
@@ -193,7 +205,7 @@ class CargoFlow:
     @_checked
     def reserve(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'AT_INBOUND' or cargo.reserved_cell is not None:
+        if cargo.state != 'AT_INBOUND' or cargo.reserved_cell is not None or cargo.pending_robot is not None:
             raise ValueError('cargo is not available for reservation')
         result = self._allocation(cargo)
         if result.cell is None:
@@ -204,7 +216,7 @@ class CargoFlow:
     @_checked
     def reject_if_no_storage(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'AT_INBOUND' or cargo.reserved_cell is not None:
+        if cargo.state != 'AT_INBOUND' or cargo.reserved_cell is not None or cargo.pending_robot is not None:
             raise ValueError('only an unreserved inbound head may be rejected')
         if at >= cargo.release_time:
             raise ValueError('released cargo must first be considered for cross-docking')
@@ -220,7 +232,7 @@ class CargoFlow:
     @_checked
     def lift_inbound(self, cargo_id: str, robot: str, at: float, *, cross_dock: bool = False):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'AT_INBOUND' or not isinstance(robot,str) or not robot or robot in self.carriers:
+        if cargo.state != 'AT_INBOUND' or cargo.pending_robot is not None or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots:
             raise ValueError('cargo or robot unavailable')
         if cross_dock and at < cargo.release_time:
             raise ValueError('cross-dock before release')
@@ -231,6 +243,64 @@ class CargoFlow:
         self.inbound_active[cargo.inbound_port] = None
         cargo.state = 'CARRIED_OUTBOUND' if cross_dock else 'CARRIED_INBOUND'
         cargo.robot = robot; self.carriers[robot] = cargo_id; self.time = at
+
+    @_checked
+    def begin_reserved_crossdock_lift(self, cargo_id, robot, at, *, trajectory, table, battery, config,
+                                      to_charger_wh, waiting_wh, charger_reachable):
+        """Reserve a released cargo's outbound plan before its atomic lift."""
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.energy import Battery,energy_for
+        from gridfleet.motion import MotionProfile,Trajectory
+        from gridfleet.reservations import ReservationTable
+        self._time(at);cargo=self.records[cargo_id]
+        if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.reserved_cell is None or at<cargo.release_time:
+            raise ValueError('cargo is not eligible for reserved cross-docking')
+        if not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots:
+            raise ValueError('robot is unavailable')
+        if self.outbound_active[cargo.outbound_port] is not None:
+            raise ValueError('outbound port is occupied')
+        if not isinstance(trajectory,Trajectory) or not isinstance(table,ReservationTable) or not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig):
+            raise ValueError('invalid planning objects')
+        if (table.rows,table.cols,table.cell_size)!=(self.map.rows,self.map.cols,self.map.cell_size_meters) or table.time_buffer<config.time_safety_buffer or battery.capacity_wh!=config.battery_capacity_wh or table.now!=at:
+            raise ValueError('planning components or logical clock do not match scenario')
+        source=next(f for f in self.map.facilities if f.id==cargo.inbound_port)
+        outlet=next(f for f in self.map.facilities if f.id==cargo.outbound_port)
+        size=self.map.cell_size_meters
+        origin=((source.row+.5)*size,(source.col+.5)*size);goal=((outlet.row+.5)*size,(outlet.col+.5)*size)
+        lift_end=at+config.lift_time
+        if trajectory.start_time!=at or trajectory.initial!=origin or trajectory.position_at(trajectory.end_time)!=goal or not trajectory.segments or trajectory.segments[0].start_time<lift_end:
+            raise ValueError('trajectory must hold at inbound during lift and end at outbound')
+        for segment in trajectory.segments:
+            if segment.profile!=MotionProfile.build(segment.profile.distance,config.acceleration,config.deceleration,config.max_speed):
+                raise ValueError('trajectory kinematics do not match robot configuration')
+        travel_wh=energy_for(max(config.loaded_power,config.idle_power),trajectory.end_time-at)
+        operations_wh=energy_for(config.lift_drop_power,config.lift_time+config.drop_time)
+        if not battery.can_accept(travel_wh+operations_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit cross-docking')
+        blocked=set(self.inventory)|{cell for cell,owner in self.reservations.items() if owner!=cargo_id}
+        allowed={(source.row,source.col),(outlet.row,outlet.col)}
+        blocked.update((r,c) for r,row in enumerate(self.map.grid) for c,kind in enumerate(row)
+                       if kind=='X' or (kind in 'IOC' and (r,c) not in allowed))
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        plan=table.replace_at_stop(robot,trajectory,at,blocked_cells=blocked,half_row=half_row,half_col=half_col,locked_until=lift_end)
+        del self.reservations[cargo.reserved_cell];cargo.reserved_cell=None
+        cargo.pending_robot=robot;cargo.pending_until=lift_end;cargo.pending_plan_version=plan.version
+        self.busy_robots[robot]=cargo_id;self.time=at
+        return plan
+
+    @_checked
+    def complete_reserved_crossdock_lift(self, cargo_id, at, *, table):
+        from gridfleet.reservations import ReservationTable
+        self._time(at);cargo=self.records[cargo_id]
+        if not isinstance(table,ReservationTable) or cargo.state!='AT_INBOUND' or cargo.pending_robot is None or at!=cargo.pending_until or table.now!=at:
+            raise ValueError('atomic lift is not ready to complete')
+        robot=cargo.pending_robot;plan=table.get(robot)
+        if plan is None or plan.version!=cargo.pending_plan_version:
+            raise ValueError('committed outbound trajectory changed during lift')
+        del self.busy_robots[robot];self.inbound_active[cargo.inbound_port]=None
+        cargo.pending_robot=None;cargo.pending_until=None;cargo.pending_plan_version=None
+        cargo.state='CARRIED_OUTBOUND';cargo.robot=robot;self.carriers[robot]=cargo_id;self.time=at
 
     @_checked
     def convert_carried_to_crossdock(self, cargo_id, at, *, trajectory, table, battery, config,
@@ -253,8 +323,8 @@ class CargoFlow:
             raise ValueError('outbound port is currently occupied')
         if not isinstance(trajectory,Trajectory) or not isinstance(table,ReservationTable) or not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig):
             raise ValueError('invalid planning objects')
-        if (table.rows,table.cols,table.cell_size)!=(self.map.rows,self.map.cols,self.map.cell_size_meters) or table.time_buffer < config.time_safety_buffer:
-            raise ValueError('reservation table does not match map or safety buffer')
+        if (table.rows,table.cols,table.cell_size)!=(self.map.rows,self.map.cols,self.map.cell_size_meters) or table.time_buffer < config.time_safety_buffer or table.now!=at:
+            raise ValueError('reservation table does not match map, safety buffer or logical clock')
         if battery.capacity_wh != config.battery_capacity_wh:
             raise ValueError('battery capacity does not match robot configuration')
         for segment in trajectory.segments:
@@ -294,7 +364,7 @@ class CargoFlow:
         cell = cargo.reserved_cell
         if cargo.state != 'CARRIED_INBOUND' or cell is None or self.reservations.get(cell) != cargo_id or cell in self.inventory:
             raise ValueError('cargo has no valid destination reservation')
-        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') for item in self.records.values()):
+        if any(item.state in ('CARRIED_OUTBOUND', 'AT_OUTBOUND') or item.pending_robot is not None for item in self.records.values()):
             raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
         from gridfleet.storage import _path, validate_temporal
         projected = []
@@ -318,7 +388,7 @@ class CargoFlow:
     @_checked
     def lift_outbound(self, cargo_id: str, robot: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'STORED' or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers:
+        if cargo.state != 'STORED' or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots:
             raise ValueError('outbound cargo or robot not eligible')
         if self.inventory.get(cargo.cell) != cargo_id:
             raise ValueError('inventory inconsistent')

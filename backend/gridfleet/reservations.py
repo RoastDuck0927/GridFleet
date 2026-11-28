@@ -12,6 +12,7 @@ class ReservationPlan:
     trajectory: Trajectory
     intervals: tuple[CellInterval,...]
     effective_time: float
+    locked_until: float
 
 @dataclass(frozen=True)
 class ReservationProposal:
@@ -21,6 +22,7 @@ class ReservationProposal:
     intervals: tuple[CellInterval,...]
     effective_time: float
     blocked_cells: frozenset[tuple[int,int]]
+    locked_until: float
 
 class ReservationConflict(ValueError):
     pass
@@ -62,15 +64,18 @@ class ReservationTable:
             raise ValueError('invalid robot ID or already reserved')
         intervals=self._coverage(trajectory,half_row,half_col)
         self._check(robot_id,intervals,blocked_cells)
-        result=ReservationPlan(robot_id,1,trajectory,intervals,0.0)
+        result=ReservationPlan(robot_id,1,trajectory,intervals,0.0,0.0)
         self._plans[robot_id]=result
         return result
 
-    def propose_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None):
+    def propose_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None,locked_until=None):
         old=self._plans.get(robot_id)
         if old is None: raise ValueError('robot has no existing plan')
-        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<max(old.effective_time,self.now):
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<max(old.effective_time,old.locked_until,self.now):
             raise ValueError('invalid replacement time')
+        if locked_until is None:locked_until=at
+        if isinstance(locked_until,bool) or not isinstance(locked_until,(int,float)) or not isfinite(locked_until) or locked_until<at:
+            raise ValueError('invalid atomic operation lock')
         if abs(old.trajectory.velocity_at(at))>1e-10:
             raise ValueError('replacement requires a full stop')
         if trajectory.start_time != at or trajectory.initial != old.trajectory.position_at(at):
@@ -83,7 +88,7 @@ class ReservationTable:
                 for x in new if x.end>max(0,at-self.time_buffer)]
         combined=tuple(prefix+future)
         self._check(robot_id,combined,blocked_cells)
-        proposal=ReservationProposal(robot_id,old.version,trajectory,combined,at,frozenset(blocked_cells))
+        proposal=ReservationProposal(robot_id,old.version,trajectory,combined,at,frozenset(blocked_cells),locked_until)
         self._pending[id(proposal)]=proposal
         return proposal
 
@@ -96,11 +101,11 @@ class ReservationTable:
         if proposal.effective_time<self.now:
             raise ReservationConflict('reservation proposal is in the past')
         self._check(proposal.robot_id,proposal.intervals,proposal.blocked_cells|frozenset(blocked_cells))
-        result=ReservationPlan(proposal.robot_id,old.version+1,proposal.trajectory,proposal.intervals,proposal.effective_time)
+        result=ReservationPlan(proposal.robot_id,old.version+1,proposal.trajectory,proposal.intervals,proposal.effective_time,proposal.locked_until)
         self._plans[proposal.robot_id]=result
         self._pending.pop(id(proposal),None)
         return result
 
-    def replace_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None):
-        proposal=self.propose_at_stop(robot_id,trajectory,at,blocked_cells=blocked_cells,half_row=half_row,half_col=half_col)
+    def replace_at_stop(self,robot_id,trajectory: Trajectory,at: float,*,blocked_cells=frozenset(),half_row=None,half_col=None,locked_until=None):
+        proposal=self.propose_at_stop(robot_id,trajectory,at,blocked_cells=blocked_cells,half_row=half_row,half_col=half_col,locked_until=locked_until)
         return self.commit_proposal(proposal,blocked_cells=blocked_cells)

@@ -91,13 +91,17 @@ class UnloadChecksTests(unittest.TestCase):
         self.assertEqual(f.records['a'].state,'STORED')
 
 class CarriedCrossDockTests(unittest.TestCase):
-    def prepare(self):
+    def prepare(self, with_other=False):
         from gridfleet.motion import build_trajectory
         from gridfleet.reservations import ReservationTable
         f=FlowTests().make(); f.arrive('a',0); f.admit('in',0); result=f.reserve('a',0);f.lift_inbound('a','r',0)
         table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
         stationary=build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
         table.commit('r',stationary)
+        if with_other:
+            other=build_trajectory([(1,4)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+            table.commit('other',other)
+        table.advance_to(10)
         future=build_trajectory([(1,1),(1,2),(1,3),(1,4),(1,5)],cell_size=1,
                  acceleration=.5,deceleration=.5,max_speed=2,start_time=10)
         return f,result,table,future
@@ -131,8 +135,7 @@ class CrossDockChecksTests(unittest.TestCase):
             f.convert_carried_to_crossdock('a',10,trajectory=bad,table=table,battery=Battery(500,500),
                 config=ScenarioConfig(),to_charger_wh=5,waiting_wh=2,charger_reachable=True)
         self.assertEqual(table.get('r').version,1); self.assertEqual(f.reservations[result.cell],'a')
-        station=build_trajectory([(1,4)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
-        table.commit('other',station)
+        f,result,table,future=CarriedCrossDockTests().prepare(with_other=True)
         with self.assertRaises(ValueError):
             f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,500),
                 config=ScenarioConfig(),to_charger_wh=5,waiting_wh=2,charger_reachable=True)
@@ -195,3 +198,46 @@ class QueueCapacityTests(unittest.TestCase):
         self.assertEqual(f.records['a'].state,'AT_INBOUND')
         self.assertEqual(f.records['b'].state,'REJECTED')
         f.validate()
+
+class AtomicCrossDockLiftTests(unittest.TestCase):
+    def prepare(self):
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.energy import Battery
+        from gridfleet.motion import Trajectory,build_trajectory
+        from gridfleet.reservations import ReservationTable
+        f=FlowTests().make();f.arrive('a',0);f.admit('in',0);r=f.reserve('a',0)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        stationary=build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r',stationary);table.advance_to(10)
+        moving=build_trajectory([(0,0),(0,1),(1,1),(1,2),(1,3),(1,4),(1,5)],cell_size=1,
+              acceleration=.5,deceleration=.5,max_speed=2,start_time=12)
+        trajectory=Trajectory(moving.segments,moving.initial,10)
+        kwargs=dict(trajectory=trajectory,table=table,battery=Battery(500,500),config=ScenarioConfig(),
+                    to_charger_wh=5,waiting_wh=2,charger_reachable=True)
+        return f,r,table,kwargs
+    def test_safe_plan_commits_before_lift_and_operation_is_atomic(self):
+        from gridfleet.motion import build_trajectory
+        f,r,table,kw=self.prepare()
+        plan=f.begin_reserved_crossdock_lift('a','r',10,**kw)
+        self.assertEqual(plan.locked_until,12);self.assertNotIn(r.cell,f.reservations)
+        self.assertEqual(f.records['a'].state,'AT_INBOUND');self.assertEqual(f.busy_robots['r'],'a')
+        with self.assertRaises(ValueError):f.complete_reserved_crossdock_lift('a',11,table=table)
+        with self.assertRaises(ValueError):
+            table.replace_at_stop('r',build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,start_time=11),11)
+        table.advance_to(12);f.complete_reserved_crossdock_lift('a',12,table=table)
+        self.assertEqual(f.records['a'].state,'CARRIED_OUTBOUND');self.assertEqual(f.carriers['r'],'a')
+        self.assertIsNone(f.inbound_active['in']);f.validate()
+    def test_failed_budget_keeps_old_plan_and_reservation(self):
+        from gridfleet.energy import Battery
+        f,r,table,kw=self.prepare();kw['battery']=Battery(500,1);old=table.get('r')
+        with self.assertRaises(ValueError):f.begin_reserved_crossdock_lift('a','r',10,**kw)
+        self.assertEqual(table.get('r'),old);self.assertEqual(f.reservations[r.cell],'a')
+        self.assertIsNone(f.records['a'].pending_robot)
+
+class CrossDockClockTests(unittest.TestCase):
+    def test_state_cannot_advance_past_reservation_clock(self):
+        f,r,table,kw=AtomicCrossDockLiftTests().prepare()
+        table.advance_to(11)
+        with self.assertRaises(ValueError):f.begin_reserved_crossdock_lift('a','r',10,**kw)
+        self.assertEqual(f.reservations[r.cell],'a')
+        self.assertEqual(table.get('r').version,1)

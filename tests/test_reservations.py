@@ -115,3 +115,13 @@ class ReservationClockTests(unittest.TestCase):
         with self.assertRaises(ValueError):table.advance_to(1)
         with self.assertRaises(ValueError):table.commit('b',traj([(2,0)]))
         self.assertEqual(table.get('a'),old)
+
+class AtomicOperationTests(unittest.TestCase):
+    def test_locked_operation_cannot_be_interrupted(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table.commit('a',traj([(1,0)]))
+        operation=table.replace_at_stop('a',traj([(1,0)],start=0),0,locked_until=2)
+        with self.assertRaises(ValueError):table.replace_at_stop('a',traj([(1,0)],start=1),1)
+        self.assertEqual(table.get('a'),operation)
+        result=table.replace_at_stop('a',traj([(1,0),(1,1)],start=2),2)
+        self.assertEqual(result.version,3)
