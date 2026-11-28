@@ -39,6 +39,7 @@ class WorldClock:
             raise ValueError('a current energy safety minimum is required for every robot')
         pending_lifts={item.pending_outbound_robot:item for item in self.flow.records.values() if item.pending_outbound_robot is not None}
         pending_drops={item.robot:item for item in self.flow.records.values() if item.pending_drop_until is not None}
+        pending_deliveries={item.robot:item for item in self.flow.records.values() if item.pending_delivery_until is not None}
         for robot,meter in self.meters.items():
             plan=self.table.get(robot)
             if plan is None or plan.effective_time>before:
@@ -54,6 +55,10 @@ class WorldClock:
                 item=pending_drops[robot]
                 if meter.state!='DROP' or plan.version!=item.pending_drop_version or plan.locked_until<item.pending_drop_until or after>item.pending_drop_until:
                     raise ValueError('pending storage drop must complete at its protected event')
+            if robot in pending_deliveries:
+                item=pending_deliveries[robot]
+                if meter.state!='DROP' or plan.version!=item.pending_delivery_version or plan.locked_until<item.pending_delivery_until or after>item.pending_delivery_until:
+                    raise ValueError('pending outbound delivery must complete at its protected event')
             carrier=robot in self.flow.carriers
             if meter.state=='CHARGING' and (meter._station is None or self.flow.charging_robots.get(robot)!=meter._station.id):
                 raise ValueError('charging energy state disagrees with world occupancy')

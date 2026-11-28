@@ -79,7 +79,7 @@ class WorldTransactions:
         target=((outlet.row+.5)*size,(outlet.col+.5)*size)
         trajectory=plan.trajectory
         validate_kinematics(trajectory,config)
-        if trajectory.position_at(meter.state_since)!=source or trajectory.position_at(at)!=source or trajectory.velocity_at(at)!=0 or trajectory.position_at(trajectory.end_time)!=target:
+        if trajectory.position_at(meter.state_since)!=source or trajectory.position_at(at)!=source or abs(trajectory.velocity_at(at))>1e-10 or trajectory.position_at(trajectory.end_time)!=target:
             raise ValueError('lift or outbound trajectory has invalid endpoints')
         if any(s.start_time<at and s.end_time>meter.state_since for s in trajectory.segments):
             raise ValueError('trajectory moves during atomic lift')
@@ -127,7 +127,7 @@ class WorldTransactions:
         size=flow.map.cell_size_meters;cell=cargo.reserved_cell
         target=((cell[0]+.5)*size,(cell[1]+.5)*size);finish=at+config.drop_time
         old_plan=table.get(robot)
-        if old_plan is None or old_plan.trajectory.position_at(at)!=target or old_plan.trajectory.velocity_at(at)!=0:
+        if old_plan is None or old_plan.trajectory.position_at(at)!=target or abs(old_plan.trajectory.velocity_at(at))>1e-10:
             raise ValueError('robot must stop at its reserved storage cell')
         trial_flow=deepcopy(flow);trial_flow.store(cargo_id,finish)
         trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,finish))
@@ -180,4 +180,59 @@ class WorldTransactions:
         except Exception:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             timeline.__dict__.clear();timeline.__dict__.update(old_timeline)
+            raise
+
+    def begin_delivery_drop(self,cargo_id,robot,at,*,to_charger_wh,waiting_wh,charger_reachable):
+        """Reserve an outbound handoff and hold the carrier during unloading."""
+        from gridfleet.motion import Trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
+        if cargo.state!='CARRIED_OUTBOUND' or cargo.robot!=robot or flow.carriers.get(robot)!=cargo_id or cargo.pending_delivery_until is not None or meter.state not in ('IDLE','WAIT'):
+            raise ValueError('cargo or robot is not ready for delivery')
+        finish=at+config.drop_time
+        trial=deepcopy(flow);trial.deliver(cargo_id,finish)
+        outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);size=flow.map.cell_size_meters
+        target=((outlet.row+.5)*size,(outlet.col+.5)*size);old_plan=table.get(robot)
+        if old_plan is None or old_plan.trajectory.position_at(at)!=target or abs(old_plan.trajectory.velocity_at(at))>1e-10:
+            raise ValueError('robot must stop at the correct outbound port')
+        drop_wh=energy_for(config.lift_drop_power,config.drop_time)
+        if not meter.battery.can_accept(drop_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit delivery')
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        proposal=table.propose_at_stop(robot,Trajectory((),target,at),at,half_row=half_row,half_col=half_col,locked_until=finish)
+        old_meter=deepcopy(meter.__dict__);old_flow=deepcopy(flow.__dict__)
+        try:
+            plan=table.commit_proposal(proposal);meter.transition('DROP',at)
+            cargo.pending_delivery_until=finish;cargo.pending_delivery_version=plan.version;flow.validate()
+            return plan
+        except Exception:
+            table._plans[robot]=old_plan;meter.__dict__.clear();meter.__dict__.update(old_meter)
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
+            raise
+
+    def complete_delivery_drop(self,cargo_id,robot,at,*,expected_version,to_charger_wh,waiting_wh,charger_reachable):
+        """Transfer cargo to its outbound port only after actual unloading."""
+        clock=self.clock;flow=clock.flow;table=clock.table
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];plan=table.get(robot);config=meter.config
+        if cargo.state!='CARRIED_OUTBOUND' or cargo.robot!=robot or meter.state!='DROP' or at-meter.state_since!=config.drop_time or cargo.pending_delivery_until!=at or cargo.pending_delivery_version!=expected_version:
+            raise ValueError('delivery drop is not complete')
+        outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);size=flow.map.cell_size_meters
+        target=((outlet.row+.5)*size,(outlet.col+.5)*size)
+        if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since or plan.trajectory.position_at(at)!=target or any(s.start_time<at and s.end_time>meter.state_since for s in plan.trajectory.segments):
+            raise ValueError('delivery reservation is absent, stale or unprotected')
+        if not meter.battery.can_accept(0,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit completion')
+        def clear_pending(target_flow):
+            item=target_flow.records[cargo_id];item.pending_delivery_until=None;item.pending_delivery_version=None
+        trial=deepcopy(flow);clear_pending(trial);trial.deliver(cargo_id,at)
+        old_flow=deepcopy(flow.__dict__)
+        try:
+            clear_pending(flow);flow.deliver(cargo_id,at)
+        except Exception:
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise

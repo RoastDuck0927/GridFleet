@@ -134,3 +134,34 @@ class StorageDropTransactionTests(unittest.TestCase):
                 tx.complete_storage_drop('a','r',end,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertEqual(clock.flow.carriers,{'r':'a'});self.assertEqual(clock.flow.inventory,{})
         self.assertEqual(clock.inventory.intervals,());clock.flow.validate();clock._check_inventory(end)
+
+class OutboundDeliveryTransactionTests(unittest.TestCase):
+    def prepare(self):
+        clock,plan,move,charge=OutboundLiftTransactionTests().prepare();tx=WorldTransactions(clock)
+        tx.complete_outbound_lift('a','r',2,expected_version=plan.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        clock.meters['r'].transition('LOADED_MOVE',2)
+        clock.advance(2,move.end_time,minimums={'r':25+charge})
+        clock.meters['r'].transition('IDLE',move.end_time)
+        return clock,tx,move.end_time,charge
+    def test_real_outbound_pickup_move_drop_and_processing(self):
+        clock,tx,at,charge=self.prepare()
+        plan=tx.begin_delivery_drop('a','r',at,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertIsNone(clock.flow.outbound_active['out']);self.assertEqual(clock.flow.carriers,{'r':'a'})
+        with self.assertRaises(ValueError):clock.flow.deliver('a',at)
+        end=at+clock.meters['r'].config.drop_time
+        with self.assertRaises(ValueError):clock.advance(at,end+1,minimums={'r':0})
+        clock.advance(at,end,minimums={'r':25+charge})
+        tx.complete_delivery_drop('a','r',end,expected_version=plan.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.outbound_active['out'],'a');self.assertEqual(clock.flow.carriers,{})
+        with self.assertRaises(ValueError):clock.flow.depart('a',end)
+        clock.meters['r'].transition('IDLE',end)
+        done=end+clock.flow.processing_time;clock.advance(end,done,minimums={'r':25+charge});clock.flow.depart('a',done)
+        self.assertEqual(clock.flow.records['a'].state,'DEPARTED');self.assertIsNone(clock.flow.outbound_active['out'])
+    def test_failed_begin_restores_port_and_plan(self):
+        from unittest.mock import patch
+        clock,tx,at,charge=self.prepare();old=clock.table.get('r')
+        with patch.object(clock.meters['r'],'transition',side_effect=RuntimeError('injected failure')):
+            with self.assertRaises(RuntimeError):
+                tx.begin_delivery_drop('a','r',at,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.table.get('r'),old);self.assertIsNone(clock.flow.records['a'].pending_delivery_until)
+        self.assertEqual(clock.flow.carriers,{'r':'a'});clock.flow.validate()

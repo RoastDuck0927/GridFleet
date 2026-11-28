@@ -39,6 +39,8 @@ class CargoRecord:
     pending_outbound_robot: str | None = None
     pending_outbound_until: float | None = None
     pending_outbound_version: int | None = None
+    pending_delivery_until: float | None = None
+    pending_delivery_version: int | None = None
     pending_drop_until: float | None = None
     pending_drop_version: int | None = None
     stored_at: float | None = None
@@ -120,6 +122,7 @@ class CargoFlow:
         expected_inventory={}; expected_reservations={}; expected_carriers={}; expected_busy={}
         expected_inbound={key:None for key in self.inbound_active}
         expected_outbound={key:None for key in self.outbound_active}
+        pending_delivery_ports=set()
         queued=[]
         for port,queue in self.queues.items():
             for cid in queue:
@@ -171,6 +174,11 @@ class CargoFlow:
                 if item.pending_outbound_robot in expected_busy or item.pending_outbound_robot in expected_carriers:
                     raise ValueError('robot has conflicting operation')
                 expected_busy[item.pending_outbound_robot]=cid
+            delivery_pending=(item.pending_delivery_until,item.pending_delivery_version)
+            if any(v is not None for v in delivery_pending):
+                if item.state!='CARRIED_OUTBOUND' or any(v is None for v in delivery_pending) or item.outbound_port in pending_delivery_ports or self.outbound_active[item.outbound_port] is not None:
+                    raise ValueError('invalid pending outbound delivery')
+                pending_delivery_ports.add(item.outbound_port)
             drop_pending=(item.pending_drop_until,item.pending_drop_version)
             if any(v is not None for v in drop_pending) and (item.state!='CARRIED_INBOUND' or any(v is None for v in drop_pending)):
                 raise ValueError('invalid pending storage drop')
@@ -456,7 +464,7 @@ class CargoFlow:
     @_checked
     def deliver(self, cargo_id: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'CARRIED_OUTBOUND' or at < cargo.release_time or self.outbound_active[cargo.outbound_port] is not None:
+        if cargo.state != 'CARRIED_OUTBOUND' or at < cargo.release_time or self.outbound_active[cargo.outbound_port] is not None or any(item.pending_delivery_until is not None and item.outbound_port==cargo.outbound_port for item in self.records.values()):
             raise ValueError('outbound port or cargo not eligible')
         del self.carriers[cargo.robot]; cargo.robot = None; cargo.state = 'AT_OUTBOUND'
         cargo.outbound_started = at; self.outbound_active[cargo.outbound_port] = cargo_id; self.time = at
