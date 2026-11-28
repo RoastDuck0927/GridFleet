@@ -1,12 +1,14 @@
 """Scenario initialization with optimized inventory and safe robot placement."""
 from dataclasses import dataclass
 import random
-from gridfleet.energy import Battery
+from gridfleet.energy import Battery,EnergyMeter
 from gridfleet.flow import CargoFlow
+from gridfleet.inventory_time import InventoryTimeline,PalletInterval
 from gridfleet.motion import build_trajectory
 from gridfleet.reservations import ReservationConflict,ReservationTable
 from gridfleet.scenario import Scenario
 from gridfleet.storage import InitialCargo,LayoutResult,PlanningError,optimize_initial,validate_temporal
+from gridfleet.world_clock import WorldClock
 
 @dataclass
 class InitializedWorld:
@@ -15,7 +17,13 @@ class InitializedWorld:
     flow: CargoFlow
     reservations: ReservationTable
     robot_positions: dict[str,tuple[int,int]]
-    batteries: dict[str,Battery]
+    meters: dict[str,EnergyMeter]
+    inventory_timeline: InventoryTimeline
+    clock: WorldClock
+
+    @property
+    def batteries(self):
+        return {robot:meter.battery for robot,meter in self.meters.items()}
 
 
 def initialize(scenario: Scenario, *, progress=None) -> InitializedWorld:
@@ -45,7 +53,7 @@ def initialize(scenario: Scenario, *, progress=None) -> InitializedWorld:
     blocked={(r,c) for r,row in enumerate(m.grid) for c,k in enumerate(row) if k in 'XIOC'}
     choices=[(r,c) for r,row in enumerate(m.grid) for c,k in enumerate(row) if k in 'SA']
     random.Random(conf.seed).shuffle(choices)
-    positions={};batteries={}
+    positions={};meters={}
     for cell in choices:
         if len(positions)>=conf.robot_count:break
         robot=f'R-{len(positions)+1:04}'
@@ -53,8 +61,13 @@ def initialize(scenario: Scenario, *, progress=None) -> InitializedWorld:
              deceleration=conf.deceleration,max_speed=conf.max_speed)
         try:table.commit(robot,stationary,blocked_cells=blocked)
         except (ValueError,ReservationConflict):continue
-        positions[robot]=cell;batteries[robot]=Battery(conf.battery_capacity_wh,conf.battery_capacity_wh*conf.initial_soc)
+        positions[robot]=cell
+        battery=Battery(conf.battery_capacity_wh,conf.battery_capacity_wh*conf.initial_soc)
+        meters[robot]=EnergyMeter(battery,conf,robot_id=robot)
     if len(positions)!=conf.robot_count:
         raise PlanningError('seeded robot placement could not find enough safe cells; not an infeasibility proof')
     flow.validate()
-    return InitializedWorld(scenario,layout,flow,table,positions,batteries)
+    timeline=InventoryTimeline(m)
+    for stock in layout.stocks:timeline.add(PalletInterval(stock.cargo_id,stock.cell,0))
+    clock=WorldClock(flow,table,meters,timeline)
+    return InitializedWorld(scenario,layout,flow,table,positions,meters,timeline,clock)

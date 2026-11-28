@@ -55,3 +55,13 @@ class InitializationProgressTests(unittest.TestCase):
         result=initialize(scenario,progress=events.append)
         self.assertEqual(len(events),1);self.assertEqual(events[0].completed,1)
         self.assertEqual(events[0].examined_candidates,result.layout.explored_candidates)
+
+class IntegratedWorldInitializationTests(unittest.TestCase):
+    def test_initial_world_clocks_inventory_and_energy_are_consistent(self):
+        w=Workload((),(Outbound('a',10,'out'),),('a',))
+        world=initialize(Scenario.create(MAP,w,ScenarioConfig(robot_count=1)))
+        self.assertEqual({x.cell:x.cargo_id for x in world.inventory_timeline.intervals},world.flow.inventory)
+        self.assertEqual(set(world.meters),set(world.reservations.robot_ids()))
+        world.clock.advance(0,10,minimums={robot:0 for robot in world.meters})
+        self.assertEqual((world.flow.time,world.reservations.now,world.inventory_timeline.now),(10,10,10))
+        self.assertTrue(all(b.remaining_wh<500 for b in world.batteries.values()))
