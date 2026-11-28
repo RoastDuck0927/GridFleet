@@ -35,3 +35,10 @@ class MalformedTrajectoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):coverage(invalid,3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
         early=Trajectory(valid.segments,valid.initial,10)
         with self.assertRaises(ValueError):coverage(early,3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+
+class SpatialToleranceTests(unittest.TestCase):
+    def test_near_tangent_is_covered_conservatively(self):
+        t=build_trajectory([(1,1)],cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        intervals=coverage(t,3,4,cell_size=1,half_row=.4,half_col=.5-5e-13,time_buffer=.01)
+        cells={item.cell for item in intervals}
+        self.assertIn((1,0),cells);self.assertIn((1,2),cells)

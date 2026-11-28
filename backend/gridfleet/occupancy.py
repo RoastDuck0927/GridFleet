@@ -26,6 +26,9 @@ def coverage(trajectory: Trajectory, rows: int, cols: int, *, cell_size: float,
         raise ValueError('coverage parameters must be finite')
     if cell_size<=0 or half_row<=0 or half_col<=0 or time_buffer<=0:
         raise ValueError('dimensions and time buffer must be positive')
+    # Expand, never shrink, the envelope at floating-point boundaries.
+    epsilon=max(1e-12,abs(cell_size)*1e-12)
+    half_row+=epsilon;half_col+=epsilon
     extents=(half_row,half_col); bounds=(rows*cell_size,cols*cell_size)
     if not isinstance(trajectory.segments,tuple) or any(not isinstance(s,StraightSegment) for s in trajectory.segments):
         raise ValueError('invalid trajectory segments')
