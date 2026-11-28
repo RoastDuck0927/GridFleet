@@ -33,3 +33,19 @@ class StorageOracleTests(unittest.TestCase):
             for times in itertools.product((1,2,3),repeat=3):
                 stocks=tuple(Stock(str(i),order[i],times[i],'out') for i in range(3))
                 self.assertEqual(validate_temporal(MAP,stocks).valid,oracle(stocks),(order,times))
+
+class InitialOptimizationOracleTests(unittest.TestCase):
+    def test_small_layout_matches_exhaustive_outbound_distance(self):
+        from gridfleet.storage import InitialCargo,InitialWeights,optimize_initial
+        cargos=(InitialCargo('early',1,'out'),InitialCargo('late',10,'out'))
+        weights=InitialWeights(outbound=1,depth=0,blocking=0,traffic=0)
+        result=optimize_initial(MAP,cargos,beam_width=10,weights=weights)
+        scores=[]
+        for a,b in itertools.permutations(((1,2),(1,3),(1,4)),2):
+            stocks=(Stock('early',a,1,'out'),Stock('late',b,10,'out'))
+            if not oracle(stocks):continue
+            # The corridor has a unique outbound route once the earlier cargo
+            # has departed, making this an independent analytical distance.
+            scores.append(((5-a[1])+(5-b[1]))/(2*MAP.rows*MAP.cols))
+        self.assertAlmostEqual(result.score,min(scores))
+        self.assertGreater(result.explored_candidates,1)
