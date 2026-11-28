@@ -35,7 +35,7 @@ uv run --locked gridfleet --help
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-当前 CLI 提供地图模板与校验、Excel 模板、计划生成与校验，尚不能运行仿真。各阶段进度、实际测试结果和限制见 [开发状态](docs/STATE.md)。
+当前 CLI 提供地图与 Excel 输入、初始库存优化及车辆初始化，尚不能运行仿真。各阶段进度、实际测试结果和限制见 [开发状态](docs/STATE.md)。
 
 
 ```bash
@@ -44,4 +44,7 @@ uv run --locked gridfleet map-validate map.json
 uv run --locked gridfleet workload-template template.xlsx
 uv run --locked gridfleet workload-generate map.json workload.xlsx --seed 42 --initial-count 2 --inbound-count 3
 uv run --locked gridfleet workload-validate map.json workload.xlsx
+uv run --locked gridfleet initialize map.json workload.xlsx initial.json --seed 42 --robots 2 --progress
 ```
+
+`initialize` 只计算并验证初始状态，不执行仿真；结果包含实际优化评分、货物位置、虚拟出库证据和车辆位置。完整进度与限制见 STATE。

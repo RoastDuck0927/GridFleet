@@ -1,9 +1,27 @@
 """CLI for implemented input operations; simulation is not yet exposed."""
 import argparse
+from dataclasses import asdict
+import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 from gridfleet import __version__
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    encoded=json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False)+'\n'
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,prefix='.gridfleet-',delete=False) as file:
+            temporary=Path(file.name)
+            file.write(encoded);file.flush();os.fsync(file.fileno())
+        os.replace(temporary,path)
+        temporary=None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -23,6 +41,10 @@ def main() -> int:
     generate.add_argument('--seed',type=int,default=42);generate.add_argument('--initial-count',type=int,default=0)
     generate.add_argument('--inbound-count',type=int,required=True)
     generate.add_argument('--interval',type=float,default=30);generate.add_argument('--storage-duration',type=float,default=300)
+    init=commands.add_parser('initialize',help='optimize initial inventory and place robots; does not run simulation')
+    init.add_argument('map',type=Path);init.add_argument('workbook',type=Path);init.add_argument('output',type=Path)
+    init.add_argument('--seed',type=int,default=42);init.add_argument('--robots',type=int,default=30)
+    init.add_argument('--progress',action='store_true')
     args=parser.parse_args()
     if args.command is None:
         parser.print_help();return 0
@@ -38,6 +60,23 @@ def main() -> int:
             elif args.command=='workload-validate':
                 w=load_workload(args.workbook,m)
                 print(f'Valid workload: {len(w.initial)} initial, {len(w.inbound)} inbound, {len(w.outbound)} outbound')
+            elif args.command=='initialize':
+                from gridfleet.config import ScenarioConfig
+                from gridfleet.initialize import initialize
+                from gridfleet.scenario import Scenario
+                workload=load_workload(args.workbook,m)
+                scenario=Scenario.create(m,workload,ScenarioConfig(seed=args.seed,robot_count=args.robots))
+                def report(p):
+                    print(json.dumps(asdict(p),ensure_ascii=False),file=sys.stderr,flush=True)
+                result=initialize(scenario,progress=report if args.progress else None)
+                data={'schemaVersion':1,'scenarioHash':scenario.content_hash,'seed':args.seed,
+                      'initialCargoCount':len(result.layout.stocks),'score':result.layout.score,
+                      'scoreBreakdown':dict(result.layout.score_breakdown),'examinedCandidates':result.layout.explored_candidates,
+                      'inventory':[asdict(item) for item in result.layout.stocks],
+                      'evidence':[asdict(item) for item in result.layout.evidence],
+                      'robots':[{'id':rid,'cell':cell,'energyWh':result.batteries[rid].remaining_wh}
+                                for rid,cell in sorted(result.robot_positions.items())]}
+                _write_json_atomic(args.output,data)
             else:
                 w=generate_workload(m,seed=args.seed,initial_count=args.initial_count,inbound_count=args.inbound_count,
                                     interval_seconds=args.interval,storage_seconds=args.storage_duration)
