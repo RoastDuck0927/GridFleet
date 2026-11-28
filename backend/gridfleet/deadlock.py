@@ -66,7 +66,7 @@ def try_safe_yield(*, robot_id, at, candidates, warehouse_map, inventory, loaded
         raise ValueError('invalid recovery components')
     if type(max_attempts) is not int or max_attempts<=0 or type(loaded) is not bool:
         raise ValueError('invalid recovery limits or load state')
-    if (table.rows,table.cols,table.cell_size)!=(warehouse_map.rows,warehouse_map.cols,warehouse_map.cell_size_meters) or table.time_buffer<config.time_safety_buffer or battery.capacity_wh!=config.battery_capacity_wh:
+    if (table.rows,table.cols,table.cell_size)!=(warehouse_map.rows,warehouse_map.cols,warehouse_map.cell_size_meters) or table.time_buffer<config.time_safety_buffer or battery.capacity_wh!=config.battery_capacity_wh or table.now!=at:
         raise ValueError('incompatible recovery components')
     old=table.get(robot_id)
     if old is None or old.trajectory.velocity_at(at)!=0:

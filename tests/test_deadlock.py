@@ -33,3 +33,20 @@ class YieldTests(unittest.TestCase):
         success=try_safe_yield(**kw,battery=Battery(500,500))
         self.assertIsNotNone(success.plan);self.assertEqual(success.plan.version,2)
         self.assertIn('not yet verified',success.reason)
+
+class YieldClockTests(unittest.TestCase):
+    def test_yield_requires_matching_reservation_clock(self):
+        from gridfleet.deadlock import try_safe_yield
+        from gridfleet.energy import Battery
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationTable
+        from test_m1 import MAP
+        from gridfleet.map import WarehouseMap
+        m=WarehouseMap.from_dict(MAP);t=ReservationTable(3,5,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        old=t.commit('r',build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        t.advance_to(2)
+        with self.assertRaises(ValueError):
+            try_safe_yield(robot_id='r',at=1,candidates=[(0,1)],warehouse_map=m,inventory=set(),loaded=False,
+                           table=t,battery=Battery(500,500),config=ScenarioConfig(),to_charger_wh=1,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(t.get('r'),old)
