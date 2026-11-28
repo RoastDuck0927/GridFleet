@@ -8,6 +8,7 @@ from collections import deque
 from bisect import insort
 from dataclasses import dataclass
 from math import isfinite
+from typing import Callable
 
 from gridfleet.map import WarehouseMap
 
@@ -58,6 +59,13 @@ class InitialWeights:
         values = (self.outbound, self.depth, self.blocking, self.traffic)
         if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not isfinite(x) or x < 0 for x in values) or not isfinite(sum(values)) or sum(values) <= 0:
             raise ValueError('weights must be finite, nonnegative and not all zero')
+
+@dataclass(frozen=True)
+class SearchProgress:
+    completed: int
+    total: int
+    examined_candidates: int
+    best_score: float
 
 class PlanningError(ValueError):
     """Bounded strategy did not find a layout; this does not prove infeasibility."""
@@ -173,7 +181,8 @@ def _validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states
 def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_width: int = 8,
                      max_validator_states: int = 10000, weights: InitialWeights = InitialWeights(),
                      future_inbound_demand: dict[str, float] | None = None,
-                     traffic_cost: dict[Cell, float] | None = None) -> LayoutResult:
+                     traffic_cost: dict[Cell, float] | None = None,
+                     progress: Callable[[SearchProgress],None] | None = None) -> LayoutResult:
     """Bounded deterministic beam search over scored, validated partial layouts.
 
     Cost combines virtual-outbound distance, release-rank/depth mismatch,
@@ -185,6 +194,7 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
     m.validate()
     if type(beam_width) is not int or beam_width <= 0:
         raise ValueError('beam_width must be positive')
+    if progress is not None and not callable(progress):raise ValueError('progress must be callable')
     if type(max_validator_states) is not int or max_validator_states <= 0:
         raise ValueError('max_validator_states must be positive')
     outlets = {f.id for f in m.facilities if f.type == 'OUTBOUND'}
@@ -262,7 +272,7 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
         return (('outbound',distance), ('depth',mismatch), ('blocking',blocked), ('traffic',congestion))
     beam: list[tuple[float, tuple[Stock, ...], tuple[Removal, ...]]] = [(0.0, (), ())]
     examined = 0
-    for cargo in ordered:
+    for completed,cargo in enumerate(ordered,1):
         next_beam = []
         for _, existing, previous_evidence in beam:
             used = {s.cell for s in existing}
@@ -312,6 +322,7 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
         if not next_beam:
             raise PlanningError(f'bounded initial-layout search found no complete candidate after {cargo.cargo_id}; not an infeasibility proof')
         beam = [(score, proposed, evidence) for score, _, proposed, evidence in next_beam[:beam_width]]
+        if progress is not None:progress(SearchProgress(completed,len(ordered),examined,beam[0][0]))
     score, stocks, evidence = beam[0]
     parts = breakdown(stocks, evidence) if stocks else ()
     return LayoutResult(tuple(sorted(stocks, key=lambda s:s.cargo_id)), score, evidence, examined, parts)

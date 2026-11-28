@@ -18,7 +18,7 @@ class InitializedWorld:
     batteries: dict[str,Battery]
 
 
-def initialize(scenario: Scenario) -> InitializedWorld:
+def initialize(scenario: Scenario, *, progress=None) -> InitializedWorld:
     if not isinstance(scenario,Scenario):raise ValueError('invalid scenario')
     verified=Scenario.create(scenario.warehouse_map,scenario.workload,scenario.config,scenario.algorithms)
     if verified.content_hash!=scenario.content_hash:
@@ -31,7 +31,7 @@ def initialize(scenario: Scenario) -> InitializedWorld:
     demand={f.id:0.0 for f in m.facilities if f.type=='INBOUND'}
     for order in w.inbound:demand[order.inbound_port]+=1
     layout=optimize_initial(m,initial,beam_width=alg.initial_beam_width,max_validator_states=alg.validator_max_states,
-                            weights=alg.initial_weights,future_inbound_demand=demand)
+                            weights=alg.initial_weights,future_inbound_demand=demand,progress=progress)
     verification=validate_temporal(m,layout.stocks,max_states=alg.validator_max_states)
     if not verification.valid or len(layout.stocks)!=len(w.initial):
         raise PlanningError('complete initial layout failed independent temporal revalidation: '+verification.reason)

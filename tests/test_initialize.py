@@ -47,3 +47,11 @@ class InitializationFingerprintTests(unittest.TestCase):
         from dataclasses import replace
         s=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
         with self.assertRaises(ValueError):initialize(replace(s,content_hash='0'*64))
+
+class InitializationProgressTests(unittest.TestCase):
+    def test_progress_is_exposed_without_fabricated_results(self):
+        w=Workload((),(Outbound('a',1,'out'),),('a',))
+        scenario=Scenario.create(MAP,w,ScenarioConfig(robot_count=1));events=[]
+        result=initialize(scenario,progress=events.append)
+        self.assertEqual(len(events),1);self.assertEqual(events[0].completed,1)
+        self.assertEqual(events[0].examined_candidates,result.layout.explored_candidates)

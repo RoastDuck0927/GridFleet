@@ -135,3 +135,13 @@ class DynamicScoringTests(unittest.TestCase):
         self.assertEqual(result.cell,(1,4));self.assertEqual(result.score,0)
         self.assertEqual(dict(result.score_breakdown)['traffic'],0)
         with self.assertRaises(ValueError): DynamicWeights(inbound=0,outbound=0,depth=0,blocking=0,traffic=0)
+
+class SearchProgressTests(unittest.TestCase):
+    def test_progress_reflects_real_completed_search(self):
+        events=[];cargos=(InitialCargo('early',1,'out'),InitialCargo('late',10,'out'))
+        result=optimize_initial(MAP,cargos,progress=events.append)
+        self.assertEqual([e.completed for e in events],[1,2])
+        self.assertEqual(events[-1].total,2)
+        self.assertEqual(events[-1].examined_candidates,result.explored_candidates)
+        self.assertAlmostEqual(events[-1].best_score,result.score)
+        with self.assertRaises(ValueError):optimize_initial(MAP,cargos,progress='not callable')
