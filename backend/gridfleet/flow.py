@@ -40,10 +40,13 @@ class CargoRecord:
 
 class CargoFlow:
     def __init__(self, warehouse_map: WarehouseMap, workload: Workload, initial: tuple[Stock, ...],
-                 verification: ValidationResult, *, outbound_processing_time: float = 2.0):
+                 verification: ValidationResult, *, outbound_processing_time: float = 2.0,
+                 inbound_queue_capacity: int | None = None):
         warehouse_map.validate()
         if isinstance(outbound_processing_time, bool) or not isinstance(outbound_processing_time, (int,float)) or not isfinite(outbound_processing_time) or outbound_processing_time < 0:
             raise ValueError('invalid outbound processing time')
+        if inbound_queue_capacity is not None and (type(inbound_queue_capacity) is not int or inbound_queue_capacity<0):
+            raise ValueError('invalid inbound queue capacity')
         # Do not trust a caller-supplied success flag alone; reproduce validation.
         from gridfleet.storage import validate_temporal
         checked = validate_temporal(warehouse_map, initial)
@@ -69,6 +72,7 @@ class CargoFlow:
                 raise ValueError('initial layout does not match outbound plan')
         self.map = warehouse_map
         self.processing_time = outbound_processing_time
+        self.queue_capacity = inbound_queue_capacity
         self.time = 0.0
         self.records = {}
         self.queues = {f.id:deque() for f in warehouse_map.facilities if f.type == 'INBOUND'}
@@ -148,7 +152,14 @@ class CargoFlow:
         self._time(at); cargo = self.records[cargo_id]
         if cargo.state != 'NOT_ARRIVED' or at < cargo.arrival_time:
             raise ValueError('cargo is not eligible to arrive')
-        cargo.state = 'EXTERNAL_QUEUE'; self.queues[cargo.inbound_port].append(cargo_id); self.time = at
+        queue=self.queues[cargo.inbound_port]
+        if self.queue_capacity == 0 and self.inbound_active[cargo.inbound_port] is None and not queue:
+            cargo.state='AT_INBOUND'; self.inbound_active[cargo.inbound_port]=cargo_id
+        elif self.queue_capacity is not None and len(queue)>=self.queue_capacity:
+            cargo.state='REJECTED'; cargo.reason='inbound queue capacity exceeded'
+        else:
+            cargo.state='EXTERNAL_QUEUE'; queue.append(cargo_id)
+        self.time = at
 
     @_checked
     def admit(self, port: str, at: float) -> str:

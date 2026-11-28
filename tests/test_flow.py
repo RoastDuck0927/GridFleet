@@ -177,3 +177,21 @@ class CrossDockIdlePowerTests(unittest.TestCase):
             f.convert_carried_to_crossdock('a',10,trajectory=future,table=table,battery=Battery(500,100),
                 config=ScenarioConfig(idle_power=100000),to_charger_wh=0,waiting_wh=0,charger_reachable=True)
         self.assertEqual(table.get('r').version,1)
+
+class QueueCapacityTests(unittest.TestCase):
+    def workload(self):
+        return Workload((Inbound('a',0,'in'),Inbound('b',0,'in')),
+                        (Outbound('a',10,'out'),Outbound('b',20,'out')),())
+    def test_capacity_one_rejects_overflow_without_losing_order(self):
+        f=CargoFlow(MAP,self.workload(),(),validate_temporal(MAP,()),inbound_queue_capacity=1)
+        f.arrive('a',0);f.arrive('b',0)
+        self.assertEqual(f.records['b'].state,'REJECTED')
+        self.assertIn('capacity',f.records['b'].reason)
+        self.assertEqual(len(f.records),2)
+        self.assertEqual(f.admit('in',0),'a');f.validate()
+    def test_zero_capacity_allows_direct_handoff(self):
+        f=CargoFlow(MAP,self.workload(),(),validate_temporal(MAP,()),inbound_queue_capacity=0)
+        f.arrive('a',0);f.arrive('b',0)
+        self.assertEqual(f.records['a'].state,'AT_INBOUND')
+        self.assertEqual(f.records['b'].state,'REJECTED')
+        f.validate()
