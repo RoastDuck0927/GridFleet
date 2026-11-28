@@ -41,3 +41,68 @@ def find_cycles(edges: tuple[WaitEdge,...], *, now: float, threshold: float = 10
         remaining-=group
         if len(group)>1 or node in graph[node]:cycles.append(tuple(sorted(group)))
     return tuple(sorted(cycles))
+
+@dataclass(frozen=True)
+class YieldResult:
+    plan: object | None
+    attempts: int
+    reason: str
+
+
+def try_safe_yield(*, robot_id, at, candidates, warehouse_map, inventory, loaded,
+                   table, battery, config, to_charger_wh, waiting_wh, charger_reachable,
+                   max_attempts=5):
+    """Try bounded alternative parking reservations; no cargo transfer occurs.
+
+    The caller must provide safe candidate cells and conservative charging and
+    waiting budgets. A reserved yield is not itself proof of deadlock recovery.
+    """
+    from gridfleet.config import ScenarioConfig
+    from gridfleet.dstar import for_task
+    from gridfleet.energy import Battery, trajectory_energy
+    from gridfleet.motion import build_trajectory
+    from gridfleet.reservations import ReservationConflict, ReservationTable
+    if not isinstance(table,ReservationTable) or not isinstance(battery,Battery) or not isinstance(config,ScenarioConfig):
+        raise ValueError('invalid recovery components')
+    if type(max_attempts) is not int or max_attempts<=0 or type(loaded) is not bool:
+        raise ValueError('invalid recovery limits or load state')
+    if (table.rows,table.cols,table.cell_size)!=(warehouse_map.rows,warehouse_map.cols,warehouse_map.cell_size_meters) or table.time_buffer<config.time_safety_buffer or battery.capacity_wh!=config.battery_capacity_wh:
+        raise ValueError('incompatible recovery components')
+    old=table.get(robot_id)
+    if old is None or old.trajectory.velocity_at(at)!=0:
+        raise ValueError('yield requires an existing stopped robot')
+    pos=old.trajectory.position_at(at);size=warehouse_map.cell_size_meters
+    start=(round(pos[0]/size-.5),round(pos[1]/size-.5))
+    if ((start[0]+.5)*size,(start[1]+.5)*size)!=pos:
+        raise ValueError('yield requires a cell-centred stop')
+    candidates=tuple(candidates)
+    if any(not isinstance(c,tuple) or len(c)!=2 or any(type(v) is not int for v in c) for c in candidates):
+        raise ValueError('invalid candidate')
+    ordered=sorted(set(candidates),key=lambda c:(abs(c[0]-start[0])+abs(c[1]-start[1]),c))
+    if loaded:
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+    else:
+        half_row=config.robot_length/2+config.safety_margin
+        half_col=config.robot_width/2+config.safety_margin
+    static=set(inventory) if loaded else set()
+    static.update((r,c) for r,row in enumerate(warehouse_map.grid) for c,k in enumerate(row) if k in 'XIOC')
+    attempts=0
+    for target in ordered:
+        if attempts>=max_attempts:break
+        attempts+=1
+        if target==start or not (0<=target[0]<warehouse_map.rows and 0<=target[1]<warehouse_map.cols) or warehouse_map.grid[target[0]][target[1]] not in 'SA':continue
+        planner=for_task(warehouse_map,start,target,loaded=loaded,inventory=inventory)
+        path=planner.path()
+        if path is None:continue
+        trajectory=build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
+                                    max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=at)
+        cost=trajectory_energy(trajectory,move_power_w=config.loaded_power if loaded else config.empty_power,
+                               idle_power_w=config.idle_power)
+        if not battery.can_accept(cost,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):continue
+        try:
+            plan=table.replace_at_stop(robot_id,trajectory,at,blocked_cells=static,half_row=half_row,half_col=half_col)
+            return YieldResult(plan,attempts,'yield trajectory reserved; execution and cycle clearance not yet verified')
+        except ReservationConflict:
+            continue
+    return YieldResult(None,attempts,'bounded recovery strategy found no safe yield; not an infeasibility proof')
