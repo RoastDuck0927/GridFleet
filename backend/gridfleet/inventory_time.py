@@ -17,7 +17,7 @@ class PalletInterval:
 
 class InventoryTimeline:
     def __init__(self,warehouse_map: WarehouseMap):
-        warehouse_map.validate();self.map=warehouse_map;self._items=[];self.now=0.0
+        warehouse_map.validate();self.map=warehouse_map;self._items=[];self._ever_stored=set();self.now=0.0
     def advance_to(self,at: float):
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<self.now:
             raise ValueError('inventory clock must be finite and monotonic')
@@ -34,24 +34,26 @@ class InventoryTimeline:
             raise ValueError('invalid interval start')
         if isinstance(item.end,bool) or not isinstance(item.end,(int,float)) or item.end != inf:
             raise ValueError('pallet occupancy can end only at an actual pickup')
+        if item.cargo_id in self._ever_stored:
+            raise ValueError('stored cargo cannot be stored again')
         for previous in self._items:
-            if previous.cargo_id==item.cargo_id:
-                raise ValueError('stored cargo cannot be stored again')
             if previous.cell==item.cell and previous.start<item.end and item.start<previous.end:
                 raise ValueError('overlapping pallet position')
-        self._items.append(item)
+        self._items.append(item);self._ever_stored.add(item.cargo_id)
     def cancel_future(self,cargo_id: str):
         """Cancel only a not-yet-started planned pallet interval."""
         matches=[i for i,item in enumerate(self._items) if item.cargo_id==cargo_id and item.start>self.now]
         if len(matches)!=1:raise ValueError('no uniquely cancellable future pallet')
-        del self._items[matches[0]]
+        del self._items[matches[0]];self._ever_stored.remove(cargo_id)
 
     def close_on_pickup(self,cargo_id: str,at: float):
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<0:raise ValueError('invalid pickup time')
         if at!=self.now:raise ValueError('pickup must occur at current logical time')
-        matches=[i for i,x in enumerate(self._items) if x.cargo_id==cargo_id and x.start<at<x.end]
+        matches=[i for i,x in enumerate(self._items) if x.cargo_id==cargo_id and x.start<=at<x.end]
         if len(matches)!=1:raise ValueError('no unique stationary pallet at pickup time')
-        idx=matches[0];self._items[idx]=replace(self._items[idx],end=float(at))
+        idx=matches[0]
+        if self._items[idx].start==at:del self._items[idx]
+        else:self._items[idx]=replace(self._items[idx],end=float(at))
     def conflicts(self,coverage: tuple[CellInterval,...], *, loaded: bool):
         if type(loaded) is not bool:raise ValueError('loaded must be boolean')
         found=set()

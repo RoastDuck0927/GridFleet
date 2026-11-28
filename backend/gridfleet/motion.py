@@ -140,3 +140,29 @@ def build_trajectory(path, *, cell_size, acceleration, deceleration, max_speed,
         end=((b[0]+.5)*size,(b[1]+.5)*size)
         segments.append(StraightSegment(start,end,now,profile)); now+=profile.duration
     return Trajectory(tuple(segments),initial,start_time)
+
+
+def validate_kinematics(trajectory: Trajectory, config) -> None:
+    """Reject noncanonical profiles, discontinuities and early direction changes."""
+    from gridfleet.config import ScenarioConfig
+    if not isinstance(trajectory,Trajectory) or not isinstance(config,ScenarioConfig):raise ValueError('invalid trajectory or configuration')
+    start=_number(trajectory.start_time,'trajectory start')
+    if start<0 or not isinstance(trajectory.segments,tuple):raise ValueError('invalid trajectory start or segments')
+    previous=None;last=trajectory.initial
+    for segment in trajectory.segments:
+        if not isinstance(segment,StraightSegment) or not isinstance(segment.profile,MotionProfile):raise ValueError('invalid motion segment')
+        begin=_number(segment.start_time,'segment start')
+        if segment.start!=last or begin<start or (previous is not None and begin<previous.end_time):
+            raise ValueError('discontinuous motion trajectory')
+        profile=MotionProfile.build(segment.profile.distance,config.acceleration,config.deceleration,config.max_speed)
+        if profile!=segment.profile:raise ValueError('trajectory kinematics do not match robot configuration')
+        delta=(segment.end[0]-segment.start[0],segment.end[1]-segment.start[1])
+        if (delta[0]==0)==(delta[1]==0) or abs(abs(delta[0])+abs(delta[1])-profile.distance)>1e-8:
+            raise ValueError('invalid straight segment geometry')
+        if previous is not None:
+            old=(previous.end[0]-previous.start[0],previous.end[1]-previous.start[1])
+            old_direction=(0 if old[0]==0 else (1 if old[0]>0 else -1),0 if old[1]==0 else (1 if old[1]>0 else -1))
+            new_direction=(0 if delta[0]==0 else (1 if delta[0]>0 else -1),0 if delta[1]==0 else (1 if delta[1]>0 else -1))
+            if old_direction!=new_direction and begin<previous.end_time+config.direction_change_time:
+                raise ValueError('direction change time is insufficient')
+        previous=segment;last=segment.end

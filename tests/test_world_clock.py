@@ -85,3 +85,13 @@ class LoadedEnvelopeClockTests(unittest.TestCase):
         table.replace_at_stop('r',stop,0,half_row=.475,half_col=.475)
         clock.advance(0,1,minimums={'r':25})
         self.assertEqual(clock.flow.time,1)
+
+class AtomicOperationClockTests(unittest.TestCase):
+    def test_unprotected_lift_does_not_advance(self):
+        world=WorldClockTests().setup_world();world.meters['r1'].transition('LIFT',0)
+        with self.assertRaises(ValueError):world.advance(0,1,minimums={'r1':0,'r2':0})
+        self.assertEqual(world.flow.time,0)
+        stationary=build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        world.table.replace_at_stop('r1',stationary,0,locked_until=2)
+        world.advance(0,1,minimums={'r1':0,'r2':0})
+        self.assertEqual(world.flow.time,1)

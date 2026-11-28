@@ -275,7 +275,7 @@ class CargoFlow:
         """Reserve a released cargo's outbound plan before its atomic lift."""
         from gridfleet.config import ScenarioConfig
         from gridfleet.energy import Battery,energy_for
-        from gridfleet.motion import MotionProfile,Trajectory
+        from gridfleet.motion import Trajectory,validate_kinematics
         from gridfleet.reservations import ReservationTable
         self._time(at);cargo=self.records[cargo_id]
         if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.reserved_cell is None or at<cargo.release_time:
@@ -295,9 +295,7 @@ class CargoFlow:
         lift_end=at+config.lift_time
         if trajectory.start_time!=at or trajectory.initial!=origin or trajectory.position_at(trajectory.end_time)!=goal or not trajectory.segments or trajectory.segments[0].start_time<lift_end:
             raise ValueError('trajectory must hold at inbound during lift and end at outbound')
-        for segment in trajectory.segments:
-            if segment.profile!=MotionProfile.build(segment.profile.distance,config.acceleration,config.deceleration,config.max_speed):
-                raise ValueError('trajectory kinematics do not match robot configuration')
+        validate_kinematics(trajectory,config)
         travel_wh=energy_for(max(config.loaded_power,config.idle_power),trajectory.end_time-at)
         operations_wh=energy_for(config.lift_drop_power,config.lift_time+config.drop_time)
         if not battery.can_accept(travel_wh+operations_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
@@ -336,7 +334,7 @@ class CargoFlow:
         this method calculates loaded travel energy from the real trajectory.
         """
         from gridfleet.energy import Battery, energy_for
-        from gridfleet.motion import MotionProfile, Trajectory
+        from gridfleet.motion import Trajectory, validate_kinematics
         from gridfleet.reservations import ReservationTable
         from gridfleet.config import ScenarioConfig
         self._time(at); cargo=self.records[cargo_id]
@@ -352,10 +350,7 @@ class CargoFlow:
             raise ValueError('reservation table does not match map, safety buffer or logical clock')
         if battery.capacity_wh != config.battery_capacity_wh:
             raise ValueError('battery capacity does not match robot configuration')
-        for segment in trajectory.segments:
-            expected=MotionProfile.build(segment.profile.distance,config.acceleration,config.deceleration,config.max_speed)
-            if segment.profile != expected:
-                raise ValueError('trajectory kinematics do not match robot configuration')
+        validate_kinematics(trajectory,config)
         outlet=next(f for f in self.map.facilities if f.id == cargo.outbound_port)
         target=((outlet.row+.5)*self.map.cell_size_meters,(outlet.col+.5)*self.map.cell_size_meters)
         if trajectory.start_time != at or trajectory.position_at(trajectory.end_time) != target:

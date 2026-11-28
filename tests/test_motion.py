@@ -44,3 +44,14 @@ class TrajectoryTests(unittest.TestCase):
             build_trajectory([(0,0),(1,1)],cell_size=1,acceleration=1,deceleration=1,max_speed=1)
         with self.assertRaises(ValueError):
             build_trajectory([(0,0)],cell_size=1,acceleration=0,deceleration=1,max_speed=1)
+
+class KinematicsValidationTests(unittest.TestCase):
+    def test_missing_turn_delay_is_rejected(self):
+        from dataclasses import replace
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.motion import Trajectory,build_trajectory,validate_kinematics
+        valid=build_trajectory([(1,1),(1,2),(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1)
+        first,second=valid.segments
+        invalid=Trajectory((first,replace(second,start_time=first.end_time)),valid.initial,0)
+        with self.assertRaisesRegex(ValueError,'direction change'):validate_kinematics(invalid,ScenarioConfig())
+        validate_kinematics(valid,ScenarioConfig())

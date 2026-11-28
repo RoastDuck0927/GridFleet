@@ -206,7 +206,7 @@ class EnergyMeter:
         at=_finite(initial_time,'initial_time')
         if at<0:raise ValueError('initial time must be nonnegative')
         if robot_id is not None and (not isinstance(robot_id,str) or not robot_id):raise ValueError('invalid robot ID')
-        self.battery=battery;self.config=config;self.time=at;self.state='IDLE';self.robot_id=robot_id;self._station=None;self._charge_table=None
+        self.battery=battery;self.config=config;self.time=at;self.state='IDLE';self.state_since=at;self.robot_id=robot_id;self._station=None;self._charge_table=None
 
     def preview_at(self,at: float,*,minimum_remaining_wh: float = 0):
         now=_finite(at,'time');minimum=_finite(minimum_remaining_wh,'minimum_remaining_wh')
@@ -256,6 +256,7 @@ class EnergyMeter:
         result=self.preview_at(at,minimum_remaining_wh=minimum_remaining_wh)
         if leaving and not result.can_accept(**exit_budget):
             raise ValueError('unsafe energy budget for leaving charge state')
+        if state!=self.state:self.state_since=float(at)
         self.battery=result;self.time=float(at);self.state=state
         if entering:self._station=station;self._charge_table=table
         if leaving:self._charge_table=None

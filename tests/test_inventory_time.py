@@ -42,3 +42,10 @@ class FutureCancellationTests(unittest.TestCase):
         t.add(PalletInterval('a',(1,3),10));t.advance_to(10)
         with self.assertRaises(ValueError):t.cancel_future('a')
         self.assertEqual(t.intervals[0].cell,(1,3))
+
+class ZeroTimePickupTests(unittest.TestCase):
+    def test_immediate_pickup_keeps_no_relocation_history(self):
+        t=InventoryTimeline(MAP);t.add(PalletInterval('a',(1,2),0))
+        t.close_on_pickup('a',0)
+        self.assertEqual(t.intervals,())
+        with self.assertRaises(ValueError):t.add(PalletInterval('a',(1,3),1))
