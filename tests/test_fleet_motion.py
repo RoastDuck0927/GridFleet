@@ -128,3 +128,31 @@ class ExternalEventsTests(unittest.TestCase):
         end=shared.run()
         self.assertEqual(end,10);self.assertEqual(observed,[(5.0,'AT_INBOUND'),(10.0,True)])
         self.assertEqual(len(shared.engine.processed),2)
+
+class WorkloadEventTests(unittest.TestCase):
+    def test_simultaneous_arrivals_remain_fifo_and_admit_after_actual_lift(self):
+        from gridfleet.dstar import for_task
+        from gridfleet.motion import Trajectory
+        from gridfleet.operation_execution import OperationExecution
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.workload import Inbound,Outbound
+        from gridfleet.workload_events import WorkloadEvents
+        from gridfleet.world_transactions import WorldTransactions
+        conf=ScenarioConfig(lift_time=0)
+        work=Workload((Inbound('a',5,'in'),Inbound('b',5,'in')),(Outbound('b',60,'out'),Outbound('a',50,'out')),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1,start_time=start)
+        table.commit('r',build([(0,0)],0));clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),conf,robot_id='r')},InventoryTimeline(MAP))
+        shared=SharedExecution(clock,[],minimums={'r':30},continue_after_lift=True);events=WorkloadEvents(shared,work);tx=WorldTransactions(clock)
+        def lift(world,at,runner):
+            self.assertEqual(world.flow.inbound_active['in'],'a');self.assertEqual(tuple(world.flow.queues['in']),('b',))
+            cell=world.flow.reserve('a',at).cell
+            path=for_task(MAP,(0,0),cell,loaded=True,inventory=set(),allowed_facilities=frozenset({'in'})).path()
+            move=build(path,at);trajectory=Trajectory(move.segments,move.initial,at)
+            tx.begin_inbound_lift('a','r',at,trajectory=trajectory,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+            runner.add(OperationExecution(tx,'a','r',minimums={'r':30},to_charger_wh=5,waiting_wh=0,charger_reachable=True))
+        shared.schedule_action(6,20,lift);shared.run()
+        self.assertEqual(flow.inbound_active['in'],'b');self.assertEqual(flow.carriers,{'r':'a'})
+        self.assertEqual([e for e in events.events if e[1]=='ARRIVE'],[(5.0,'ARRIVE','a'),(5.0,'ARRIVE','b')])
+        self.assertIn((6.0,'ADMIT','b'),events.events)

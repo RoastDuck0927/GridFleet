@@ -12,7 +12,8 @@ class SharedExecution:
             raise ValueError('invalid continuation or energy floors')
         clock._check_clocks(clock.flow.time);clock._check_inventory(clock.flow.time);clock.flow.validate()
         self.clock=clock;self.minimums=dict(minimums);self.continue_after_lift=continue_after_lift
-        self.members={};self.engine=EventEngine(self._handle,advance=self._advance);self.engine.time=clock.flow.time
+        self.members={};self.after_batch=[]
+        self.engine=EventEngine(self._handle,advance=self._advance,after_batch=self._after_batch);self.engine.time=clock.flow.time
         for member in executions:self._add(member)
     def _add(self,member):
         if not isinstance(member,(MotionExecution,OperationExecution)) or member.clock is not self.clock or member.minimums!=self.minimums or member.engine.status!='CREATED' or member.engine.time!=self.engine.time or member.robot in self.members:
@@ -36,6 +37,13 @@ class SharedExecution:
                 self._add(MotionExecution(self.clock,event.entity,minimums=self.minimums))
         elif event.kind=='FINISH':
             del self.members[event.entity]
+    def _after_batch(self,at,engine):
+        for action in tuple(self.after_batch):action(self.clock,at,self)
+        self.clock._check_clocks(at);self.clock.flow.validate();self.clock._check_inventory(at)
+    def add_after_batch(self,action):
+        if not callable(action) or self.engine.status not in ('CREATED','RUNNING','PAUSED'):
+            raise ValueError('invalid batch action')
+        self.after_batch.append(action)
     def schedule_action(self,at,priority,action):
         if not callable(action):raise ValueError('world action must be callable')
         return self.engine.schedule(at,priority,'WORLD_ACTION',payload=action)
