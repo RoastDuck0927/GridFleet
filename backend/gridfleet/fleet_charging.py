@@ -118,8 +118,10 @@ class FleetChargingRunner:
         if any(state!='DONE' for state in self.phase.values()) and not runner.members and runner.engine.next_time is None:
             runner.engine.stall('charging queue cannot make progress without blocker or energy recovery')
     def run(self):
-        engine=self.runner.engine;engine.start()
-        while engine.next_time is not None and engine.status=='RUNNING':engine.step()
+        engine=self.runner.engine
+        if engine.status=='CREATED':engine.start()
+        if engine.status!='RUNNING':raise ValueError('execution is not running')
+        while engine.status=='RUNNING' and engine.next_time is not None:engine.step()
         if engine.status=='RUNNING':
             if all(state=='DONE' for state in self.phase.values()):engine.finish(all_terminal=True)
             else:engine.stall('charging jobs remain unfinished')

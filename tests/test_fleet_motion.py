@@ -1316,3 +1316,57 @@ class FleetSteppingDeterminismTests(unittest.TestCase):
             self.assertEqual(engine.time,stepped.flow.time)
         engine.finish(all_terminal=all(x.state in ('DEPARTED','REJECTED') for x in stepped.flow.records.values()))
         self.assertEqual(engine.status,'COMPLETED');self.assertEqual(signature(stepped,other),expected)
+
+class PauseResumeRunnerTests(unittest.TestCase):
+    def test_shared_runner_stops_at_pause_and_resumes_future_event(self):
+        from gridfleet.shared_execution import SharedExecution
+        flow=CargoFlow(MAP,Workload((),(),()),(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.475,half_col=.475,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        world=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        runner=SharedExecution(world,[],minimums={'r':25});seen=[]
+        runner.schedule_action(5,0,lambda world,at,shared:shared.engine.pause())
+        runner.schedule_action(10,0,lambda world,at,shared:seen.append(at))
+        self.assertEqual(runner.run(),5);self.assertEqual(runner.engine.status,'PAUSED');self.assertEqual(seen,[])
+        with self.assertRaises(ValueError):runner.run()
+        self.assertEqual(world.flow.time,5);runner.engine.resume();self.assertEqual(runner.run(),10)
+        self.assertEqual(seen,[10]);self.assertEqual(runner.engine.status,'COMPLETED')
+        self.assertAlmostEqual(world.meters['r'].battery.remaining_wh,500-10*10/3600)
+    def test_real_fleet_can_pause_and_resume_without_early_termination(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        initial=RuntimeIdleBlockerRecoveryTests().make(0);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        dispatcher.runner.schedule_action(1,20,lambda world,at,runner:runner.engine.pause())
+        self.assertEqual(dispatcher.run(),'PAUSED');self.assertEqual(initial.flow.time,1)
+        self.assertTrue(any(item.state not in ('DEPARTED','REJECTED') for item in initial.flow.records.values()))
+        with self.assertRaises(ValueError):dispatcher.run()
+        dispatcher.runner.engine.resume();self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+    def test_single_order_runners_pause_then_resume_real_work(self):
+        from gridfleet.direct_dispatch import DirectCrossdockDispatcher
+        from gridfleet.single_order_dispatch import SingleOrderDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        for kind in ('direct','single'):
+            with self.subTest(kind=kind):
+                release=0 if kind=='direct' else 100
+                work=Workload((Inbound('a',0,'in'),),(Outbound('a',release,'out'),),())
+                flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+                table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+                table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+                world=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+                dispatcher=(DirectCrossdockDispatcher if kind=='direct' else SingleOrderDispatcher)(world,work)
+                dispatcher.runner.schedule_action(1,20,lambda world,at,runner:runner.engine.pause())
+                self.assertEqual(dispatcher.run(),'PAUSED');self.assertEqual(flow.time,1)
+                dispatcher.runner.engine.resume();self.assertEqual(dispatcher.run(),'COMPLETED')
+                self.assertEqual(flow.records['a'].state,'DEPARTED');self.assertGreaterEqual(flow.records['a'].outbound_started,release)
+    def test_serial_mixed_runner_pause_then_resumes(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((Inbound('a',0,'in'),Inbound('b',0,'in')),(Outbound('a',40,'out'),Outbound('b',1,'out')),())
+        initial=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1)))
+        dispatcher=SerialMixedDispatcher(initial);dispatcher.runner.schedule_action(1,20,lambda world,at,runner:runner.engine.pause())
+        self.assertEqual(dispatcher.run(),'PAUSED');self.assertEqual(initial.flow.time,1)
+        dispatcher.runner.engine.resume();self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))

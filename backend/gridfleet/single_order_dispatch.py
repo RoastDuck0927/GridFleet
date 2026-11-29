@@ -181,8 +181,11 @@ class SingleOrderDispatcher:
             self.tx.begin_delivery_drop(self.cargo_id,self.robot,at,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,self.cargo_id,self.robot,minimums=self.floors,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True))
     def run(self):
-        engine=self.runner.engine;engine.start()
-        while engine.next_time is not None:engine.step()
+        engine=self.runner.engine
+        if engine.status=='CREATED':engine.start()
+        if engine.status!='RUNNING':raise ValueError('execution is not running')
+        while engine.status=='RUNNING' and engine.next_time is not None:engine.step()
+        if engine.status!='RUNNING':return engine.status
         if self.clock.flow.records[self.cargo_id].state in ('DEPARTED','REJECTED'):engine.finish(all_terminal=True)
         else:engine.stall('direct order is not terminal and no future event remains')
         return engine.status

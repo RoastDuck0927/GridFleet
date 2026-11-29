@@ -84,6 +84,6 @@ class SharedExecution:
     def run(self):
         if self.engine.status=='CREATED':self.engine.start()
         if self.engine.status!='RUNNING':raise ValueError('shared execution is not running')
-        while self.engine.next_time is not None:self.engine.step()
-        self.finish()
+        while self.engine.status=='RUNNING' and self.engine.next_time is not None:self.engine.step()
+        if self.engine.status=='RUNNING':self.finish()
         return self.clock.flow.time

@@ -33,6 +33,6 @@ class OperationExecution:
     def run(self):
         if self.engine.status=='CREATED':self.engine.start()
         if self.engine.status!='RUNNING':raise ValueError('operation execution is not running')
-        while self.engine.next_time is not None:self.engine.step()
-        self.engine.finish(all_terminal=True)
+        while self.engine.status=='RUNNING' and self.engine.next_time is not None:self.engine.step()
+        if self.engine.status=='RUNNING':self.engine.finish(all_terminal=True)
         return self.clock.flow.time

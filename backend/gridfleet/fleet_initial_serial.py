@@ -156,8 +156,10 @@ class FleetInitialSerialDispatcher:
         self.paths[robot].append(plan.trajectory)
         runner.add(OperationExecution(self.tx,cid,robot,minimums=self.floors,to_charger_wh=charger,waiting_wh=0,charger_reachable=True))
     def run(self):
-        engine=self.runner.engine;engine.start()
-        while engine.next_time is not None and engine.status=='RUNNING':engine.step()
+        engine=self.runner.engine
+        if engine.status=='CREATED':engine.start()
+        if engine.status!='RUNNING':raise ValueError('execution is not running')
+        while engine.status=='RUNNING' and engine.next_time is not None:engine.step()
         if engine.status=='RUNNING':
             if all(item.state in ('DEPARTED','REJECTED') for item in self.clock.flow.records.values()):engine.finish(all_terminal=True)
             else:engine.stall('initial orders are not terminal and no future event remains')

@@ -335,3 +335,21 @@ class AutomaticFleetChargingTests(unittest.TestCase):
         self.assertTrue(all(state=='DONE' for state in fleet.phase.values()))
         self.assertTrue(all(after>before for _,_,_,_,before,after in fleet.sessions))
         self.assertEqual(flow.charging_requests,{});self.assertEqual(flow.charging_robots,{})
+
+class FleetChargingPauseTests(unittest.TestCase):
+    def test_real_charging_pauses_and_resumes_without_early_stop(self):
+        from gridfleet.fleet_charging import FleetChargingRunner
+        from test_fleet_motion import MAP as OPEN_MAP
+        c=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        meter=EnergyMeter(Battery(500,100),c,robot_id='r');world=WorldClock(flow,table,{'r':meter},InventoryTimeline(OPEN_MAP))
+        fleet=FleetChargingRunner(world,['r']);fleet.runner.schedule_action(100,20,lambda world,at,shared:shared.engine.pause())
+        self.assertEqual(fleet.run(),'PAUSED');self.assertEqual(world.flow.time,100)
+        self.assertEqual(meter.state,'CHARGING');self.assertEqual(len(fleet.sessions),0)
+        paused=meter.battery.remaining_wh
+        with self.assertRaises(ValueError):fleet.run()
+        self.assertEqual(meter.battery.remaining_wh,paused)
+        fleet.runner.engine.resume();self.assertEqual(fleet.run(),'COMPLETED')
+        self.assertEqual(len(fleet.sessions),1);self.assertAlmostEqual(fleet.sessions[0][5],450)
+        self.assertEqual(flow.charging_robots,{})
