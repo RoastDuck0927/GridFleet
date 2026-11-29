@@ -429,3 +429,53 @@ class WorldTransactions:
         except Exception:
             table._plans[robot]=previous
             raise
+
+    def propose_outbound_trip(self,cargo_id,robot,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset()):
+        """Preflight an entire empty-approach/lift/loaded-outbound trajectory.
+
+        The returned proposal does not claim the cargo or start a task. A future
+        multi-robot scheduler must commit the reservation and cargo claim in a
+        single-writer transaction, and must still check charging availability.
+        """
+        from gridfleet.dstar import for_task
+        from gridfleet.motion import Trajectory,build_trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config;old=table.get(robot)
+        if table.time_buffer<config.time_safety_buffer or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
+            raise ValueError('reservation safety envelope does not match scenario')
+        if cargo.state!='STORED' or cargo.pending_outbound_robot is not None or at<cargo.release_time:
+            raise ValueError('cargo is not released and available')
+        if old is None or robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or meter.state not in ('IDLE','WAIT'):
+            raise ValueError('robot is not idle and empty')
+        if flow.outbound_active[cargo.outbound_port] is not None or any(x.pending_delivery_until is not None and x.outbound_port==cargo.outbound_port for x in flow.records.values()):
+            raise ValueError('outbound port unavailable')
+        if not isinstance(extra_blocked,(set,frozenset)) or any(not isinstance(cell,tuple) or len(cell)!=2 or any(type(v) is not int for v in cell) or not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols) for cell in extra_blocked):
+            raise ValueError('invalid additional blocked cells')
+        size=flow.map.cell_size_meters;position=old.trajectory.position_at(at);start=(int(position[0]//size),int(position[1]//size))
+        center=((start[0]+.5)*size,(start[1]+.5)*size)
+        if position!=center or abs(old.trajectory.velocity_at(at))>1e-10:raise ValueError('robot must be stopped at a cell center')
+        outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);target=(outlet.row,outlet.col)
+        allowed_empty=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,cargo.cell))
+        empty=for_task(flow.map,start,cargo.cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed_empty)
+        empty.update_blocked(add=extra_blocked);empty_path=empty.path()
+        loaded=for_task(flow.map,cargo.cell,target,loaded=True,inventory=set(flow.inventory),allowed_facilities=frozenset({outlet.id}),handling_cargo_cell=cargo.cell)
+        loaded.update_blocked(add=extra_blocked);loaded_path=loaded.path()
+        if empty_path is None or loaded_path is None:raise ValueError('empty or loaded path unavailable')
+        def build(path,when):return build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=when)
+        approach=build(empty_path,at);pickup=approach.end_time+config.lift_time
+        loaded_move=build(loaded_path,approach.end_time+max(config.lift_time,config.direction_change_time))
+        trajectory=Trajectory(approach.segments+loaded_move.segments,approach.initial,at);validate_kinematics(trajectory,config)
+        bound=trajectory_energy(trajectory,move_power_w=max(config.empty_power,config.loaded_power),idle_power_w=max(config.idle_power,config.lift_drop_power),operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not meter.battery.can_accept(bound,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):raise ValueError('energy budget does not permit outbound trip')
+        allowed_cells={(f.row,f.col) for f in flow.map.facilities if (f.row,f.col) in (start,target)}
+        forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row) if k=='X' or (k in 'IOC' and (r,c) not in allowed_cells)}
+        forbidden.update(extra_blocked)
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden,half_row=half_row,half_col=half_col)
+        projected=deepcopy(timeline);projected.advance_to(pickup);projected.close_on_pickup(cargo_id,pickup)
+        future=tuple(CellInterval(x.cell,max(pickup,x.start),x.end) for x in proposal.intervals if x.end>pickup)
+        if projected.conflicts(future,loaded=True):raise ValueError('loaded path intersects projected inventory')
+        return proposal,approach.end_time,pickup,bound

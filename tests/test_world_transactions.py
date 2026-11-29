@@ -380,3 +380,29 @@ class DeferredPreemptionTests(unittest.TestCase):
         self.assertEqual(stopped.trajectory.position_at(clock.flow.time),move.segments[0].end)
         self.assertEqual(flow.carriers,{'r':'a'});self.assertEqual(flow.reservations[cell],'a');self.assertEqual(meter.state,'IDLE')
         with self.assertRaises(ValueError):stale.run()
+
+class OutboundTripProposalTests(unittest.TestCase):
+    def prepare(self,with_blocker=False):
+        conf=ScenarioConfig();stock=(Stock('a',(1,4),0,'out'),)
+        flow=CargoFlow(MAP,Workload((),(Outbound('a',0,'out'),),('a',)),stock,validate_temporal(MAP,stock))
+        timeline=InventoryTimeline(MAP);timeline.add(PalletInterval('a',(1,4),0))
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r',stop((1,1)));meters={'r':EnergyMeter(Battery(500,500),conf,robot_id='r')}
+        if with_blocker:
+            table.commit('other',stop((1,2)));meters['other']=EnergyMeter(Battery(500,500),conf,robot_id='other')
+        return WorldClock(flow,table,meters,timeline)
+    def test_full_trip_proposal_does_not_release_or_claim_stock(self):
+        clock=self.prepare();old=clock.table.get('r');tx=WorldTransactions(clock)
+        proposal,arrive,pickup,bound=tx.propose_outbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertGreater(arrive,0);self.assertEqual(pickup,arrive+clock.meters['r'].config.lift_time)
+        self.assertGreater(bound,0);self.assertEqual(proposal.trajectory.position_at(proposal.trajectory.end_time),(1.5,5.5))
+        self.assertEqual(clock.flow.inventory,{(1,4):'a'});self.assertEqual(clock.flow.busy_robots,{})
+        self.assertEqual(clock.table.get('r'),old);self.assertEqual(clock.inventory.intervals[0].end,float('inf'))
+    def test_stationary_robot_and_unreachable_charger_reject_without_changes(self):
+        clock=self.prepare(with_blocker=True);old=clock.table.get('r');tx=WorldTransactions(clock)
+        with self.assertRaises(ValueError):tx.propose_outbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.table.get('r'),old);self.assertEqual(clock.flow.inventory,{(1,4):'a'})
+        clock=self.prepare();old=clock.table.get('r')
+        with self.assertRaises(ValueError):WorldTransactions(clock).propose_outbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=False)
+        self.assertEqual(clock.table.get('r'),old);self.assertEqual(clock.flow.inventory,{(1,4):'a'})
