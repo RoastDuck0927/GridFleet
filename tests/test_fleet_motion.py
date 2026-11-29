@@ -1044,3 +1044,37 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
         self.assertEqual(initial.flow.outbound_claims,{})
         paths=dispatcher.paths[robot]
         for a,b in zip(paths,paths[1:]):self.assertEqual(a.position_at(a.end_time),b.initial)
+
+    def test_claim_preemption_keeps_other_vehicle_safe_and_running(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',0,'out2')),('a','b'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);observed=[]
+        def request(world,at,runner):
+            self.assertEqual(len(dispatcher.claims),2)
+            robot=next(r for r in sorted(dispatcher.claims) if abs(world.table.get(r).trajectory.velocity_at(at))>0)
+            other=next(r for r in dispatcher.robots if r!=robot)
+            observed.append((robot,other,world.table.get(other).version))
+            dispatcher.request_claim_preemption(robot,at)
+        dispatcher.runner.schedule_action(.1,20,request)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(len(dispatcher.cancelled_claims),1)
+        self.assertTrue(all(c.state=='DEPARTED' for c in initial.flow.records.values()))
+        histories=[]
+        for robot in dispatcher.robots:
+            segments=tuple(s for path in dispatcher.paths[robot] for s in path.segments)
+            histories.append(Trajectory(segments,dispatcher.initial_positions[robot],0))
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(any(robot==observed[0][1] for _,robot,_ in dispatcher.assignments))
