@@ -129,3 +129,23 @@ class RetargetChargerChoiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'no safe candidate'):
             tx.search_and_retarget_inbound('a','r',0,waiting_wh=0,estimated_waits={'left':1000,'right':1000})
         self.assertEqual(world.table.get('r'),old);self.assertEqual(world.flow.reservations,{slot:'a'})
+    def test_real_queued_charger_requires_nonzero_estimate(self):
+        from gridfleet.charging import ChargingCoordinator
+        from gridfleet.charging_queue import ChargingQueue
+        from gridfleet.energy import ChargingStation
+        world,tx=self.make();c=world.meters['r'].config;old=world.table.get('r');slot=world.flow.records['a'].reserved_cell
+        for cell in ((2,3),(2,1),(2,5)):
+            trajectory=build_trajectory([cell],cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed)
+            try:world.table.commit('r2',trajectory)
+            except ValueError:continue
+            break
+        else:self.fail('no safe waiting position for second robot')
+        world.meters['r2']=EnergyMeter(Battery(500,200),c,robot_id='r2')
+        stations={f.id:ChargingStation(f.id,c.charging_power,warehouse_map=world.flow.map) for f in world.flow.map.facilities if f.type=='CHARGING'}
+        queue=ChargingQueue(tx,ChargingCoordinator(world.flow,world.table,world.meters,stations));queue.request('r2','left',0)
+        with self.assertRaisesRegex(ValueError,'waiting estimates required'):
+            tx.search_and_retarget_inbound('a','r',0,waiting_wh=10)
+        with self.assertRaisesRegex(ValueError,'invalid charger waiting'):
+            tx.search_and_retarget_inbound('a','r',0,waiting_wh=10,estimated_waits={'left':0,'right':0})
+        self.assertEqual(world.table.get('r'),old);self.assertEqual(world.flow.reservations,{slot:'a'})
+        self.assertEqual(world.flow.charging_requests,{'r2':'left'});world.flow.validate()

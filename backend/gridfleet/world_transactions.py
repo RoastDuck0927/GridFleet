@@ -471,8 +471,11 @@ class WorldTransactions:
             raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
         from math import isfinite
         stations={f.id:f for f in flow.map.facilities if f.type=='CHARGING'}
+        occupied=set(flow.charging_robots.values())|set(flow.charging_requests.values())
+        if occupied and estimated_waits is None:raise ValueError('charger waiting estimates required for occupied queues')
         waits={sid:0.0 for sid in stations} if estimated_waits is None else estimated_waits
         if (not isinstance(waits,dict) or set(waits)!=set(stations) or any(isinstance(value,bool) or not isinstance(value,(int,float)) or not isfinite(value) or value<0 for value in waits.values())
+                or any(waits[sid]<=0 for sid in occupied)
                 or isinstance(waiting_wh,bool) or not isinstance(waiting_wh,(int,float)) or not isfinite(waiting_wh) or waiting_wh<0):
             raise ValueError('invalid charger waiting estimates or energy budget')
         size=flow.map.cell_size_meters;p=old.trajectory.position_at(at);start=(int(p[0]//size),int(p[1]//size))
