@@ -256,3 +256,24 @@ class AutomaticFleetChargingTests(unittest.TestCase):
         self.assertTrue(all(m.battery.soc>conf.charge_low for m in meters.values()))
         self.assertEqual(flow.charging_requests,{});self.assertEqual(flow.charging_grants,{})
         self.assertEqual(flow.charging_robots,{});self.assertTrue(all(s.occupant is None for s in runner.coordinator.stations.values()))
+    def test_two_stations_can_charge_vehicles_concurrently(self):
+        from gridfleet.fleet_charging import FleetChargingRunner
+        from gridfleet.map import WarehouseMap
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','CAAAAAC'],
+            'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'left','row':4,'col':0,'type':'CHARGING'},
+                          {'id':'right','row':4,'col':6,'type':'CHARGING'}]})
+        conf=ScenarioConfig();flow=CargoFlow(warehouse,Workload((),(),()),(),validate_temporal(warehouse,()))
+        table=ReservationTable(5,7,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=warehouse)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',stop((3,1)));table.commit('r2',stop((3,5)))
+        meters={r:EnergyMeter(Battery(500,100),conf,robot_id=r) for r in ('r1','r2')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(warehouse));runner=FleetChargingRunner(world,['r1','r2'])
+        self.assertEqual(runner.run(),'COMPLETED');self.assertEqual({session[1] for session in runner.sessions},{'left','right'})
+        a,b=runner.sessions;self.assertLess(max(a[2],b[2]),min(a[3],b[3]))
+        histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.4,.4))
