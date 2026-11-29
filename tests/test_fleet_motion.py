@@ -1078,3 +1078,31 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
             histories.append(Trajectory(segments,dispatcher.initial_positions[robot],0))
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
         self.assertTrue(any(robot==observed[0][1] for _,robot,_ in dispatcher.assignments))
+
+    def test_claim_preemption_is_rejected_during_atomic_lift(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);scheduled=[];checked=[]
+        def attempt(world,at,runner,robot):
+            self.assertIn(robot,world.flow.busy_robots)
+            self.assertIn('a',world.flow.inventory.values())
+            with self.assertRaises(ValueError):dispatcher.request_claim_preemption(robot,at)
+            self.assertIn(robot,world.flow.busy_robots);checked.append(at)
+        def observe(world,at,runner):
+            if world.flow.busy_robots and not scheduled:
+                robot=next(iter(world.flow.busy_robots));scheduled.append(robot)
+                runner.schedule_action(at+.1,20,lambda current,when,shared:attempt(current,when,shared,robot))
+        dispatcher.runner.add_after_batch(observe)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(len(checked),1)
+        self.assertEqual(dispatcher.cancelled_claims,[]);self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
