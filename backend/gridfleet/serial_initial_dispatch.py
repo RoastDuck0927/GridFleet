@@ -92,7 +92,10 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
             self.cargo_id=carried.cargo_id
             self.tx.begin_delivery_drop(self.cargo_id,self.robot,at,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,self.cargo_id,self.robot,minimums=self.floors,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True));return
-        if any(item.state=='AT_OUTBOUND' for item in flow.records.values()):return
+        processing=next((item for item in flow.records.values() if item.state=='AT_OUTBOUND'),None)
+        if processing is not None:
+            self.cargo_id=processing.cargo_id
+            self._schedule_wait_charge(at,processing.outbound_started+flow.processing_time,'AT_OUTBOUND');return
         remaining=[item for item in flow.records.values() if item.state=='STORED']
         if not remaining:return
         if charge_required(meter.battery,c.charge_low):self._start_charge(world,at,runner);return

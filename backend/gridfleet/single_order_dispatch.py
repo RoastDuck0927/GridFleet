@@ -175,6 +175,8 @@ class SingleOrderDispatcher:
                 runner.add(MotionExecution(world,self.robot,minimums=self.floors));return
             self.tx.begin_outbound_lift(self.cargo_id,self.robot,at,trajectory=trajectory,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,self.cargo_id,self.robot,minimums=self.floors,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True))
+        elif cargo.state=='AT_OUTBOUND' and meter.state=='IDLE':
+            self._schedule_wait_charge(at,cargo.outbound_started+world.flow.processing_time,'AT_OUTBOUND');return
         elif cargo.state=='CARRIED_OUTBOUND' and meter.state=='IDLE':
             self.tx.begin_delivery_drop(self.cargo_id,self.robot,at,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,self.cargo_id,self.robot,minimums=self.floors,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True))

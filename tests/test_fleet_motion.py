@@ -431,7 +431,7 @@ class TerminalEventCleanupTests(unittest.TestCase):
         self.assertIsNotNone(found)
         initial,dispatcher,energy=found;initial.meters[dispatcher.robot].battery=Battery(2000,energy)
         self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
-        self.assertEqual(dispatcher.charge_sessions,[])
+        self.assertTrue(all(session[1]>=initial.flow.records['a'].outbound_started for session in dispatcher.charge_sessions))
 
 class SerialMixedDispatcherTests(unittest.TestCase):
     def exercise(self,strategy):
@@ -541,3 +541,18 @@ class SerialMixedDispatcherTests(unittest.TestCase):
                 positions={}
                 for item in init.inventory_timeline.intervals:
                     self.assertNotIn(item.cargo_id,positions);positions[item.cargo_id]=item.cell
+
+class ProcessingWaitEnergyTests(unittest.TestCase):
+    def test_long_port_processing_schedules_real_charge(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',0,'out'),),())
+        conf=ScenarioConfig(robot_count=1,idle_power=1000,outbound_processing_time=2000)
+        initialized=initialize(Scenario.create(LINE_MAP,work,conf));dispatcher=SerialMixedDispatcher(initialized)
+        self.assertEqual(dispatcher.run(),'COMPLETED');cargo=initialized.flow.records['a']
+        self.assertEqual(cargo.state,'DEPARTED');self.assertEqual(cargo.departed_time,cargo.outbound_started+2000)
+        self.assertGreaterEqual(len(dispatcher.charge_sessions),1)
+        self.assertEqual(initialized.flow.charging_robots,{})
