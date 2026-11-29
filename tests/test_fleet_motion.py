@@ -1293,3 +1293,26 @@ class FutureEventStagnationTests(unittest.TestCase):
                 self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.meters.values()))
                 initial.flow.validate()
         self.assertEqual(statuses,{'COMPLETED','STALLED'})
+
+class FleetSteppingDeterminismTests(unittest.TestCase):
+    def test_paused_single_steps_match_real_headless_run(self):
+        from dataclasses import asdict
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        def signature(initial,dispatcher):
+            return {'assignments':dispatcher.assignments,'repositions':dispatcher.repositions,
+                    'events':dispatcher.workload_events.events,
+                    'processed':[(e.time,e.priority,e.kind,e.entity,e.version) for e in dispatcher.runner.engine.processed],
+                    'cargo':[asdict(initial.flow.records[cid]) for cid in sorted(initial.flow.records)],
+                    'inventory':[asdict(x) for x in initial.inventory_timeline.intervals],
+                    'energy':{r:m.battery.remaining_wh for r,m in initial.meters.items()},
+                    'paths':{r:[asdict(p) for p in paths] for r,paths in dispatcher.paths.items()},'time':initial.flow.time}
+        headless=RuntimeIdleBlockerRecoveryTests().make(0);run=FleetInitialConcurrentDispatcher(headless)
+        self.assertEqual(run.run(),'COMPLETED');expected=signature(headless,run)
+        stepped=RuntimeIdleBlockerRecoveryTests().make(0);other=FleetInitialConcurrentDispatcher(stepped)
+        engine=other.runner.engine;engine.start();engine.pause();self.assertEqual(engine.time,0)
+        while engine.next_time is not None:
+            before=engine.time;engine.step()
+            self.assertEqual(engine.status,'PAUSED');self.assertGreaterEqual(engine.time,before)
+            self.assertEqual(engine.time,stepped.flow.time)
+        engine.finish(all_terminal=all(x.state in ('DEPARTED','REJECTED') for x in stepped.flow.records.values()))
+        self.assertEqual(engine.status,'COMPLETED');self.assertEqual(signature(stepped,other),expected)
