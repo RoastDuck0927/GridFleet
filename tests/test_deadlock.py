@@ -143,7 +143,7 @@ class RealReservationWaitTrackerTests(unittest.TestCase):
         self.assertEqual(tracker.edges(),())
 
 class EventDrivenWaitTrackerTests(unittest.TestCase):
-    def prepare(self):
+    def prepare(self,callback=None):
         from gridfleet.config import ScenarioConfig
         from gridfleet.deadlock import ReservationWaitTracker
         from gridfleet.energy import Battery,EnergyMeter
@@ -163,7 +163,10 @@ class EventDrivenWaitTrackerTests(unittest.TestCase):
         meters={r:EnergyMeter(Battery(500,500),c,robot_id=r) for r in ('a','b')}
         world=WorldClock(flow,table,meters,InventoryTimeline(MAP));shared=SharedExecution(world,[],minimums={'a':25,'b':25})
         tracker=ReservationWaitTracker(table);reports=[]
-        tracker.bind_runner(shared,lambda world,at,runner,cycles:reports.append((at,cycles)))
+        def report(world,at,runner,cycles):
+            reports.append((at,cycles))
+            if callback is not None:callback(world,at,runner,cycles)
+        tracker.bind_runner(shared,report)
         with self.assertRaises(ReservationConflict) as a:table.propose_at_stop('a',path([(1,1),(1,2)]),0)
         with self.assertRaises(ReservationConflict) as b:table.propose_at_stop('b',path([(1,2),(1,1)]),0)
         tracker.observe('a',a.exception,at=0);tracker.observe('b',b.exception,at=0)
@@ -194,3 +197,28 @@ class EventDrivenWaitTrackerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'no longer active'):
             tracker.observe('a',failure.exception,at=world.flow.time)
         self.assertEqual(tracker.edges(),before)
+    def test_cycle_callback_performs_real_safe_reposition_and_clears_wait(self):
+        from gridfleet.dstar import for_task
+        from gridfleet.energy import energy_for,trajectory_energy
+        from gridfleet.motion import build_trajectory
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.world_transactions import WorldTransactions
+        from test_continuous_oracle import analytic_collision
+        moves=[]
+        def recover(world,at,runner,cycles):
+            c=world.meters['b'].config;self.assertEqual(cycles,(('a','b'),))
+            def build(cells):return build_trajectory(cells,cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,start_time=at)
+            b_charge=for_task(world.flow.map,(2,2),(2,0),loaded=False,inventory=set(),allowed_facilities=frozenset({'charge'})).path()
+            a_charge=for_task(world.flow.map,(1,1),(2,0),loaded=False,inventory=set(),allowed_facilities=frozenset({'charge'})).path()
+            self.assertIsNotNone(b_charge);self.assertIsNotNone(a_charge)
+            b_wh=trajectory_energy(build(b_charge),move_power_w=c.empty_power,idle_power_w=c.idle_power)
+            a_wh=trajectory_energy(build(a_charge),move_power_w=c.empty_power,idle_power_w=c.idle_power)
+            move=build([(1,2),(2,2)])
+            self.assertTrue(world.meters['a'].battery.can_accept(0,a_wh,energy_for(c.idle_power,move.end_time-at),c.energy_reserve,charger_reachable=True))
+            plan=WorldTransactions(world).plan_empty_trip('b',(2,2),at,to_charger_wh=b_wh,waiting_wh=0,charger_reachable=True)
+            moves.append(plan);runner.add(MotionExecution(world,'b',minimums=runner.minimums))
+        world,shared,tracker,reports,path=self.prepare(callback=recover);shared.run()
+        self.assertEqual(reports,[(10,(('a','b'),))]);self.assertEqual(len(moves),1)
+        self.assertEqual(tracker.edges(),());self.assertEqual(world.table.get('b').trajectory.position_at(world.flow.time),(2.5,2.5))
+        self.assertFalse(analytic_collision(world.table.get('a').trajectory,moves[0].trajectory,.475,.475))
+        self.assertGreater(world.meters['a'].battery.remaining_wh,25);self.assertGreater(world.meters['b'].battery.remaining_wh,25)
