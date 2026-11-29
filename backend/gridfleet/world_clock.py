@@ -39,6 +39,7 @@ class WorldClock:
             raise ValueError('a current energy safety minimum is required for every robot')
         pending_lifts={item.pending_outbound_robot:item for item in self.flow.records.values() if item.pending_outbound_robot is not None}
         pending_inbounds={item.pending_inbound_robot:item for item in self.flow.records.values() if item.pending_inbound_robot is not None}
+        pending_crossdock={item.pending_robot:item for item in self.flow.records.values() if item.pending_robot is not None}
         pending_drops={item.robot:item for item in self.flow.records.values() if item.pending_drop_until is not None}
         pending_deliveries={item.robot:item for item in self.flow.records.values() if item.pending_delivery_until is not None}
         for robot,meter in self.meters.items():
@@ -48,6 +49,10 @@ class WorldClock:
             validate_kinematics(plan.trajectory,meter.config)
             if self.table.half_row<meter.config.robot_length/2+meter.config.safety_margin or self.table.half_col<meter.config.robot_width/2+meter.config.safety_margin:
                 raise ValueError('reservation baseline is smaller than robot safety envelope')
+            if robot in pending_crossdock:
+                item=pending_crossdock[robot]
+                if meter.state!='LIFT' or plan.version!=item.pending_plan_version or plan.locked_until<item.pending_until or after>item.pending_until:
+                    raise ValueError('pending cross-dock lift must complete at its protected event')
             if robot in pending_inbounds:
                 item=pending_inbounds[robot]
                 if meter.state!='LIFT' or plan.version!=item.pending_inbound_version or plan.locked_until<item.pending_inbound_until or after>item.pending_inbound_until:

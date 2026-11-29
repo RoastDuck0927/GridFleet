@@ -11,6 +11,7 @@ class OperationExecution:
             raise ValueError('robot and every energy floor are required')
         cargo=flow.records[cargo_id]
         options=[]
+        if cargo.pending_robot==robot:options.append(('CROSSDOCK_LIFT',cargo.pending_until,cargo.pending_plan_version))
         if cargo.pending_inbound_robot==robot:options.append(('INBOUND_LIFT',cargo.pending_inbound_until,cargo.pending_inbound_version))
         if cargo.pending_outbound_robot==robot:options.append(('OUTBOUND_LIFT',cargo.pending_outbound_until,cargo.pending_outbound_version))
         if cargo.robot==robot and cargo.pending_drop_until is not None:options.append(('STORAGE_DROP',cargo.pending_drop_until,cargo.pending_drop_version))
@@ -25,7 +26,7 @@ class OperationExecution:
     def _advance(self,before,after):
         self.clock.advance(before,after,minimums=self.minimums)
     def _handle(self,event,engine):
-        methods={'INBOUND_LIFT':self.transactions.complete_inbound_lift,'OUTBOUND_LIFT':self.transactions.complete_outbound_lift,
+        methods={'CROSSDOCK_LIFT':self.transactions.complete_crossdock_lift,'INBOUND_LIFT':self.transactions.complete_inbound_lift,'OUTBOUND_LIFT':self.transactions.complete_outbound_lift,
                  'STORAGE_DROP':self.transactions.complete_storage_drop,'DELIVERY_DROP':self.transactions.complete_delivery_drop}
         methods[event.kind](self.cargo_id,self.robot,event.time,expected_version=self.version,**self.budget)
         self.clock.meters[self.robot].transition('IDLE',event.time)

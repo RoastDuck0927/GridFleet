@@ -333,3 +333,42 @@ class WorldTransactions:
         forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row) if k=='X' or (k in 'IOC' and (r,c) not in permitted)}
         proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden)
         return table.commit_proposal(proposal,blocked_cells=forbidden)
+
+    def begin_crossdock_lift(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
+        """Coordinate a reserved inbound pallet's released cross-dock lift."""
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        meter=clock.meters[robot]
+        if meter.state not in ('IDLE','WAIT'):raise ValueError('robot is not idle')
+        old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__);old_meter=deepcopy(meter.__dict__)
+        try:
+            plan=flow.begin_reserved_crossdock_lift(cargo_id,robot,at,trajectory=trajectory,table=table,
+                battery=meter.battery,config=meter.config,to_charger_wh=to_charger_wh,waiting_wh=waiting_wh,charger_reachable=charger_reachable)
+            finish=at+meter.config.lift_time
+            future=tuple(CellInterval(x.cell,max(finish,x.start),x.end) for x in plan.intervals if x.end>finish)
+            if timeline.conflicts(future,loaded=True):raise ValueError('cross-dock path intersects projected inventory')
+            meter.transition('LIFT',at);flow.validate()
+            return plan
+        except Exception:
+            if old_plan is not None:table._plans[robot]=old_plan
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
+            meter.__dict__.clear();meter.__dict__.update(old_meter)
+            raise
+
+    def complete_crossdock_lift(self,cargo_id,robot,at,*,expected_version,to_charger_wh,waiting_wh,charger_reachable):
+        """Complete a synchronized cross-dock lift after its protected event."""
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];plan=table.get(robot);config=meter.config
+        if cargo.pending_robot!=robot or cargo.pending_until!=at or cargo.pending_plan_version!=expected_version or meter.state!='LIFT' or at!=meter.state_since+config.lift_time:
+            raise ValueError('cross-dock lift is not complete')
+        if plan is None or plan.version!=expected_version or plan.locked_until<at or plan.effective_time>meter.state_since:
+            raise ValueError('cross-dock reservation is absent, stale or unprotected')
+        future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in plan.intervals if x.end>at)
+        if timeline.conflicts(future,loaded=True):raise ValueError('cross-dock path intersects projected inventory')
+        travel=trajectory_energy(plan.trajectory,move_power_w=config.loaded_power,idle_power_w=config.idle_power,operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not meter.battery.can_accept(travel,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit cross-dock task')
+        flow.complete_reserved_crossdock_lift(cargo_id,at,table=table)
