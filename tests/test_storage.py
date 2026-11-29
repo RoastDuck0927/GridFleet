@@ -157,3 +157,19 @@ class CarriedRetargetCandidateTests(unittest.TestCase):
         from gridfleet.storage import allocate_storage
         for kwargs in ({'origin':(9,9)},{'origin':(1,0)},{'excluded_cells':{(0,0)}}):
             with self.assertRaises(ValueError):allocate_storage(MAP,InitialCargo('a',10,'out'),'in',(),**kwargs)
+
+class MultipleOutboundTemporalTests(unittest.TestCase):
+    def test_each_cargo_must_reach_its_own_outbound_at_release(self):
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':3,'cols':6,'cellSizeMeters':1,
+            'grid':['XICXXX','OSSSSO','XXXXXX'],
+            'facilities':[{'id':'in','row':0,'col':1,'type':'INBOUND'},
+                          {'id':'left','row':1,'col':0,'type':'OUTBOUND'},
+                          {'id':'right','row':1,'col':5,'type':'OUTBOUND'},
+                          {'id':'charge','row':0,'col':2,'type':'CHARGING'}]})
+        blocked=(Stock('early',(1,2),1,'right'),Stock('late',(1,3),10,'left'))
+        result=validate_temporal(warehouse,blocked)
+        self.assertFalse(result.valid)
+        valid=(Stock('early',(1,2),1,'left'),Stock('late',(1,3),10,'right'))
+        result=validate_temporal(warehouse,valid)
+        self.assertTrue(result.valid)
+        self.assertEqual([(item.cargo_id,item.path[-1]) for item in result.evidence],[('early',(1,0)),('late',(1,5))])
