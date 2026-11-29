@@ -432,3 +432,54 @@ class TerminalEventCleanupTests(unittest.TestCase):
         initial,dispatcher,energy=found;initial.meters[dispatcher.robot].battery=Battery(2000,energy)
         self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
         self.assertEqual(dispatcher.charge_sessions,[])
+
+class SerialMixedDispatcherTests(unittest.TestCase):
+    def exercise(self,strategy):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((Inbound('a',0,'in'),Inbound('b',0,'in')),
+                      (Outbound('initial',10,'out'),Outbound('a',40,'out'),Outbound('b',1,'out')),('initial',))
+        initialized=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1,assignment=strategy)))
+        initial_cell=initialized.layout.stocks[0].cell;dispatcher=SerialMixedDispatcher(initialized)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        for cargo in initialized.flow.records.values():
+            self.assertEqual(cargo.state,'DEPARTED');self.assertGreaterEqual(cargo.outbound_started,cargo.release_time)
+        self.assertEqual(next(x.cell for x in initialized.inventory_timeline.intervals if x.cargo_id=='initial'),initial_cell)
+        admitted=[event[2] for event in dispatcher.workload_events.events if event[1]=='ADMIT']
+        self.assertEqual(admitted,['a','b']);self.assertEqual(initialized.flow.inventory,{})
+    def test_mixed_hungarian(self):self.exercise('hungarian')
+    def test_mixed_nearest(self):self.exercise('nearest')
+    def test_full_inventory_rejection_preserves_outbound_denominator(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.metrics import cargo_report
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((Inbound('new',0,'in'),),
+             (Outbound('i1',1000,'out'),Outbound('i2',1001,'out'),Outbound('i3',1002,'out'),Outbound('new',100,'out')),
+             ('i1','i2','i3'))
+        initialized=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1)))
+        dispatcher=SerialMixedDispatcher(initialized);self.assertEqual(dispatcher.run(),'COMPLETED')
+        report=cargo_report(initialized.flow)
+        self.assertEqual(initialized.flow.records['new'].state,'REJECTED')
+        self.assertEqual((report.planned_outbound,report.completed_outbound,report.failed_outbound),(4,3,1))
+        self.assertNotIn((100.0,'RELEASE','new'),dispatcher.workload_events.events)
+    def test_mixed_selection_uses_configured_priority_weights(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.priority import PriorityWeights
+        from gridfleet.scenario import Scenario,AlgorithmSettings
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((Inbound('new',0,'in'),),(Outbound('initial',0,'out'),Outbound('new',100,'out')),('initial',))
+        cases=[(PriorityWeights(type=1,wait=0,queue=0,storage=0,unblock=0),'initial'),
+               (PriorityWeights(type=0,wait=0,queue=0,storage=1,unblock=0),'new')]
+        for weights,expected in cases:
+            with self.subTest(expected=expected):
+                init=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1),AlgorithmSettings(priority_weights=weights)))
+                dispatcher=SerialMixedDispatcher(init);self.assertEqual(dispatcher.run(),'COMPLETED')
+                self.assertEqual(dispatcher.assignments[0][1],expected)

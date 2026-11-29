@@ -21,6 +21,7 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
         if work.inbound or not work.initial or len(work.initial)!=len(work.outbound) or len(world.meters)!=1:
             raise ValueError('serial runner requires initial pallets, one robot and no inbound orders')
         if {x.cargo_id for x in initialized.layout.stocks}!=set(work.initial):raise ValueError('optimized layout mismatch')
+        self.priority_weights=initialized.scenario.algorithms.priority_weights
         self.clock=world;self.robot=next(iter(world.meters));self.cargo_id=work.initial[0]
         meter=world.meters[self.robot];self.config=meter.config
         if world.flow.time!=0 or meter.state!='IDLE' or self.robot in world.flow.charging_robots or self.robot in world.flow.carriers:
@@ -71,7 +72,7 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
             cargo=world.flow.records[cargo_id];candidate=self._candidate(world,cargo,at)
             if candidate is None:continue
             score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
-                  inventory_fraction=len(world.flow.inventory)/total,unblocks=self._unblocks(world.flow,cargo))
+                  inventory_fraction=len(world.flow.inventory)/total,unblocks=self._unblocks(world.flow,cargo),weights=self.priority_weights)
             tasks.append(WaitingTask(cargo_id,score.points,at-cargo.release_time));candidates[cargo_id]=candidate
             approach,move,_,_=candidate
             edges.append(FeasibleEdge(self.robot,cargo_id,move.end_time-at+self.config.drop_time))
