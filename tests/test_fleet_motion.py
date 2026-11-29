@@ -91,3 +91,20 @@ class DeferredStopSafetyTests(unittest.TestCase):
         meter.transition('LOADED_MOVE',0);clock.advance(0,1,minimums={'r':30})
         with self.assertRaises(ValueError):WorldTransactions(clock).stop_after_current_segment('r',1,minimums={'r':30})
         self.assertEqual(clock.flow.time,1);self.assertEqual(table.get('r'),plan);self.assertEqual(flow.carriers,{'r':'a'})
+
+class DynamicSharedExecutionTests(unittest.TestCase):
+    def test_new_reservation_can_join_while_other_vehicle_is_moving(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.shared_execution import SharedExecution
+        clock,p1,p2=FleetMotionTests().prepare(short_second=True);floors={'r1':25,'r2':25}
+        first=[MotionExecution(clock,r,minimums=floors) for r in ('r1','r2')]
+        shared=SharedExecution(clock,first,minimums=floors);shared.start()
+        shared.step();shared.step()
+        now=clock.flow.time
+        self.assertEqual(now,p2.trajectory.end_time);self.assertLess(now,p1.trajectory.end_time)
+        reverse=build_trajectory([(2,2),(2,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,start_time=now)
+        new_plan=clock.table.replace_at_stop('r2',reverse,now)
+        shared.add(MotionExecution(clock,'r2',minimums=floors))
+        end=shared.run()
+        self.assertEqual(end,new_plan.trajectory.end_time);self.assertEqual(clock.meters['r1'].state,'IDLE')
+        self.assertEqual(new_plan.trajectory.position_at(end),(2.5,1.5))

@@ -29,9 +29,21 @@ class SharedExecution:
             del self.members[event.entity]
             if self.continue_after_lift and event.kind in ('INBOUND_LIFT','OUTBOUND_LIFT','CROSSDOCK_LIFT'):
                 self._add(MotionExecution(self.clock,event.entity,minimums=self.minimums))
+        elif event.kind=='FINISH':
+            del self.members[event.entity]
+    def add(self,member):
+        if self.engine.status not in ('CREATED','RUNNING','PAUSED'):
+            raise ValueError('cannot add work to a terminated execution')
+        self._add(member)
+    def start(self):
+        self.engine.start()
+    def step(self):
+        return self.engine.step()
+    def finish(self):
+        self.engine.finish(all_terminal=not self.members)
     def run(self):
         if self.engine.status=='CREATED':self.engine.start()
         if self.engine.status!='RUNNING':raise ValueError('shared execution is not running')
         while self.engine.next_time is not None:self.engine.step()
-        self.engine.finish(all_terminal=True)
+        self.finish()
         return self.clock.flow.time
