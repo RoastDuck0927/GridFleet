@@ -151,3 +151,17 @@ class RetargetChargerChoiceTests(unittest.TestCase):
             tx.search_and_retarget_inbound('a','r',0,waiting_wh=10,estimated_waits={'left':1,'right':0})
         self.assertEqual(world.table.get('r'),old);self.assertEqual(world.flow.reservations,{slot:'a'})
         self.assertEqual(world.flow.charging_requests,{'r2':'left'});world.flow.validate()
+        from gridfleet.motion import MotionProfile
+        from gridfleet.energy import energy_for
+        from gridfleet.motion_execution import MotionExecution
+        from test_continuous_oracle import analytic_collision
+        step=MotionProfile.build(1,c.acceleration,c.deceleration,c.max_speed).duration+c.direction_change_time
+        wait=2*world.flow.map.rows*world.flow.map.cols*step+c.charge_target*c.battery_capacity_wh/c.charging_power*3600
+        budget=energy_for(c.idle_power,wait)+.1
+        choice,plan,station,charge=tx.search_and_retarget_inbound('a','r',0,waiting_wh=budget,estimated_waits={'left':wait,'right':0})
+        self.assertEqual(station,'right');minimums={'r':25+charge+budget,'r2':25}
+        now=MotionExecution(world,'r',minimums=minimums).run()
+        tx.begin_storage_drop('a','r',now,to_charger_wh=charge,waiting_wh=budget,charger_reachable=True)
+        OperationExecution(tx,'a','r',minimums=minimums,to_charger_wh=charge,waiting_wh=budget,charger_reachable=True).run()
+        self.assertEqual(world.flow.inventory,{choice.cell:'a'});self.assertEqual(world.flow.charging_requests,{'r2':'left'})
+        self.assertFalse(analytic_collision(plan.trajectory,world.table.get('r2').trajectory,.475,.475))
