@@ -774,3 +774,30 @@ class ThreeRobotConcurrentTests(unittest.TestCase):
                     self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
         self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
         self.assertEqual(initial.flow.outbound_claims,{})
+    def test_concurrent_batch_then_future_release_reuses_robot_safely(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':7,'cols':9,'cellSizeMeters':1,
+            'grid':['IAAAAAAAO','ASSSSSSSA','AAAAAAAAA','IAAAAAAAO','ASSSSSSSA','AAAAAAAAA','IAAACAAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':3,'col':0,'type':'INBOUND'},
+                          {'id':'in3','row':6,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':8,'type':'OUTBOUND'},
+                          {'id':'out2','row':3,'col':8,'type':'OUTBOUND'},
+                          {'id':'out3','row':6,'col':8,'type':'OUTBOUND'},
+                          {'id':'ch','row':6,'col':4,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',0,'out2'),Outbound('c',0,'out3'),Outbound('d',30,'out1')),('a','b','c','d'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=3,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertGreaterEqual(initial.flow.records['d'].outbound_started,30)
+        histories={r:Trajectory(tuple(s for path in dispatcher.paths[r] for s in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots}
+        for index,robot in enumerate(dispatcher.robots):
+            for other in dispatcher.robots[index+1:]:self.assertFalse(analytic_collision(histories[robot],histories[other],.475,.475))
+        for cid,robot,_,_,pickup,end in dispatcher.task_intervals:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
