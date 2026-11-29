@@ -1,0 +1,74 @@
+"""Real shared-clock two-robot inbound reservation integration."""
+import unittest
+from gridfleet.config import ScenarioConfig
+from gridfleet.dstar import for_task
+from gridfleet.energy import Battery,EnergyMeter,trajectory_energy
+from gridfleet.flow import CargoFlow
+from gridfleet.inventory_time import InventoryTimeline
+from gridfleet.map import WarehouseMap
+from gridfleet.motion import Trajectory,build_trajectory
+from gridfleet.operation_execution import OperationExecution
+from gridfleet.reservations import ReservationTable
+from gridfleet.shared_execution import SharedExecution
+from gridfleet.storage import validate_temporal
+from gridfleet.workload import Inbound,Outbound,Workload
+from gridfleet.world_clock import WorldClock
+from gridfleet.world_transactions import WorldTransactions
+from test_continuous_oracle import analytic_collision
+from test_fleet_motion import independent_loaded_pallet_collision
+
+class TwoInboundWorldTests(unittest.TestCase):
+    def test_two_inbound_lifts_and_storage_share_real_clock(self):
+        m=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
+                      (Outbound('a',100,'out1'),Outbound('b',200,'out2')),())
+        flow=CargoFlow(m,work,(),validate_temporal(m,()));c=ScenarioConfig()
+        flow.arrive('a',0);flow.arrive('b',0);flow.admit('in1',0);flow.admit('in2',0)
+        cells={cid:flow.reserve(cid,0).cell for cid in ('a','b')}
+        self.assertNotEqual(cells['a'],cells['b'])
+        table=ReservationTable(5,7,cell_size=1,half_row=.475,half_col=.475,time_buffer=.01,warehouse_map=m)
+        def build(path,start):return build_trajectory(path,cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,direction_change_time=c.direction_change_time,start_time=start)
+        starts={'r1':(0,0),'r2':(4,0)}
+        for robot,cell in starts.items():table.commit(robot,build([cell],0))
+        meters={r:EnergyMeter(Battery(500,500),c,robot_id=r) for r in starts}
+        world=WorldClock(flow,table,meters,InventoryTimeline(m));tx=WorldTransactions(world);plans={};budgets={}
+        for cid,robot in (('a','r1'),('b','r2')):
+            other=cells['b' if cid=='a' else 'a']
+            planner=for_task(m,cells[cid],(4,3),loaded=False,inventory=set(),allowed_facilities=frozenset({'ch'}))
+            planner.update_blocked(add={other});path=planner.path();self.assertIsNotNone(path)
+            budgets[robot]=trajectory_energy(build(path,0),move_power_w=c.empty_power,idle_power_w=c.idle_power)
+
+        for cid,robot,port in (('a','r1','in1'),('b','r2','in2')):
+            path=for_task(m,starts[robot],cells[cid],loaded=True,inventory=set(),allowed_facilities=frozenset({port})).path()
+            self.assertIsNotNone(path);move=build(path,c.lift_time)
+            future=Trajectory(move.segments,move.initial,0)
+            plans[robot]=tx.begin_inbound_lift(cid,robot,0,trajectory=future,to_charger_wh=budgets[robot],waiting_wh=0,charger_reachable=True)
+        self.assertEqual(flow.inventory,{});self.assertEqual(len(flow.reservations),2)
+        floors={r:c.energy_reserve*c.battery_capacity_wh+budgets[r] for r in starts}
+        members=[OperationExecution(tx,cid,robot,minimums=floors,to_charger_wh=budgets[robot],waiting_wh=0,charger_reachable=True)
+                 for cid,robot in (('a','r1'),('b','r2'))]
+        shared=SharedExecution(world,members,minimums=floors,continue_after_lift=True)
+        def unload(current,at,runner):
+            for robot,cid in sorted(tuple(current.flow.carriers.items())):
+                if robot not in runner.members:
+                    tx.begin_storage_drop(cid,robot,at,to_charger_wh=budgets[robot],waiting_wh=0,charger_reachable=True)
+                    runner.add(OperationExecution(tx,cid,robot,minimums=floors,to_charger_wh=budgets[robot],waiting_wh=0,charger_reachable=True))
+        shared.add_after_batch(unload);shared.run()
+        self.assertEqual(flow.inventory,{cells['a']:'a',cells['b']:'b'})
+        self.assertEqual(flow.carriers,{});self.assertEqual(flow.reservations,{})
+        self.assertEqual({x.cargo_id for x in world.inventory.intervals},{'a','b'})
+        tr1=plans['r1'].trajectory;tr2=plans['r2'].trajectory
+        self.assertTrue(any(a.start_time<b.end_time and b.start_time<a.end_time for a in tr1.segments for b in tr2.segments))
+        self.assertFalse(analytic_collision(tr1,tr2,.475,.475))
+        for robot,cid in (('r1','a'),('r2','b')):
+            trajectory=plans[robot].trajectory
+            for pallet in world.inventory.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(trajectory,pallet.cell,max(c.lift_time,pallet.start),min(trajectory.end_time,pallet.end)))
+        flow.validate();world._check_inventory(flow.time)
