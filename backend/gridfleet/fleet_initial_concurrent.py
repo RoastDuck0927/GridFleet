@@ -23,7 +23,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         low={r for r,m in initialized.clock.meters.items() if charge_required(m.battery,m.config.charge_low)}
         super().__init__(initialized,allow_low_soc=bool(low))
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
-        self.preempt_pending=set();self.cancelled_claims=[]
+        self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
         if low:
@@ -45,8 +45,53 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         # Charging approaches may spend energy below the task-acceptance SOC.
         # Idle/queue providers still impose their stronger phase-specific floors.
         self.runner._base_minimums={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in self.clock.meters.items()}
-        self.runner.add_floor_provider(self._refresh_idle_energy)
+        try:self.runner.add_floor_provider(self._refresh_idle_energy)
+        except ValueError as exc:
+            if low or str(exc)!='idle robot has no protected charger route' or not self._initial_clearance():raise
+            self.runner.add_floor_provider(self._refresh_idle_energy)
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
+    def _initial_clearance(self):
+        """Bounded empty-vehicle reposition when an idle car blocks charging.
+
+        Every other car must safely wait and have a protected post-move charger
+        route; this is not a general deadlock detector or completeness proof.
+        """
+        from gridfleet.energy import trajectory_energy
+        from gridfleet.reservations import ReservationConflict
+        c=self.config;world=self.clock;table=world.table;at=world.flow.time;size=world.flow.map.cell_size_meters
+        positions={r:self._cell(r,at) for r in self.robots}
+        queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
+        for robot in self.robots:
+            start=positions[robot];others={cell for r,cell in positions.items() if r!=robot}
+            candidates=sorted(((r,col) for r,row in enumerate(world.flow.map.grid) for col,k in enumerate(row)
+                if k in 'AS' and (r,col)!=start and (r,col) not in others and abs(r-start[0])+abs(col-start[1])<=c.initial_avoid_radius),
+                key=lambda cell:(abs(cell[0]-start[0])+abs(cell[1]-start[1]),cell))
+            for target in candidates[:c.max_local_recovery_attempts]:
+                allowed=frozenset(f.id for f in world.flow.map.facilities if (f.row,f.col)==start)
+                planner=for_task(world.flow.map,start,target,loaded=False,inventory=set(world.flow.inventory),allowed_facilities=allowed)
+                planner.update_blocked(add=others);path=planner.path()
+                if path is None:continue
+                trajectory=self._build(path,at);charge=self._charger_route(robot,target,trajectory.end_time,others)
+                if charge is None:continue
+                budget=charge[0]+queue_wh+max(0,c.charge_low-c.energy_reserve)*c.battery_capacity_wh
+                travel=trajectory_energy(trajectory,move_power_w=c.empty_power,idle_power_w=c.idle_power)
+                if not world.meters[robot].battery.can_accept(travel,budget,0,c.energy_reserve,charger_reachable=True):continue
+                forbidden={(r,col) for r,row in enumerate(world.flow.map.grid) for col,k in enumerate(row) if k=='X' or (k in 'IOC' and (r,col)!=start)}|others
+                try:proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden)
+                except (ValueError,ReservationConflict):continue
+                old=table.get(robot)
+                try:
+                    plan=table.commit_proposal(proposal,blocked_cells=forbidden)
+                    from types import SimpleNamespace
+                    self._refresh_idle_energy(world,at,SimpleNamespace(members={robot}))
+                except Exception as exc:
+                    table._plans[robot]=old;table._pending.pop(id(proposal),None)
+                    if isinstance(exc,ValueError):continue
+                    raise
+                self.paths[robot].append(plan.trajectory);self.repositions.append((at,robot,start,target))
+                self.recovery_active=True;self.runner.add(MotionExecution(world,robot,minimums=self.runner.minimums))
+                return True
+        return False
     def request_claim_preemption(self,robot,at):
         """Cancel an empty approach at its already reserved pickup stop.
 
@@ -205,6 +250,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             runner.schedule_action(deadline,20,request,entity=key,version=version)
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
+        if self.recovery_active:
+            if runner.members:return
+            self.recovery_active=False
         if self.charging_active:
             if any(self.charge_runner.phase[r]!='DONE' for r in self.charge_pending):return
             self.charge_pending.clear();self.charging_active=False

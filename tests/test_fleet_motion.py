@@ -1140,3 +1140,50 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
         dispatcher.runner.add_after_batch(observe)
         self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(len(checked),1)
         self.assertEqual(dispatcher.cancelled_claims,[]);self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+
+class InitialIdleBlockerRecoveryTests(unittest.TestCase):
+    def make(self,seed):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':4,'cols':7,'cellSizeMeters':1,
+            'grid':['XXXXXXX','XCXAXXX','IAASSAO','XXXXXXX'],
+            'facilities':[{'id':'in','row':2,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':2,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':1,'col':1,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out'),),('a',))
+        return initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=seed)))
+    def test_safe_initial_reposition_clears_charger_blocker(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        initial=self.make(0);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual(len(dispatcher.repositions),1)
+        self.assertEqual(dispatcher.repositions[0][3],(1,3))
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        histories={r:Trajectory(tuple(s for path in dispatcher.paths[r] for s in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots}
+        self.assertFalse(analytic_collision(histories[dispatcher.robots[0]],histories[dispatcher.robots[1]],.475,.475))
+        self.assertGreaterEqual(initial.flow.records['a'].outbound_started,initial.flow.records['a'].release_time)
+        for cid,robot,_,_,pickup,end in dispatcher.task_intervals:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
+    def test_failed_initial_clearance_keeps_original_world(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        initial=self.make(1);plans={r:initial.clock.table.get(r) for r in initial.meters}
+        inventory=dict(initial.flow.inventory);batteries={r:m.battery for r,m in initial.meters.items()}
+        with self.assertRaisesRegex(ValueError,'no protected charger route'):
+            FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual({r:initial.clock.table.get(r) for r in initial.meters},plans)
+        self.assertEqual(initial.flow.inventory,inventory)
+        self.assertEqual({r:m.battery for r,m in initial.meters.items()},batteries)
+        self.assertEqual(initial.clock.flow.time,0);initial.flow.validate()
+    def test_insufficient_reposition_energy_leaves_world_unchanged(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        initial=self.make(0);robot='R-0002';initial.meters[robot].battery=Battery(500,100.01)
+        plans={r:initial.clock.table.get(r) for r in initial.meters};energy=initial.meters[robot].battery
+        with self.assertRaisesRegex(ValueError,'no protected charger route'):
+            FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual({r:initial.clock.table.get(r) for r in initial.meters},plans)
+        self.assertEqual(initial.meters[robot].battery,energy);self.assertEqual(initial.flow.time,0)
+        initial.flow.validate()
