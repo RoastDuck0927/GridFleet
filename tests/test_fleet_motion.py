@@ -447,6 +447,10 @@ class SerialMixedDispatcherTests(unittest.TestCase):
         self.assertEqual(dispatcher.run(),'COMPLETED')
         for cargo in initialized.flow.records.values():
             self.assertEqual(cargo.state,'DEPARTED');self.assertGreaterEqual(cargo.outbound_started,cargo.release_time)
+        port_uses=sorted(initialized.flow.records.values(),key=lambda item:item.outbound_started)
+        for previous,current in zip(port_uses,port_uses[1:]):
+            self.assertGreaterEqual(current.outbound_started,previous.departed_time)
+            self.assertGreaterEqual(previous.departed_time,previous.outbound_started+initialized.flow.processing_time)
         self.assertEqual(next(x.cell for x in initialized.inventory_timeline.intervals if x.cargo_id=='initial'),initial_cell)
         admitted=[event[2] for event in dispatcher.workload_events.events if event[1]=='ADMIT']
         self.assertEqual(admitted,['a','b']);self.assertEqual(initialized.flow.inventory,{})
