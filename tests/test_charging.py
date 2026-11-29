@@ -206,3 +206,18 @@ class RealChargingQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):runner.run()
         self.assertEqual(world.flow.time,0);self.assertEqual(meter.battery.remaining_wh,25.5)
         self.assertEqual(tuple(queue.queues['charge']),('r',));self.assertIsNone(station.occupant)
+    def test_failed_approach_keeps_fifo_request_and_original_reservation(self):
+        from gridfleet.charging_queue import ChargingQueue
+        from gridfleet.world_transactions import WorldTransactions
+        conf=ScenarioConfig();flow=CargoFlow(MAP,Workload((),(),()),(),validate_temporal(MAP,()))
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',stop((1,2)));table.commit('r2',stop((1,1)))
+        meters={r:EnergyMeter(Battery(500,100),conf,robot_id=r) for r in ('r1','r2')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(MAP));station=ChargingStation('charge',500,warehouse_map=MAP)
+        queue=ChargingQueue(WorldTransactions(world),ChargingCoordinator(flow,table,meters,{'charge':station}))
+        queue.request('r1','charge',0);old=table.get('r1')
+        with self.assertRaises(ValueError):queue.grant_next('charge',0)
+        self.assertEqual(table.get('r1'),old);self.assertEqual(tuple(queue.queues['charge']),('r1',))
+        self.assertEqual(queue.grants,{});self.assertEqual(flow.charging_requests,{'r1':'charge'})
+        self.assertEqual(flow.charging_grant_versions,{});flow.validate()
