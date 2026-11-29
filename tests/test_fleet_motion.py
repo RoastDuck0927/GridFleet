@@ -337,3 +337,33 @@ class InitialOrderDispatcherTests(unittest.TestCase):
         self.assertEqual(initialized.flow.records['initial'].state,'DEPARTED')
         self.assertEqual(len(dispatcher.charge_sessions),1)
         self.assertGreaterEqual(initialized.inventory_timeline.intervals[0].end,10)
+
+class SerialInitialDispatcherTests(unittest.TestCase):
+    def exercise(self,strategy):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((),(Outbound('early',0,'out'),Outbound('middle',30,'out'),Outbound('late',60,'out')),('early','middle','late'))
+        initialized=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1,assignment=strategy)))
+        self.assertEqual(len(initialized.layout.evidence),3);self.assertGreater(initialized.layout.explored_candidates,0)
+        dispatcher=SerialInitialDispatcher(initialized)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        for cargo in initialized.flow.records.values():
+            self.assertEqual(cargo.state,'DEPARTED');self.assertGreaterEqual(cargo.outbound_started,cargo.release_time)
+        self.assertEqual(len(initialized.flow.inventory),0);self.assertEqual(len(dispatcher.assignments),3)
+        self.assertEqual([cid for _,cid in dispatcher.assignments],['early','middle','late'])
+    def test_hungarian_one_robot_with_blocking_and_releases(self):self.exercise('hungarian')
+    def test_nearest_one_robot_with_blocking_and_releases(self):self.exercise('nearest')
+    def test_initial_multi_order_charges_before_serving(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((),(Outbound('a',0,'out'),Outbound('b',30,'out')),('a','b'))
+        initialized=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1,initial_soc=.2)))
+        dispatcher=SerialInitialDispatcher(initialized);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(len(dispatcher.charge_sessions),1)
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initialized.flow.records.values()))
