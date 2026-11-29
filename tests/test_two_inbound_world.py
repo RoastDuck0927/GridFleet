@@ -147,5 +147,7 @@ class RetargetChargerChoiceTests(unittest.TestCase):
             tx.search_and_retarget_inbound('a','r',0,waiting_wh=10)
         with self.assertRaisesRegex(ValueError,'invalid charger waiting'):
             tx.search_and_retarget_inbound('a','r',0,waiting_wh=10,estimated_waits={'left':0,'right':0})
+        with self.assertRaisesRegex(ValueError,'conservative queue service bound'):
+            tx.search_and_retarget_inbound('a','r',0,waiting_wh=10,estimated_waits={'left':1,'right':0})
         self.assertEqual(world.table.get('r'),old);self.assertEqual(world.flow.reservations,{slot:'a'})
         self.assertEqual(world.flow.charging_requests,{'r2':'left'});world.flow.validate()

@@ -478,6 +478,14 @@ class WorldTransactions:
                 or any(waits[sid]<=0 for sid in occupied)
                 or isinstance(waiting_wh,bool) or not isinstance(waiting_wh,(int,float)) or not isfinite(waiting_wh) or waiting_wh<0):
             raise ValueError('invalid charger waiting estimates or energy budget')
+        if occupied:
+            from gridfleet.motion import MotionProfile
+            step=MotionProfile.build(flow.map.cell_size_meters,config.acceleration,config.deceleration,config.max_speed).duration+config.direction_change_time
+            service=2*flow.map.rows*flow.map.cols*step+config.charge_target*config.battery_capacity_wh/config.charging_power*3600
+            for sid in occupied:
+                count=sum(value==sid for value in flow.charging_requests.values())+sum(value==sid for value in flow.charging_robots.values())
+                if waits[sid]+1e-9<count*service:
+                    raise ValueError('charger wait estimate is below conservative queue service bound')
         size=flow.map.cell_size_meters;p=old.trajectory.position_at(at);start=(int(p[0]//size),int(p[1]//size))
         if p!=((start[0]+.5)*size,(start[1]+.5)*size) or abs(old.trajectory.velocity_at(at))>1e-10:
             raise ValueError('carrier must be stopped at a cell center')
