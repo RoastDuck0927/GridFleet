@@ -302,7 +302,7 @@ class WorldTransactions:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise
 
-    def plan_empty_trip(self,robot,target,at,*,to_charger_wh,waiting_wh,charger_reachable):
+    def plan_empty_trip(self,robot,target,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset()):
         """Find and reserve a real empty-robot path at a safe stop."""
         from gridfleet.dstar import for_task
         from gridfleet.motion import build_trajectory
@@ -321,7 +321,10 @@ class WorldTransactions:
         if any(abs(x-y)>1e-9 for x,y in zip(pos,center)) or abs(old.trajectory.velocity_at(at))>1e-10:
             raise ValueError('empty trip requires a stopped cell center')
         allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,target))
+        if not isinstance(extra_blocked,(set,frozenset)) or any(not isinstance(cell,tuple) or len(cell)!=2 or any(type(v) is not int for v in cell) or not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols) for cell in extra_blocked):
+            raise ValueError('invalid additional blocked cells')
         planner=for_task(flow.map,start,target,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed)
+        planner.update_blocked(add=extra_blocked)
         path=planner.path()
         if path is None:raise ValueError('no empty-robot path')
         trajectory=build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
@@ -331,6 +334,7 @@ class WorldTransactions:
             raise ValueError('energy budget does not permit empty trip')
         permitted={(f.row,f.col) for f in flow.map.facilities if f.id in allowed}
         forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row) if k=='X' or (k in 'IOC' and (r,c) not in permitted)}
+        forbidden.update(extra_blocked)
         proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden)
         return table.commit_proposal(proposal,blocked_cells=forbidden)
 

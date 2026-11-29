@@ -556,3 +556,39 @@ class ProcessingWaitEnergyTests(unittest.TestCase):
         self.assertEqual(cargo.state,'DEPARTED');self.assertEqual(cargo.departed_time,cargo.outbound_started+2000)
         self.assertGreaterEqual(len(dispatcher.charge_sessions),1)
         self.assertEqual(initialized.flow.charging_robots,{})
+
+class FleetInitialSerialTests(unittest.TestCase):
+    def exercise(self,strategy):
+        from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAAAAAC'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':6,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out'),Outbound('b',10,'out')),('a','b'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,assignment=strategy)))
+        dispatcher=FleetInitialSerialDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(len(dispatcher.assignments),2)
+        from test_continuous_oracle import analytic_collision
+        from gridfleet.motion import Trajectory
+        robots=dispatcher.robots
+        histories=[Trajectory(tuple(segment for path in dispatcher.paths[r] for segment in path.segments),dispatcher.initial_positions[r],0) for r in robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+        self.assertTrue(all(m.battery.soc>=m.config.charge_low for m in initial.meters.values()))
+    def test_hungarian_uses_actual_robots_and_reserved_paths(self):self.exercise('hungarian')
+    def test_nearest_uses_actual_robots_and_reserved_paths(self):self.exercise('nearest')
+    def test_low_soc_requires_real_charging_instead_of_unsafe_dispatch(self):
+        from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        work=Workload((),(Outbound('a',0,'out'),),('a',))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,initial_soc=.2)))
+        with self.assertRaisesRegex(ValueError,'adequately charged'):
+            FleetInitialSerialDispatcher(initial)
+        self.assertEqual(initial.flow.time,0);self.assertEqual(initial.flow.records['a'].state,'STORED')

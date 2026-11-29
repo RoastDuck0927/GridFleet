@@ -273,6 +273,11 @@ class EmptyTripTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             WorldTransactions(clock).plan_empty_trip('r',(0,0),0,to_charger_wh=5,waiting_wh=0,charger_reachable=False)
         self.assertEqual(clock.table.get('r'),old);self.assertEqual(clock.flow.time,0)
+    def test_additional_robot_blocker_is_respected_by_path_search(self):
+        clock=self.prepare();old=clock.table.get('r')
+        with self.assertRaises(ValueError):
+            WorldTransactions(clock).plan_empty_trip('r',(0,0),0,to_charger_wh=5,waiting_wh=0,charger_reachable=True,extra_blocked={(0,1)})
+        self.assertEqual(clock.table.get('r'),old)
     def test_traffic_conflict_keeps_previous_reservation(self):
         clock=self.prepare(with_blocker=True);old=clock.table.get('r')
         with self.assertRaises(ValueError):
