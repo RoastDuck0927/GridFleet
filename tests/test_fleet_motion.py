@@ -396,3 +396,14 @@ class TerminalEventCleanupTests(unittest.TestCase):
         self.assertEqual(runner.run(),5);self.assertEqual(flow.records['b'].state,'REJECTED')
         self.assertNotIn((1000.0,'RELEASE','b'),events.events)
         self.assertEqual(len(flow.records),2)
+    def test_insufficient_task_budget_above_low_threshold_charges_first(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((),(Outbound('a',0,'out'),),('a',))
+        conf=ScenarioConfig(robot_count=1,initial_soc=.3,loaded_power=200000)
+        initialized=initialize(Scenario.create(LINE_MAP,work,conf));dispatcher=SerialInitialDispatcher(initialized)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(initialized.flow.records['a'].state,'DEPARTED')
+        self.assertEqual(len(dispatcher.charge_sessions),1)

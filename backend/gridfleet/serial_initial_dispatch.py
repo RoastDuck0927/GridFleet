@@ -102,7 +102,10 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
             item=min(future,key=lambda x:(x.release_time,x.cargo_id));self.cargo_id=item.cargo_id
             self._schedule_wait_charge(at,item.release_time,'STORED');return
         selection=self._select(world,at,ready)
-        if selection is None:raise ValueError('no released task has a safe route and energy budget')
+        if selection is None:
+            if meter.battery.soc<c.charge_target-1e-9:
+                self._start_charge(world,at,runner);return
+            raise ValueError('no released task has a safe route and energy budget after charging')
         cid,(approach,move,charger,task_wh)=selection;self.cargo_id=cid;cargo=flow.records[cid];self._charge_budget=charger
         pos=world.table.get(self.robot).trajectory.position_at(at);size=flow.map.cell_size_meters
         origin=((cargo.cell[0]+.5)*size,(cargo.cell[1]+.5)*size)
