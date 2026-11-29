@@ -19,7 +19,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def __init__(self,initialized):
         super().__init__(initialized)
         self.claims={};self.protected={};self.task_intervals=[]
-        self.runner.add_batch_finalizer(self._refresh_idle_energy)
+        self.runner.add_floor_provider(self._refresh_idle_energy)
     def _position_cell(self,robot,at):
         p=self.clock.table.get(robot).trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
         return (int(p[0]//size),int(p[1]//size))
@@ -72,7 +72,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if self.clock.meters[other].battery.remaining_wh<required+energy_for(c.idle_power,finish-at):return None
         return proposal,arrival,pickup,budget,set(protected_cells),bound
     def _refresh_idle_energy(self,world,at,runner):
-        c=self.config
+        c=self.config;floors={}
         queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
         for robot in self.robots:
             if robot in runner.members or robot in self.claims or robot in world.flow.carriers or robot in world.flow.busy_robots or robot in world.flow.outbound_claims:continue
@@ -92,7 +92,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             waiting=energy_for(c.idle_power,max(0,wait_until-at))
             if world.meters[robot].battery.remaining_wh<floor+waiting:
                 raise ValueError('idle robot cannot safely wait and reach a charger')
-            self.floors[robot]=floor;runner.minimums[robot]=floor
+            floors[robot]=floor
+        return floors
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
         # Finished approaches become actual protected lifts, only after the
@@ -107,13 +108,13 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             future=Trajectory(remaining,plan.trajectory.position_at(at),at)
             self.tx.begin_outbound_lift(cid,robot,at,trajectory=future,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
             del self.claims[robot]
-            runner.add(OperationExecution(self.tx,cid,robot,minimums=self.floors,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
+            runner.add(OperationExecution(self.tx,cid,robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
         # A carrier may unload independently at its own available port.
         for cargo in sorted(flow.records.values(),key=lambda item:item.cargo_id):
             if cargo.state!='CARRIED_OUTBOUND' or cargo.robot in runner.members:continue
             robot=cargo.robot;budget=self.protected[robot][1]
             self.tx.begin_delivery_drop(cargo.cargo_id,robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
-            runner.add(OperationExecution(self.tx,cargo.cargo_id,robot,minimums=self.floors,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
+            runner.add(OperationExecution(self.tx,cargo.cargo_id,robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
         while True:
             free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims)
             ready=[x for x in flow.records.values() if x.state=='STORED' and x.claimed_outbound_robot is None and x.pending_outbound_robot is None and at>=x.release_time]
@@ -139,7 +140,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             self.claims[robot]=(cid,arrival,pickup,budget);self.protected[robot]=(protected,budget)
             self.assignments.append((at,robot,cid));self.paths[robot].append(plan.trajectory)
             self.task_intervals.append((cid,robot,at,arrival,pickup,plan.trajectory.end_time))
-            runner.add(MotionExecution(world,robot,minimums=self.floors,end_at=arrival))
+            runner.add(MotionExecution(world,robot,minimums=runner.minimums,end_at=arrival))
         remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]
         if remaining and not runner.members and not self.claims and not any(item.state=='AT_OUTBOUND' for item in remaining):
             future=[item.release_time for item in remaining if item.state=='STORED' and item.release_time>at]

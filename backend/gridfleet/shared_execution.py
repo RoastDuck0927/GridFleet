@@ -11,7 +11,7 @@ class SharedExecution:
         if type(continue_after_lift) is not bool or not isinstance(minimums,dict) or set(minimums)!=set(clock.meters):
             raise ValueError('invalid continuation or energy floors')
         clock._check_clocks(clock.flow.time);clock._check_inventory(clock.flow.time);clock.flow.validate()
-        self.clock=clock;self.minimums=dict(minimums);self.continue_after_lift=continue_after_lift
+        self.clock=clock;self.minimums=dict(minimums);self._base_minimums=dict(minimums);self._floor_providers=[];self.continue_after_lift=continue_after_lift
         self.members={};self.after_batch=[];self.batch_finalizers=[]
         self.engine=EventEngine(self._handle,advance=self._advance,after_batch=self._after_batch);self.engine.time=clock.flow.time
         for member in executions:self._add(member)
@@ -40,7 +40,26 @@ class SharedExecution:
     def _after_batch(self,at,engine):
         for action in tuple(self.after_batch):action(self.clock,at,self)
         for action in tuple(self.batch_finalizers):action(self.clock,at,self)
+        self._refresh_floors(at)
         self.clock._check_clocks(at);self.clock.flow.validate();self.clock._check_inventory(at)
+    def _refresh_floors(self,at):
+        from math import isfinite
+        floors=dict(self._base_minimums)
+        for provider in tuple(self._floor_providers):
+            proposed=provider(self.clock,at,self)
+            if not isinstance(proposed,dict) or not set(proposed)<=set(floors):raise ValueError('invalid energy floor provider result')
+            for robot,value in proposed.items():
+                if isinstance(value,bool) or not isinstance(value,(int,float)) or not isfinite(value) or not 0<=value<=self.clock.meters[robot].battery.capacity_wh:
+                    raise ValueError('invalid provided energy floor')
+                floors[robot]=max(floors[robot],value)
+        self.minimums.clear();self.minimums.update(floors)
+    def add_floor_provider(self,provider):
+        if not callable(provider) or self.engine.status not in ('CREATED','RUNNING','PAUSED'):
+            raise ValueError('invalid energy floor provider')
+        self._floor_providers.append(provider)
+        try:self._refresh_floors(self.engine.time)
+        except Exception:
+            self._floor_providers.pop();raise
     def add_after_batch(self,action):
         if not callable(action) or self.engine.status not in ('CREATED','RUNNING','PAUSED'):
             raise ValueError('invalid batch action')

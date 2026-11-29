@@ -127,7 +127,5 @@ class ChargingQueue:
             raise ValueError('fresh shared runner for this charging world required')
         if getattr(runner,'_charging_queue',None) is not None:raise ValueError('runner already has a charging queue')
         base=dict(base_minimums)
-        current=self.waiting_minimums(runner.engine.time,base)
-        runner.minimums.update(current);runner._charging_queue=self
-        def refresh(world,at,shared):shared.minimums.update(self.waiting_minimums(at,base))
-        runner.add_batch_finalizer(refresh)
+        runner.add_floor_provider(lambda world,at,shared:self.waiting_minimums(at,base))
+        runner._charging_queue=self

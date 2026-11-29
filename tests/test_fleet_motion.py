@@ -801,3 +801,21 @@ class ThreeRobotConcurrentTests(unittest.TestCase):
             for pallet in initial.inventory_timeline.intervals:
                 if pallet.cargo_id!=cid:self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
         self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+
+class EnergyFloorCompositionTests(unittest.TestCase):
+    def test_multiple_providers_compose_without_overwriting_and_can_relax(self):
+        from gridfleet.shared_execution import SharedExecution
+        flow=CargoFlow(MAP,Workload((),(),()),(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        world=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        runner=SharedExecution(world,[],minimums={'r':25});values={'a':30,'b':40};seen=[]
+        runner.add_floor_provider(lambda current,at,shared:{'r':values['a']})
+        runner.add_floor_provider(lambda current,at,shared:{'r':values['b']})
+        with self.assertRaises(ValueError):runner.add_floor_provider(lambda current,at,shared:{'r':-1})
+        self.assertEqual(runner.minimums['r'],40)
+        def first(current,at,shared):seen.append(shared.minimums['r']);values['a']=50
+        def second(current,at,shared):seen.append(shared.minimums['r']);values.update(a=25,b=35)
+        def third(current,at,shared):seen.append(shared.minimums['r'])
+        runner.schedule_action(1,0,first);runner.schedule_action(2,0,second);runner.schedule_action(3,0,third)
+        runner.run();self.assertEqual(seen,[40,50,35])
