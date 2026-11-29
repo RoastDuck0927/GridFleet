@@ -234,3 +234,30 @@ class DirectDispatcherTests(unittest.TestCase):
         self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
         processed=dispatcher.runner.engine.processed
         self.assertLess(next(e.time for e in processed if e.kind=='MOVE'),next(e.time for e in processed if e.kind=='CROSSDOCK_LIFT'))
+
+class SingleOrderDispatcherTests(unittest.TestCase):
+    def run_order(self,release,start=(0,0)):
+        from gridfleet.single_order_dispatch import SingleOrderDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',release,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([start],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        dispatcher=SingleOrderDispatcher(clock,work)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
+        self.assertGreaterEqual(flow.records['a'].outbound_started,release)
+        return clock,dispatcher
+    def test_normal_storage_wait_and_formal_outbound(self):
+        clock,dispatcher=self.run_order(100)
+        cargo=clock.flow.records['a'];self.assertIsNotNone(cargo.stored_at);self.assertLess(cargo.stored_at,100)
+        self.assertEqual(len(clock.inventory.intervals),1);self.assertGreaterEqual(clock.inventory.intervals[0].end,100)
+    def test_release_during_inbound_transport_converts_without_storage(self):
+        clock,dispatcher=self.run_order(1)
+        self.assertIsNone(clock.flow.records['a'].stored_at);self.assertEqual(clock.inventory.intervals,())
+    def test_already_released_direct_crossdock(self):
+        clock,dispatcher=self.run_order(0)
+        self.assertIsNone(clock.flow.records['a'].stored_at);self.assertEqual(clock.inventory.intervals,())
+    def test_release_before_pickup_converts_reserved_order(self):
+        clock,dispatcher=self.run_order(1,start=(2,2))
+        self.assertIsNone(clock.flow.records['a'].stored_at);self.assertEqual(clock.inventory.intervals,())
