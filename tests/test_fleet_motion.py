@@ -274,3 +274,27 @@ class SingleOrderDispatcherTests(unittest.TestCase):
         self.assertGreater(flow.time,2520);self.assertGreater(meter.battery.remaining_wh,400)
         self.assertTrue(all(station.occupant is None for station in dispatcher.charging.stations.values()))
         self.assertEqual(flow.charging_robots,{})
+    def test_long_wait_before_arrival_triggers_real_charging(self):
+        from gridfleet.single_order_dispatch import SingleOrderDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',2000,'in'),),(Outbound('a',2000,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        conf=ScenarioConfig(idle_power=1000);meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));dispatcher=SingleOrderDispatcher(clock,work)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
+        self.assertGreater(flow.time,3000);self.assertGreater(meter.battery.remaining_wh,300)
+        self.assertTrue(all(station.occupant is None for station in dispatcher.charging.stations.values()))
+    def test_long_storage_wait_charges_and_returns_for_outbound(self):
+        from gridfleet.single_order_dispatch import SingleOrderDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',2000,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        conf=ScenarioConfig(idle_power=1000);meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));dispatcher=SingleOrderDispatcher(clock,work)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
+        self.assertIsNotNone(flow.records['a'].stored_at);self.assertGreater(flow.time,3000)
+        self.assertGreaterEqual(clock.inventory.intervals[0].end,2000)

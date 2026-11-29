@@ -1,7 +1,7 @@
 """Restricted autonomous dispatcher for a single inbound/outbound order.
 
 This integration accepts exactly one inbound cargo, one vehicle, no initial
-inventory and no competing work. Charging during long later waits remains limited.
+inventory and no competing work. Multi-vehicle charging remains unsupported.
 """
 from gridfleet.dstar import for_task
 from gridfleet.energy import choose_charger_route,charge_required,energy_for,trajectory_energy,ChargingStation
@@ -32,18 +32,16 @@ class SingleOrderDispatcher:
         center=((start[0]+.5)*size,(start[1]+.5)*size)
         if position!=center or abs(plan.trajectory.velocity_at(0))>1e-10:raise ValueError('robot must start at a cell center')
         self.floors={self.robot:self.config.energy_reserve*self.config.battery_capacity_wh}
-        start_charger=self._charger(start,0)
+        self._charger(start,0)  # Refuse before time advances if no safe charger is reachable.
         needs_charge=charge_required(meter.battery,self.config.charge_low)
-        if not needs_charge:
-            before_arrival=meter.preview_at(workload.inbound[0].arrival_time,minimum_remaining_wh=self.floors[self.robot]+start_charger)
-            if charge_required(before_arrival,self.config.charge_low):raise ValueError('charging is required before arrival')
         self.runner=SharedExecution(clock,[],minimums=self.floors,continue_after_lift=True)
         self.workload_events=WorkloadEvents(self.runner,workload);self.tx=WorldTransactions(clock)
         stations={f.id:ChargingStation(f.id,self.config.charging_power,warehouse_map=clock.flow.map) for f in clock.flow.map.facilities if f.type=='CHARGING'}
         self.charging=ChargingCoordinator(clock.flow,clock.table,clock.meters,stations)
         self.runner.add_after_batch(self._dispatch)
-        self._charge_budget=None;self._charging_phase=None;self._station_id=None;self._exit_budget=None
+        self._charge_budget=None;self._charging_phase=None;self._station_id=None;self._exit_budget=None;self._charge_check=None
         if needs_charge:self.runner.schedule_action(0,20,self._start_charge)
+        else:self.runner.schedule_action(0,20,lambda world,at,runner:None)
     def _charger(self,cell,at):
         stations={f.id:0.0 for f in self.clock.flow.map.facilities if f.type=='CHARGING'}
         choice=choose_charger_route(self.clock.flow.map,cell,self.clock.meters[self.robot].battery,self.config,start_time=at,estimated_waits=stations)
@@ -53,6 +51,23 @@ class SingleOrderDispatcher:
         c=self.config
         return build_trajectory(path,cell_size=self.clock.flow.map.cell_size_meters,acceleration=c.acceleration,
             deceleration=c.deceleration,max_speed=c.max_speed,direction_change_time=c.direction_change_time,start_time=start)
+    def _schedule_wait_charge(self,at,deadline,state):
+        if deadline<=at or self._charge_check is not None:return
+        meter=self.clock.meters[self.robot];idle=self.config.idle_power
+        if idle<=0:return
+        pos=self.clock.table.get(self.robot).trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
+        cell=(int(pos[0]//size),int(pos[1]//size))
+        charge_wh=self._charger(cell,at)
+        trigger=max(self.config.charge_low*meter.battery.capacity_wh,self.floors[self.robot]+charge_wh+0.001)
+        if meter.battery.remaining_wh<=trigger+1e-9:
+            self._start_charge(self.clock,at,self.runner);return
+        when=at+(meter.battery.remaining_wh-trigger)*3600/idle
+        if when>=deadline:return
+        def check(world,time,runner):
+            self._charge_check=None
+            if world.flow.records[self.cargo_id].state==state and self._charging_phase is None and self.robot not in runner.members:
+                self._start_charge(world,time,runner)
+        self._charge_check=self.runner.schedule_action(when,20,check)
     def _start_charge(self,world,at,runner):
         if self._charging_phase is not None:raise ValueError('charging task already active')
         size=world.flow.map.cell_size_meters;pos=world.table.get(self.robot).trajectory.position_at(at)
@@ -99,6 +114,8 @@ class SingleOrderDispatcher:
         if self.robot in runner.members:return
         source=next(f for f in world.flow.map.facilities if f.id==cargo.inbound_port)
         outlet=next(f for f in world.flow.map.facilities if f.id==cargo.outbound_port)
+        if cargo.state=='NOT_ARRIVED':
+            self._schedule_wait_charge(at,cargo.arrival_time,'NOT_ARRIVED');return
         if cargo.state=='AT_INBOUND' and cargo.pending_robot is None and cargo.pending_inbound_robot is None:
             if charge_required(meter.battery,c.charge_low):raise ValueError('charging is required before dispatch')
             direct=at>=cargo.release_time
@@ -140,15 +157,18 @@ class SingleOrderDispatcher:
             runner.add(OperationExecution(self.tx,self.cargo_id,self.robot,minimums=self.floors,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True))
         elif cargo.state=='STORED' and meter.state=='IDLE':
             if at<cargo.release_time:
-                charger=self._charger(cargo.cell,at)
-                remaining=meter.preview_at(cargo.release_time,minimum_remaining_wh=self.floors[self.robot]+charger)
-                if charge_required(remaining,c.charge_low):raise ValueError('charging is required before release')
-                return
+                self._schedule_wait_charge(at,cargo.release_time,'STORED');return
             if charge_required(meter.battery,c.charge_low):raise ValueError('charging is required before outbound')
             path=for_task(world.flow.map,cargo.cell,(outlet.row,outlet.col),loaded=True,inventory=set(world.flow.inventory),allowed_facilities=frozenset({outlet.id}),handling_cargo_cell=cargo.cell).path()
             if path is None:raise ValueError('stored outbound route unavailable')
             move=self._build(path,at+c.lift_time);trajectory=Trajectory(move.segments,move.initial,at)
             self._charge_budget=self._charger((outlet.row,outlet.col),move.end_time+c.drop_time)
+            size=world.flow.map.cell_size_meters;current=world.table.get(self.robot).trajectory.position_at(at)
+            origin=((cargo.cell[0]+.5)*size,(cargo.cell[1]+.5)*size)
+            if current!=origin:
+                bound=energy_for(max(c.loaded_power,c.idle_power),trajectory.end_time-at)+energy_for(c.lift_drop_power,c.lift_time+c.drop_time)
+                self.tx.plan_empty_trip(self.robot,cargo.cell,at,to_charger_wh=bound+self._charge_budget,waiting_wh=0,charger_reachable=True)
+                runner.add(MotionExecution(world,self.robot,minimums=self.floors));return
             self.tx.begin_outbound_lift(self.cargo_id,self.robot,at,trajectory=trajectory,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,self.cargo_id,self.robot,minimums=self.floors,to_charger_wh=self._charge_budget,waiting_wh=0,charger_reachable=True))
         elif cargo.state=='CARRIED_OUTBOUND' and meter.state=='IDLE':
