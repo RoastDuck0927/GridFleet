@@ -291,3 +291,27 @@ class NoRelocationTests(unittest.TestCase):
         self.assertEqual(f.records['a'].state,'CARRIED_OUTBOUND')
         self.assertEqual(f.carriers['r'],'a');self.assertIsNone(f.records['a'].reserved_cell)
         f.validate()
+
+class SimultaneousInboundReservationTests(unittest.TestCase):
+    def test_two_arrivals_keep_distinct_reserved_cells_and_revalidate_drops(self):
+        from gridfleet.map import WarehouseMap
+        m=WarehouseMap.from_dict({'schemaVersion':1,'rows':3,'cols':6,'cellSizeMeters':1,
+            'grid':['IAAAIO','ASSSSA','AACAAA'],
+            'facilities':[{'id':'i1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'i2','row':0,'col':4,'type':'INBOUND'},
+                          {'id':'o','row':0,'col':5,'type':'OUTBOUND'},
+                          {'id':'c','row':2,'col':2,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'i1'),Inbound('b',0,'i2')),
+                      (Outbound('a',100,'o'),Outbound('b',200,'o')),())
+        flow=CargoFlow(m,work,(),validate_temporal(m,()))
+        flow.arrive('a',0);flow.arrive('b',0)
+        flow.admit('i1',0);flow.admit('i2',0)
+        a=flow.reserve('a',0);b=flow.reserve('b',0)
+        self.assertIsNotNone(a.cell);self.assertIsNotNone(b.cell);self.assertNotEqual(a.cell,b.cell)
+        self.assertEqual(flow.reservations,{a.cell:'a',b.cell:'b'})
+        flow.lift_inbound('a','r1',0);flow.lift_inbound('b','r2',0)
+        self.assertEqual(flow.carriers,{'r1':'a','r2':'b'})
+        flow.store('a',1);self.assertEqual(flow.records['b'].reserved_cell,b.cell)
+        flow.store('b',1)
+        self.assertEqual(flow.inventory,{a.cell:'a',b.cell:'b'});self.assertEqual(flow.reservations,{})
+        flow.validate()
