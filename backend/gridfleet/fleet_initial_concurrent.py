@@ -9,6 +9,7 @@ from gridfleet.dstar import for_task
 from gridfleet.energy import energy_for,trajectory_energy,charge_required
 from gridfleet.fleet_charging import FleetChargingRunner
 from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
+from gridfleet.initialize import InitializedWorld
 from gridfleet.motion import Trajectory
 from gridfleet.motion_execution import MotionExecution
 from gridfleet.operation_execution import OperationExecution
@@ -18,11 +19,28 @@ from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
 
 class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def __init__(self,initialized):
+        if not isinstance(initialized,InitializedWorld):raise ValueError('optimized initialized world required')
         low={r for r,m in initialized.clock.meters.items() if charge_required(m.battery,m.config.charge_low)}
-        if low and low!=set(initialized.clock.meters):
-            raise ValueError('mixed initial charge levels are not yet supported by this runner')
         super().__init__(initialized,allow_low_soc=bool(low))
-        self.claims={};self.protected={};self.task_intervals=[];self.charge_pending=set(low);self.charge_runner=None
+        self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
+        # If an otherwise charged idle vehicle cannot safely wait for the
+        # initial charging queue, include it in the queue before time advances.
+        if low:
+            from gridfleet.motion import MotionProfile
+            c=self.config;size=self.clock.flow.map.cell_size_meters
+            step=MotionProfile.build(size,c.acceleration,c.deceleration,c.max_speed).duration+c.direction_change_time
+            service=2*self.clock.flow.map.rows*self.clock.flow.map.cols*step+c.charge_target*c.battery_capacity_wh/c.charging_power*3600
+            while True:
+                added=set()
+                for robot in self.robots:
+                    if robot in low:continue
+                    start=self._cell(robot,0);route=self._charger_route(robot,start,0,self._other_occupied(robot,0))
+                    if route is None:raise ValueError('idle robot has no safe charger route before fleet charging')
+                    floor=max(c.charge_low*c.battery_capacity_wh,c.energy_reserve*c.battery_capacity_wh+route[0]+.001)
+                    if self.clock.meters[robot].battery.remaining_wh<floor+energy_for(c.idle_power,service*len(low)):added.add(robot)
+                if not added:break
+                low.update(added)
+        self.charge_pending=set(low)
         self.runner.add_floor_provider(self._refresh_idle_energy)
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
     def _position_cell(self,robot,at):
@@ -80,8 +98,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         c=self.config;floors={}
         queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
         for robot in self.robots:
-            if robot in self.charge_pending:
-                if self.charge_runner is None or self.charge_runner.phase[robot]!='DONE':continue
+            if self.charge_pending:
+                if self.charge_runner is None or (robot in self.charge_pending and self.charge_runner.phase[robot]!='DONE'):continue
                 start=self._cell(robot,at);blocked=set();size=world.flow.map.cell_size_meters
                 stations={s.cell for s in self.charge_runner.coordinator.stations.values()}
                 for other in self.robots:
