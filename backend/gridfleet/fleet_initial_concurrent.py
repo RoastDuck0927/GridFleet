@@ -24,6 +24,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         super().__init__(initialized,allow_low_soc=bool(low))
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
         self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
+        self._reposition_states=set();self._reposition_attempts=0
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
         if low:
@@ -47,11 +48,11 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.runner._base_minimums={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in self.clock.meters.items()}
         try:self.runner.add_floor_provider(self._refresh_idle_energy)
         except ValueError as exc:
-            if low or str(exc)!='idle robot has no protected charger route' or not self._initial_clearance():raise
+            if low or str(exc)!='idle robot has no protected charger route' or not self._clear_idle_blocker():raise
             self.runner.add_floor_provider(self._refresh_idle_energy)
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
-    def _initial_clearance(self):
-        """Bounded empty-vehicle reposition when an idle car blocks charging.
+    def _clear_idle_blocker(self):
+        """Bounded empty-vehicle reposition from a fully idle fleet.
 
         Every other car must safely wait and have a protected post-move charger
         route; this is not a general deadlock detector or completeness proof.
@@ -60,6 +61,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         from gridfleet.reservations import ReservationConflict
         c=self.config;world=self.clock;table=world.table;at=world.flow.time;size=world.flow.map.cell_size_meters
         positions={r:self._cell(r,at) for r in self.robots}
+        if self._reposition_attempts>=c.max_local_recovery_attempts:return False
+        state=tuple(positions[r] for r in self.robots);self._reposition_states.add(state)
         queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
         for robot in self.robots:
             start=positions[robot];others={cell for r,cell in positions.items() if r!=robot}
@@ -67,6 +70,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 if k in 'AS' and (r,col)!=start and (r,col) not in others and abs(r-start[0])+abs(col-start[1])<=c.initial_avoid_radius),
                 key=lambda cell:(abs(cell[0]-start[0])+abs(cell[1]-start[1]),cell))
             for target in candidates[:c.max_local_recovery_attempts]:
+                next_state=tuple(target if r==robot else positions[r] for r in self.robots)
+                if next_state in self._reposition_states:continue
                 allowed=frozenset(f.id for f in world.flow.map.facilities if (f.row,f.col)==start)
                 planner=for_task(world.flow.map,start,target,loaded=False,inventory=set(world.flow.inventory),allowed_facilities=allowed)
                 planner.update_blocked(add=others);path=planner.path()
@@ -89,6 +94,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     if isinstance(exc,ValueError):continue
                     raise
                 self.paths[robot].append(plan.trajectory);self.repositions.append((at,robot,start,target))
+                self._reposition_states.add(next_state);self._reposition_attempts+=1
                 self.recovery_active=True;self.runner.add(MotionExecution(world,robot,minimums=self.runner.minimums))
                 return True
         return False
@@ -320,7 +326,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             proposal,arrival,pickup,budget,protected,bound=offers[(robot,cid)]
             plan=self.tx.commit_outbound_trip(proposal,at)
             self.claims[robot]=(cid,arrival,pickup,budget);self.protected[robot]=(protected,budget)
-            self.assignments.append((at,robot,cid));self.paths[robot].append(plan.trajectory);self._recovery_attempted.clear()
+            self.assignments.append((at,robot,cid));self.paths[robot].append(plan.trajectory);self._recovery_attempted.clear();self._reposition_states.clear();self._reposition_attempts=0
             self.task_intervals.append((cid,robot,at,arrival,pickup,plan.trajectory.end_time))
             runner.add(MotionExecution(world,robot,minimums=runner.minimums,end_at=arrival))
         remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]
@@ -338,5 +344,6 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if candidates:
                 self._recovery_attempted.update(candidates);self.charge_pending.update(candidates)
                 runner.schedule_action(at,20,lambda current,when,shared:None);return
+            if self._clear_idle_blocker():return
             self._clear_watches(runner)
-            runner.engine.stall('no safe concurrent task; charging, blocker or protected-route recovery unavailable')
+            runner.engine.stall('no safe concurrent task; bounded charging and blocker recovery exhausted')

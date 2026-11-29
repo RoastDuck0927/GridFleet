@@ -1187,3 +1187,42 @@ class InitialIdleBlockerRecoveryTests(unittest.TestCase):
         self.assertEqual({r:initial.clock.table.get(r) for r in initial.meters},plans)
         self.assertEqual(initial.meters[robot].battery,energy);self.assertEqual(initial.flow.time,0)
         initial.flow.validate()
+
+class RuntimeIdleBlockerRecoveryTests(unittest.TestCase):
+    def make(self,seed):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',0,'out2'),Outbound('c',0,'out1'),Outbound('d',0,'out2')),('a','b','c','d'))
+        return initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=4,seed=seed)))
+    def test_runtime_clearance_resolves_stalled_four_vehicle_run(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        initial=self.make(0);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(any(at>0 for at,_,_,_ in dispatcher.repositions))
+        self.assertTrue(all(c.state=='DEPARTED' and c.outbound_started>=c.release_time for c in initial.flow.records.values()))
+        histories={r:Trajectory(tuple(s for path in dispatcher.paths[r] for s in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots}
+        for index,robot in enumerate(dispatcher.robots):
+            for other in dispatcher.robots[index+1:]:self.assertFalse(analytic_collision(histories[robot],histories[other],.475,.475))
+        for cid,robot,_,_,pickup,end in dispatcher.task_intervals:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
+        initial.flow.validate();self.assertEqual(initial.flow.outbound_claims,{})
+    def test_unresolved_run_has_bounded_recovery_and_preserves_inventory(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        initial=self.make(1);original={x.cargo_id:x.cell for x in initial.layout.stocks}
+        dispatcher=FleetInitialConcurrentDispatcher(initial);self.assertEqual(dispatcher.run(),'STALLED')
+        self.assertLessEqual(dispatcher._reposition_attempts,initial.scenario.config.max_local_recovery_attempts)
+        self.assertIn('bounded',dispatcher.runner.engine.failure)
+        history={item.cargo_id:item.cell for item in initial.inventory_timeline.intervals}
+        self.assertEqual(history,original);initial.flow.validate()
