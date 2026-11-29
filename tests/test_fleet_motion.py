@@ -44,3 +44,33 @@ class FleetMotionTests(unittest.TestCase):
         with self.assertRaises(ValueError):execution.run()
         self.assertEqual(clock.flow.time,0);self.assertEqual(clock.meters['r1'].battery.remaining_wh,500)
         self.assertEqual(clock.meters['r2'].battery.remaining_wh,500)
+
+class SharedExecutionTests(unittest.TestCase):
+    def test_lift_continues_to_motion_while_another_vehicle_moves(self):
+        from gridfleet.dstar import for_task
+        from gridfleet.motion import Trajectory
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.workload import Inbound,Outbound
+        from gridfleet.world_transactions import WorldTransactions
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',100,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()));flow.arrive('a',0);flow.admit('in',0);cell=flow.reserve('a',0).cell
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start=0):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1,start_time=start)
+        table.commit('r1',build([(0,0)]));table.commit('r2',build([(2,1)]))
+        p2=table.replace_at_stop('r2',build([(2,1),(2,2),(2,3),(2,4)]),0)
+        meters={r:EnergyMeter(Battery(500,500),conf,robot_id=r) for r in ('r1','r2')}
+        clock=WorldClock(flow,table,meters,InventoryTimeline(MAP));tx=WorldTransactions(clock)
+        path=for_task(MAP,(0,0),cell,loaded=True,inventory=set(),allowed_facilities=frozenset({'in'})).path()
+        move=build(path,conf.lift_time);future=Trajectory(move.segments,move.initial,0)
+        plan=tx.begin_inbound_lift('a','r1',0,trajectory=future,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        floors={'r1':30,'r2':30}
+        operation=OperationExecution(tx,'a','r1',minimums=floors,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        motion=MotionExecution(clock,'r2',minimums=floors)
+        execution=SharedExecution(clock,[operation,motion],minimums=floors,continue_after_lift=True)
+        end=execution.run()
+        self.assertEqual(end,max(plan.trajectory.end_time,p2.trajectory.end_time))
+        self.assertEqual(flow.carriers,{'r1':'a'});self.assertIsNone(flow.inbound_active['in'])
+        self.assertEqual(plan.trajectory.position_at(end),((cell[0]+.5),(cell[1]+.5)))
+        self.assertEqual(execution.engine.status,'COMPLETED')

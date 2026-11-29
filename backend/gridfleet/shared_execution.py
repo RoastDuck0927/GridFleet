@@ -1,0 +1,37 @@
+"""One event clock for pre-checked vehicle motion and cargo operations."""
+from gridfleet.events import EventEngine
+from gridfleet.motion_execution import MotionExecution
+from gridfleet.operation_execution import OperationExecution
+from gridfleet.world_clock import WorldClock
+
+class SharedExecution:
+    def __init__(self,clock: WorldClock,executions,*,minimums: dict[str,float],continue_after_lift=False):
+        if not isinstance(clock,WorldClock) or not isinstance(executions,(tuple,list)) or not executions:
+            raise ValueError('world clock and execution list required')
+        if type(continue_after_lift) is not bool or not isinstance(minimums,dict) or set(minimums)!=set(clock.meters):
+            raise ValueError('invalid continuation or energy floors')
+        self.clock=clock;self.minimums=dict(minimums);self.continue_after_lift=continue_after_lift
+        self.members={};self.engine=EventEngine(self._handle,advance=self._advance);self.engine.time=clock.flow.time
+        for member in executions:self._add(member)
+    def _add(self,member):
+        if not isinstance(member,(MotionExecution,OperationExecution)) or member.clock is not self.clock or member.minimums!=self.minimums or member.engine.status!='CREATED' or member.engine.time!=self.engine.time or member.robot in self.members:
+            raise ValueError('execution must be fresh, synchronized and unique per robot')
+        self.members[member.robot]=member;self.engine.set_version(member.robot,member.version)
+        for event in sorted(member.engine._queue):
+            self.engine.schedule(event.time,event.priority,event.kind,entity=member.robot,version=member.version)
+    def _advance(self,before,after):
+        for member in self.members.values():
+            if isinstance(member,MotionExecution):member._current()
+        self.clock.advance(before,after,minimums=self.minimums)
+    def _handle(self,event,engine):
+        member=self.members[event.entity];member._handle(event,engine)
+        if isinstance(member,OperationExecution):
+            del self.members[event.entity]
+            if self.continue_after_lift and event.kind in ('INBOUND_LIFT','OUTBOUND_LIFT','CROSSDOCK_LIFT'):
+                self._add(MotionExecution(self.clock,event.entity,minimums=self.minimums))
+    def run(self):
+        if self.engine.status=='CREATED':self.engine.start()
+        if self.engine.status!='RUNNING':raise ValueError('shared execution is not running')
+        while self.engine.next_time is not None:self.engine.step()
+        self.engine.finish(all_terminal=True)
+        return self.clock.flow.time
