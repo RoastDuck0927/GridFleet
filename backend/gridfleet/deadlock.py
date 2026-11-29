@@ -149,23 +149,66 @@ class ReservationWaitTracker:
         from gridfleet.reservations import ReservationTable
         if not isinstance(table,ReservationTable) or isinstance(threshold,bool) or not isinstance(threshold,(int,float)) or not isfinite(threshold) or threshold<0:
             raise ValueError('invalid reservation wait tracker')
-        self.table=table;self.threshold=threshold;self._waits={}
+        self.table=table;self.threshold=threshold;self._waits={};self._runner=None;self._callback=None
+        self._timer_versions={};self._last_report=None
     def observe(self,waiter,conflict,*,at):
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at!=self.table.now:
             raise ValueError('observation must use the reservation clock')
         edge=edge_from_reservation_conflict(waiter,conflict,since=at)
         if not current_reservation_edges((edge,),self.table):raise ValueError('reservation conflict is stale or already released')
+        if self._runner is not None:
+            key='deadlock-wait:'+waiter
+            if self._runner.engine.status not in ('CREATED','RUNNING','PAUSED'):raise ValueError('shared runner is no longer active')
+            if key in self._runner.clock.meters or (waiter not in self._timer_versions and key in self._runner.engine.versions):
+                raise ValueError('deadlock timer namespace already in use')
         previous=self._waits.get(waiter)
         if (previous is not None and previous[1]==conflict.cell and previous[0].holder==edge.holder
                 and previous[0].holder_version==edge.holder_version and previous[0].waiter_version==edge.waiter_version):
             edge=WaitEdge(waiter,edge.holder,previous[0].since,edge.expected_release,edge.holder_version,edge.waiter_version)
+        changed=previous is None or previous!=(edge,conflict.cell)
         self._waits[waiter]=(edge,conflict.cell)
+        if changed:
+            self._last_report=None;self._schedule(waiter,edge)
         return edge
+    def _invalidate(self,waiter):
+        if self._runner is not None and waiter in self._timer_versions:
+            version=self._timer_versions[waiter]+1;self._timer_versions[waiter]=version
+            self._runner.engine.set_version('deadlock-wait:'+waiter,version)
+    def _schedule(self,waiter,edge):
+        if self._runner is None:return
+        key='deadlock-wait:'+waiter
+        if waiter not in self._timer_versions and key in self._runner.engine.versions:
+            raise ValueError('deadlock timer namespace already in use')
+        version=self._timer_versions.get(waiter,0)+1;self._timer_versions[waiter]=version
+        self._runner.engine.set_version(key,version)
+        when=max(self.table.now,edge.since+self.threshold)
+        def check(world,at,shared):
+            active=self.edges();cycles=find_cycles(active,now=at,threshold=self.threshold)
+            signature=(cycles,active)
+            if cycles and signature!=self._last_report:
+                self._last_report=signature;self._callback(world,at,shared,cycles)
+        self._runner.schedule_action(when,20,check,entity=key,version=version)
+    def bind_runner(self,runner,callback):
+        from gridfleet.shared_execution import SharedExecution
+        if (self._runner is not None or not isinstance(runner,SharedExecution) or runner.clock.table is not self.table
+                or runner.engine.status not in ('CREATED','RUNNING','PAUSED') or not callable(callback)
+                or getattr(runner,'_reservation_wait_tracker',None) is not None):
+            raise ValueError('invalid shared runner or wait tracker binding')
+        if runner.engine.time!=self.table.now or runner.clock.flow.time!=self.table.now:
+            raise ValueError('shared runner and reservation clocks differ')
+        self.edges()
+        for waiter in self._waits:
+            key='deadlock-wait:'+waiter
+            if key in runner.clock.meters or key in runner.engine.versions:raise ValueError('deadlock timer namespace already in use')
+        self._runner=runner;self._callback=callback;runner._reservation_wait_tracker=self
+        runner.add_batch_finalizer(lambda world,at,shared:self.edges())
+        for waiter,(edge,_) in tuple(self._waits.items()):self._schedule(waiter,edge)
     def clear(self,waiter):
-        self._waits.pop(waiter,None)
+        if self._waits.pop(waiter,None) is not None:self._invalidate(waiter);self._last_report=None
     def edges(self):
         for waiter,(edge,_) in tuple(self._waits.items()):
-            if not current_reservation_edges((edge,),self.table):del self._waits[waiter]
+            if not current_reservation_edges((edge,),self.table):
+                del self._waits[waiter];self._invalidate(waiter);self._last_report=None
         return tuple(self._waits[r][0] for r in sorted(self._waits))
     def cycles(self):
         return find_cycles(self.edges(),now=self.table.now,threshold=self.threshold)

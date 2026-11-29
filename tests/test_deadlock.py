@@ -141,3 +141,56 @@ class RealReservationWaitTrackerTests(unittest.TestCase):
         table.replace_at_stop('b',path([(1,2),(2,2)]),0);tracker=ReservationWaitTracker(table)
         with self.assertRaisesRegex(ValueError,'stale'):tracker.observe('a',failure.exception,at=0)
         self.assertEqual(tracker.edges(),())
+
+class EventDrivenWaitTrackerTests(unittest.TestCase):
+    def prepare(self):
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.deadlock import ReservationWaitTracker
+        from gridfleet.energy import Battery,EnergyMeter
+        from gridfleet.flow import CargoFlow
+        from gridfleet.inventory_time import InventoryTimeline
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.storage import validate_temporal
+        from gridfleet.workload import Workload
+        from gridfleet.world_clock import WorldClock
+        from test_fleet_motion import MAP
+        c=ScenarioConfig();flow=CargoFlow(MAP,Workload((),(),()),(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.475,half_col=.475,time_buffer=.01,warehouse_map=MAP)
+        def path(cells,start=0):return build_trajectory(cells,cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,start_time=start)
+        table.commit('a',path([(1,1)]));table.commit('b',path([(1,2)]))
+        meters={r:EnergyMeter(Battery(500,500),c,robot_id=r) for r in ('a','b')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(MAP));shared=SharedExecution(world,[],minimums={'a':25,'b':25})
+        tracker=ReservationWaitTracker(table);reports=[]
+        tracker.bind_runner(shared,lambda world,at,runner,cycles:reports.append((at,cycles)))
+        with self.assertRaises(ReservationConflict) as a:table.propose_at_stop('a',path([(1,1),(1,2)]),0)
+        with self.assertRaises(ReservationConflict) as b:table.propose_at_stop('b',path([(1,2),(1,1)]),0)
+        tracker.observe('a',a.exception,at=0);tracker.observe('b',b.exception,at=0)
+        return world,shared,tracker,reports,path
+    def test_real_shared_clock_reports_persistent_cycle_once(self):
+        world,shared,tracker,reports,path=self.prepare();shared.run()
+        self.assertEqual(reports,[(10,(('a','b'),))]);self.assertEqual(world.flow.time,10)
+        self.assertLess(world.meters['a'].battery.remaining_wh,500)
+    def test_replanning_before_deadline_cancels_stale_cycle_timer(self):
+        from gridfleet.dstar import for_task
+        from gridfleet.energy import trajectory_energy
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.world_transactions import WorldTransactions
+        world,shared,tracker,reports,path=self.prepare();c=world.meters['b'].config
+        def clear(current,at,runner):
+            charge_path=for_task(current.flow.map,(2,2),(2,0),loaded=False,inventory=set(),allowed_facilities=frozenset({'charge'})).path()
+            charge=trajectory_energy(path(charge_path,at),move_power_w=c.empty_power,idle_power_w=c.idle_power)
+            WorldTransactions(current).plan_empty_trip('b',(2,2),at,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+            runner.add(MotionExecution(current,'b',minimums=runner.minimums))
+        shared.schedule_action(5,0,clear);shared.run()
+        self.assertEqual(reports,[]);self.assertEqual(tracker.edges(),())
+        self.assertLess(world.flow.time,10);self.assertEqual(world.table.get('b').trajectory.position_at(world.flow.time),(2.5,2.5))
+    def test_finished_runner_rejects_new_observation_without_mutation(self):
+        from gridfleet.reservations import ReservationConflict
+        world,shared,tracker,reports,path=self.prepare();shared.run();before=tracker.edges()
+        with self.assertRaises(ReservationConflict) as failure:
+            world.table.propose_at_stop('a',path([(1,1),(1,2)],world.flow.time),world.flow.time)
+        with self.assertRaisesRegex(ValueError,'no longer active'):
+            tracker.observe('a',failure.exception,at=world.flow.time)
+        self.assertEqual(tracker.edges(),before)
