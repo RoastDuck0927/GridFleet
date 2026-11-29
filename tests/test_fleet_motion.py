@@ -1266,3 +1266,30 @@ class FutureEventStagnationTests(unittest.TestCase):
         engine.set_version('stale-test',2)
         self.assertEqual(dispatcher.run(),'STALLED');self.assertEqual(called,[])
         self.assertLess(initial.flow.time,100);self.assertEqual(initial.flow.records['a'].state,'STORED')
+    def test_ten_four_vehicle_seeds_keep_continuous_safety(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        statuses=set()
+        for seed in range(10):
+            with self.subTest(seed=seed):
+                initial=RuntimeIdleBlockerRecoveryTests().make(seed);dispatcher=FleetInitialConcurrentDispatcher(initial)
+                status=dispatcher.run();self.assertIn(status,('COMPLETED','STALLED'));statuses.add(status)
+                self.assertTrue(all(item.state!='DEPARTED' or item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+                self.assertEqual({x.cargo_id:x.cell for x in initial.inventory_timeline.intervals},{x.cargo_id:x.cell for x in initial.layout.stocks})
+                histories={}
+                for robot in dispatcher.robots:
+                    paths=dispatcher.paths[robot]+([] if dispatcher.charge_runner is None else dispatcher.charge_runner.paths.get(robot,[]))
+                    paths=sorted(paths,key=lambda path:path.start_time)
+                    for previous,current in zip(paths,paths[1:]):self.assertEqual(previous.position_at(previous.end_time),current.initial)
+                    histories[robot]=Trajectory(tuple(s for path in paths for s in path.segments),dispatcher.initial_positions[robot],0)
+                for index,robot in enumerate(dispatcher.robots):
+                    for other in dispatcher.robots[index+1:]:
+                        self.assertFalse(analytic_collision(histories[robot],histories[other],.475,.475))
+                for cid,robot,_,_,pickup,end in dispatcher.task_intervals:
+                    for pallet in initial.inventory_timeline.intervals:
+                        if pallet.cargo_id!=cid:
+                            self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
+                self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.meters.values()))
+                initial.flow.validate()
+        self.assertEqual(statuses,{'COMPLETED','STALLED'})
