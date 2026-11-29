@@ -277,3 +277,32 @@ class AutomaticFleetChargingTests(unittest.TestCase):
         a,b=runner.sessions;self.assertLess(max(a[2],b[2]),min(a[3],b[3]))
         histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.4,.4))
+    def test_safe_early_stop_invalidates_old_charge_completion(self):
+        from gridfleet.fleet_charging import FleetChargingRunner
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        meter=EnergyMeter(Battery(500,100),conf,robot_id='r');world=WorldClock(flow,table,{'r':meter},InventoryTimeline(OPEN_MAP))
+        fleet=FleetChargingRunner(world,['r'])
+        budget=dict(task_wh=0,to_charger_wh=1,waiting_wh=0,reserve_fraction=.05,charger_reachable=True)
+        def interrupt(current,at,runner):fleet.coordinator.stop('r',at,exit_budget=budget)
+        fleet.runner.schedule_action(500,0,interrupt)
+        self.assertEqual(fleet.run(),'COMPLETED');self.assertEqual(len(fleet.sessions),1)
+        self.assertAlmostEqual(fleet.sessions[0][3],500);self.assertLess(fleet.sessions[0][5],450)
+        self.assertLess(world.flow.time,1000);self.assertEqual(flow.charging_robots,{})
+    def test_unsafe_early_stop_keeps_original_charge_event(self):
+        from gridfleet.fleet_charging import FleetChargingRunner
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        meter=EnergyMeter(Battery(500,100),conf,robot_id='r');world=WorldClock(flow,table,{'r':meter},InventoryTimeline(OPEN_MAP))
+        fleet=FleetChargingRunner(world,['r']);seen=[]
+        budget=dict(task_wh=1000,to_charger_wh=1,waiting_wh=0,reserve_fraction=.05,charger_reachable=True)
+        def interrupt(current,at,runner):
+            with self.assertRaises(ValueError):fleet.coordinator.stop('r',at,exit_budget=budget)
+            seen.append(meter.state)
+        fleet.runner.schedule_action(100,0,interrupt)
+        self.assertEqual(fleet.run(),'COMPLETED');self.assertEqual(seen,['CHARGING'])
+        self.assertAlmostEqual(fleet.sessions[0][5],450);self.assertEqual(flow.charging_robots,{})

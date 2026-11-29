@@ -12,6 +12,7 @@ class ChargingCoordinator:
         if any(not isinstance(station,ChargingStation) or station.id!=sid or station.map!=flow.map for sid,station in stations.items()):
             raise ValueError('invalid charging stations')
         self.flow=flow;self.table=table;self.meters=dict(meters);self.stations=dict(stations)
+        self._scheduled={};self._session_versions={}
 
     def _check(self,robot,at):
         self.flow.validate()
@@ -39,6 +40,10 @@ class ChargingCoordinator:
         meter=self._check(robot,at)
         if meter.state!='CHARGING':raise ValueError('robot is not charging')
         meter.transition('IDLE',at,exit_budget=exit_budget)
+        scheduled=self._scheduled.pop(robot,None)
+        if scheduled is not None:
+            runner,key,version=scheduled;runner.engine.set_version(key,version+1)
+            self._session_versions[robot]=version+1
 
     def release_after_exit(self,robot,station_id,at,*,exit_budget):
         meter=self._check(robot,at);station=self.stations[station_id]
@@ -91,6 +96,9 @@ class ChargingCoordinator:
         if not isinstance(runner,SharedExecution) or runner.clock.flow is not self.flow or runner.clock.table is not self.table or runner.clock.meters.get(robot) is not self.meters.get(robot) or runner.engine.status not in ('CREATED','RUNNING','PAUSED') or runner.engine.time!=at or robot in runner.members:
             raise ValueError('charging requires the synchronized shared runner')
         meter=self._check(robot,at);station=self.stations[station_id]
+        if robot in self._scheduled:raise ValueError('robot already has a scheduled charge session')
+        key='charge-session:'+robot
+        if key in runner.clock.meters or (key in runner.engine.versions and robot not in self._session_versions):raise ValueError('charging event namespace conflict')
         duration=meter.battery.charge_time_to(target_soc,station.power_w)
         if not isinstance(exit_budget,dict) or set(exit_budget)!={'task_wh','to_charger_wh','waiting_wh','reserve_fraction','charger_reachable'}:
             raise ValueError('complete exit energy budget required')
@@ -105,9 +113,13 @@ class ChargingCoordinator:
             if self.flow.charging_robots.get(robot)!=station_id or station.occupant!=robot:
                 self.enter(robot,station_id,at);entered=True
             self.start(robot,station_id,at)
+            version=self._session_versions.get(robot,0)+1
+            runner.engine.set_version(key,version);self._session_versions[robot]=version
+            self._scheduled[robot]=(runner,key,version)
             def finish(world,when,shared):self.stop(robot,when,exit_budget=exit_budget)
-            return runner.schedule_action(at+duration,0,finish)
+            return runner.schedule_action(at+duration,0,finish,entity=key,version=version)
         except Exception:
+            self._scheduled.pop(robot,None)
             if entered:
                 station.occupant=None;self.flow.charging_robots.pop(robot,None)
             meter.battery,meter.time,meter.state,meter.state_since,meter._station,meter._charge_table=old
