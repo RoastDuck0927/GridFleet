@@ -301,3 +301,35 @@ class WorldTransactions:
         except Exception:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise
+
+    def plan_empty_trip(self,robot,target,at,*,to_charger_wh,waiting_wh,charger_reachable):
+        """Find and reserve a real empty-robot path at a safe stop."""
+        from gridfleet.dstar import for_task
+        from gridfleet.motion import build_trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        if not isinstance(target,tuple) or len(target)!=2 or any(type(v) is not int for v in target):raise ValueError('invalid destination')
+        meter=clock.meters[robot];config=meter.config;old=table.get(robot);size=flow.map.cell_size_meters
+        if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or meter.state not in ('IDLE','WAIT') or old is None:
+            raise ValueError('robot is not idle and empty')
+        if table.time_buffer<config.time_safety_buffer or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
+            raise ValueError('reservation safety envelope does not match scenario')
+        pos=old.trajectory.position_at(at)
+        start=(int(pos[0]//size),int(pos[1]//size))
+        center=((start[0]+.5)*size,(start[1]+.5)*size)
+        if any(abs(x-y)>1e-9 for x,y in zip(pos,center)) or abs(old.trajectory.velocity_at(at))>1e-10:
+            raise ValueError('empty trip requires a stopped cell center')
+        allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,target))
+        planner=for_task(flow.map,start,target,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed)
+        path=planner.path()
+        if path is None:raise ValueError('no empty-robot path')
+        trajectory=build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
+                                    max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=at)
+        travel_wh=trajectory_energy(trajectory,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+        if not meter.battery.can_accept(travel_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit empty trip')
+        permitted={(f.row,f.col) for f in flow.map.facilities if f.id in allowed}
+        forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row) if k=='X' or (k in 'IOC' and (r,c) not in permitted)}
+        proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden)
+        return table.commit_proposal(proposal,blocked_cells=forbidden)

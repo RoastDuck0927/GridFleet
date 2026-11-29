@@ -249,3 +249,32 @@ class OperationExecutionTests(unittest.TestCase):
         self.assertEqual(clock.flow.time,0);self.assertEqual(clock.flow.carriers,{'r':'a'})
         self.assertEqual(clock.flow.inventory,{});self.assertIsNotNone(clock.flow.records['a'].pending_drop_until)
         self.assertEqual(execution.engine.status,'FAILED')
+
+class EmptyTripTests(unittest.TestCase):
+    def prepare(self,with_blocker=False):
+        conf=ScenarioConfig();flow=CargoFlow(MAP,Workload((),(),()),(),validate_temporal(MAP,()))
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        stationary=build_trajectory([(1,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r',stationary);meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        meters={'r':meter}
+        if with_blocker:
+            table.commit('blocker',build_trajectory([(0,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+            meters['blocker']=EnergyMeter(Battery(500,500),conf,robot_id='blocker')
+        return WorldClock(flow,table,meters,InventoryTimeline(MAP))
+    def test_real_empty_path_to_inbound_executes_with_events(self):
+        from gridfleet.motion_execution import MotionExecution
+        clock=self.prepare();tx=WorldTransactions(clock)
+        plan=tx.plan_empty_trip('r',(0,0),0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(plan.trajectory.position_at(plan.trajectory.end_time),(0.5,0.5))
+        end=MotionExecution(clock,'r',minimums={'r':30}).run()
+        self.assertEqual(end,plan.trajectory.end_time);self.assertLess(clock.meters['r'].battery.remaining_wh,500)
+    def test_unreachable_charger_keeps_previous_reservation(self):
+        clock=self.prepare();old=clock.table.get('r')
+        with self.assertRaises(ValueError):
+            WorldTransactions(clock).plan_empty_trip('r',(0,0),0,to_charger_wh=5,waiting_wh=0,charger_reachable=False)
+        self.assertEqual(clock.table.get('r'),old);self.assertEqual(clock.flow.time,0)
+    def test_traffic_conflict_keeps_previous_reservation(self):
+        clock=self.prepare(with_blocker=True);old=clock.table.get('r')
+        with self.assertRaises(ValueError):
+            WorldTransactions(clock).plan_empty_trip('r',(0,0),0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.table.get('r'),old)
