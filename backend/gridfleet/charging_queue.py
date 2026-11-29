@@ -76,3 +76,58 @@ class ChargingQueue:
             if station.occupant==robot:station.occupant=None
             flow.charging_robots.pop(robot,None);flow.charging_requests[robot]=station_id;self.grants[station_id]=robot;flow.charging_grant_versions[station_id]=version
             raise
+
+    def waiting_minimums(self,at,base):
+        """Conservatively retain energy for each requested vehicle to reach its station.
+
+        Actual queue waiting consumes energy in the shared clock; an advance
+        that would cross this floor is rejected instead of stranding a vehicle.
+        """
+        from gridfleet.dstar import for_task
+        from gridfleet.energy import energy_for,trajectory_energy
+        from gridfleet.motion import build_trajectory
+        from gridfleet.occupancy import coverage
+        clock=self.tx.clock;clock._check_clocks(at);clock.flow.validate()
+        if not isinstance(base,dict) or set(base)!=set(clock.meters):raise ValueError('energy floor required for every robot')
+        result=dict(base);size=clock.flow.map.cell_size_meters
+        for robot,station_id in clock.flow.charging_requests.items():
+            meter=clock.meters[robot];config=meter.config;plan=clock.table.get(robot)
+            reserve=config.energy_reserve*meter.battery.capacity_wh
+            if clock.flow.charging_grants.get(station_id)==robot:
+                seconds=max(0,plan.trajectory.end_time-at)
+                needed=energy_for(max(config.empty_power,config.idle_power),seconds)
+            else:
+                position=plan.trajectory.position_at(at);start=(int(position[0]//size),int(position[1]//size))
+                center=((start[0]+.5)*size,(start[1]+.5)*size)
+                if position!=center or abs(plan.trajectory.velocity_at(at))>1e-10:raise ValueError('waiting charging robot must be stopped')
+                station=self.coordinator.stations[station_id];goal=station.cell
+                allowed=frozenset(f.id for f in clock.flow.map.facilities if (f.row,f.col) in (start,goal))
+                planner=for_task(clock.flow.map,start,goal,loaded=False,inventory=set(clock.flow.inventory),allowed_facilities=allowed)
+                blocked=set()
+                for other in clock.table.robot_ids()-{robot}:
+                    other_plan=clock.table.get(other)
+                    if abs(other_plan.trajectory.velocity_at(at))<=1e-10:
+                        blocked.update(item.cell for item in other_plan.intervals if item.start<=at<item.end and item.cell!=goal)
+                planner.update_blocked(add=blocked);path=planner.path()
+                if path is None:raise ValueError('waiting robot has no safe path to its requested charger')
+                trajectory=build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
+                    max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=at)
+                footprint=coverage(trajectory,clock.flow.map.rows,clock.flow.map.cols,cell_size=size,
+                    half_row=config.robot_length/2+config.safety_margin,half_col=config.robot_width/2+config.safety_margin,time_buffer=config.time_safety_buffer)
+                if any(item.cell in blocked for item in footprint):raise ValueError('waiting charger path intersects a stationary vehicle')
+                needed=trajectory_energy(trajectory,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+            result[robot]=max(result[robot],reserve+needed)
+            if meter.battery.remaining_wh<result[robot]:raise ValueError('waiting robot cannot safely reach charger')
+        return result
+
+    def bind_runner(self,runner,*,base_minimums):
+        """Keep queue safety floors synchronized at every shared event batch."""
+        from gridfleet.shared_execution import SharedExecution
+        if not isinstance(runner,SharedExecution) or runner.clock is not self.tx.clock or runner.engine.status!='CREATED':
+            raise ValueError('fresh shared runner for this charging world required')
+        if getattr(runner,'_charging_queue',None) is not None:raise ValueError('runner already has a charging queue')
+        base=dict(base_minimums)
+        current=self.waiting_minimums(runner.engine.time,base)
+        runner.minimums.update(current);runner._charging_queue=self
+        def refresh(world,at,shared):shared.minimums.update(self.waiting_minimums(at,base))
+        runner.add_batch_finalizer(refresh)

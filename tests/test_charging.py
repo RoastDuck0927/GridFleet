@@ -141,9 +141,11 @@ class RealChargingQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):tx.plan_empty_trip('r1',(2,0),0,to_charger_wh=0,waiting_wh=0,charger_reachable=True,charging_request_station='charge')
         with self.assertRaises(ValueError):queue.grant_next('charge',0)
         with self.assertRaises(ValueError):queue.cancel_waiting('r1','charge',0)
-        MotionExecution(world,'r1',minimums={'r1':25,'r2':25}).run();queue.arrive('r1','charge',world.flow.time)
+        motion=MotionExecution(world,'r1',minimums={'r1':25,'r2':25});runner=SharedExecution(world,[motion],minimums={'r1':25,'r2':25})
+        queue.bind_runner(runner,base_minimums={'r1':25,'r2':25});runner.run();queue.arrive('r1','charge',world.flow.time)
         self.assertEqual(station.occupant,'r1');self.assertEqual(tuple(queue.queues['charge']),('r2',))
         runner=SharedExecution(world,[],minimums={'r1':25,'r2':25})
+        queue.bind_runner(runner,base_minimums={'r1':25,'r2':25})
         budget=dict(task_wh=0,to_charger_wh=1,waiting_wh=0,reserve_fraction=.05,charger_reachable=True)
         coordinator.start('r1','charge',world.flow.time)
         # The real power ledger and shared clock determine charge completion.
@@ -154,10 +156,12 @@ class RealChargingQueueTests(unittest.TestCase):
         plan,clearance=coordinator.plan_exit('r1','charge',(1,0),world.flow.time,exit_budget=budget)
         exit_motion=MotionExecution(world,'r1',minimums={'r1':25,'r2':25})
         runner=SharedExecution(world,[exit_motion],minimums={'r1':25,'r2':25})
+        queue.bind_runner(runner,base_minimums={'r1':25,'r2':25})
         runner.schedule_action(clearance,0,lambda current,when,shared:coordinator.release_after_exit('r1','charge',when,exit_budget=budget))
         runner.run();self.assertIsNone(station.occupant)
         robot,plan2=queue.grant_next('charge',world.flow.time);self.assertEqual(robot,'r2')
-        MotionExecution(world,'r2',minimums={'r1':25,'r2':25}).run();queue.arrive('r2','charge',world.flow.time)
+        motion=MotionExecution(world,'r2',minimums={'r1':25,'r2':25});runner=SharedExecution(world,[motion],minimums={'r1':25,'r2':25})
+        queue.bind_runner(runner,base_minimums={'r1':25,'r2':25});runner.run();queue.arrive('r2','charge',world.flow.time)
         self.assertEqual(station.occupant,'r2');self.assertEqual(flow.charging_requests,{})
         self.assertEqual(flow.charging_robots,{'r2':'charge'})
     def test_stale_grant_version_blocks_clock_and_station_entry(self):
@@ -186,3 +190,19 @@ class RealChargingQueueTests(unittest.TestCase):
         flow.arrive('a',0);flow.admit('in',0)
         with self.assertRaises(ValueError):flow.lift_inbound('a','r',0,cross_dock=True)
         self.assertEqual(flow.records['a'].state,'AT_INBOUND');self.assertEqual(flow.charging_requests,{'r':'charge'})
+    def test_waiting_queue_stops_before_losing_charger_reachability(self):
+        from gridfleet.charging_queue import ChargingQueue
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.world_transactions import WorldTransactions
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig(idle_power=1000);flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        meter=EnergyMeter(Battery(500,25.5),conf,robot_id='r');world=WorldClock(flow,table,{'r':meter},InventoryTimeline(OPEN_MAP))
+        station=ChargingStation('charge',500,warehouse_map=OPEN_MAP);coord=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        queue=ChargingQueue(WorldTransactions(world),coord);queue.request('r','charge',0)
+        runner=SharedExecution(world,[],minimums={'r':25});queue.bind_runner(runner,base_minimums={'r':25})
+        runner.schedule_action(5,0,lambda current,when,shared:None)
+        with self.assertRaises(ValueError):runner.run()
+        self.assertEqual(world.flow.time,0);self.assertEqual(meter.battery.remaining_wh,25.5)
+        self.assertEqual(tuple(queue.queues['charge']),('r',));self.assertIsNone(station.occupant)
