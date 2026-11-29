@@ -190,16 +190,16 @@ class InboundLiftTransactionTests(unittest.TestCase):
         self.assertEqual(flow.inbound_active['in'],'a');self.assertEqual(flow.busy_robots,{'r':'a'})
         with self.assertRaises(ValueError):flow.lift_inbound('a','r',0)
         with self.assertRaises(ValueError):clock.advance(0,conf.lift_time+1,minimums={'r':0})
-        clock.advance(0,conf.lift_time,minimums={'r':25+charge})
-        tx.complete_inbound_lift('a','r',conf.lift_time,expected_version=plan.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        from gridfleet.operation_execution import OperationExecution
+        operation=OperationExecution(tx,'a','r',minimums={'r':25+charge},to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(operation.run(),conf.lift_time)
         self.assertIsNone(flow.inbound_active['in']);self.assertEqual(flow.carriers,{'r':'a'})
         from gridfleet.motion_execution import MotionExecution
         meter.transition('IDLE',conf.lift_time)
         execution=MotionExecution(clock,'r',minimums={'r':25+charge});now=execution.run()
         self.assertEqual(execution.engine.status,'COMPLETED')
         drop=tx.begin_storage_drop('a','r',now,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
-        end=now+conf.drop_time;clock.advance(now,end,minimums={'r':25+charge})
-        tx.complete_storage_drop('a','r',end,expected_version=drop.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        end=OperationExecution(tx,'a','r',minimums={'r':25+charge},to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
         self.assertEqual(flow.inventory,{cell:'a'});self.assertEqual(clock.inventory.intervals[0].start,end)
         # Preserve the stored pallet until its actual release, then run its
         # real loaded route, delivery drop and outbound processing.
@@ -209,14 +209,12 @@ class InboundLiftTransactionTests(unittest.TestCase):
         charge_route=for_task(MAP,(1,5),(1,0),loaded=False,inventory=set(),allowed_facilities=frozenset({'out','charge'})).path()
         out_charge=trajectory_energy(build(charge_route,0),move_power_w=conf.empty_power,idle_power_w=conf.idle_power)
         lift=tx.begin_outbound_lift('a','r',100,trajectory=out_future,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
-        lift_end=100+conf.lift_time;clock.advance(100,lift_end,minimums={'r':25+out_charge})
-        tx.complete_outbound_lift('a','r',lift_end,expected_version=lift.version,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
+        lift_end=OperationExecution(tx,'a','r',minimums={'r':25+out_charge},to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True).run()
         meter.transition('IDLE',lift_end)
         execution=MotionExecution(clock,'r',minimums={'r':25+out_charge});now=execution.run()
         self.assertEqual(execution.engine.status,'COMPLETED')
         handoff=tx.begin_delivery_drop('a','r',now,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
-        handoff_end=now+conf.drop_time;clock.advance(now,handoff_end,minimums={'r':25+out_charge})
-        tx.complete_delivery_drop('a','r',handoff_end,expected_version=handoff.version,to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True)
+        handoff_end=OperationExecution(tx,'a','r',minimums={'r':25+out_charge},to_charger_wh=out_charge,waiting_wh=0,charger_reachable=True).run()
         meter.transition('WAIT',handoff_end);done=handoff_end+flow.processing_time
         clock.advance(handoff_end,done,minimums={'r':25+out_charge});flow.depart('a',done)
         self.assertEqual(flow.records['a'].state,'DEPARTED');self.assertEqual(flow.inventory,{})
@@ -240,3 +238,14 @@ class MotionExecutionTests(unittest.TestCase):
         clock.table.replace_at_stop('r',stationary,2,half_row=.475,half_col=.475)
         with self.assertRaises(ValueError):execution.run()
         self.assertEqual(clock.flow.time,2);self.assertEqual(execution.engine.status,'FAILED')
+
+class OperationExecutionTests(unittest.TestCase):
+    def test_energy_failure_preserves_pending_cargo_and_clock(self):
+        from gridfleet.operation_execution import OperationExecution
+        clock,cell=StorageDropTransactionTests().prepare();tx=WorldTransactions(clock)
+        tx.begin_storage_drop('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        execution=OperationExecution(tx,'a','r',minimums={'r':500},to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        with self.assertRaises(ValueError):execution.run()
+        self.assertEqual(clock.flow.time,0);self.assertEqual(clock.flow.carriers,{'r':'a'})
+        self.assertEqual(clock.flow.inventory,{});self.assertIsNotNone(clock.flow.records['a'].pending_drop_until)
+        self.assertEqual(execution.engine.status,'FAILED')
