@@ -75,3 +75,30 @@ class ChargingStateConsistencyTests(unittest.TestCase):
         coordinator.enter('r','charge',0);meter.transition('LIFT',0)
         with self.assertRaises(ValueError):world.advance(0,1,minimums={'r':0})
         self.assertEqual(world.flow.time,0);self.assertEqual(station.occupant,'r')
+
+class ChargingExitEventTests(unittest.TestCase):
+    def test_exit_remains_occupied_until_real_envelope_clearance(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.shared_execution import SharedExecution
+        flow,table,meter,station,trajectory=ChargingIntegrationTests().build(Workload((),(),()))
+        coordinator=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        world=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP))
+        coordinator.enter('r','charge',0);coordinator.start('r','charge',0);world.advance(0,360,minimums={'r':25})
+        budget=dict(task_wh=0,to_charger_wh=0,waiting_wh=0,reserve_fraction=.05,charger_reachable=True)
+        plan,clearance=coordinator.plan_exit('r','charge',(1,1),360,exit_budget=budget)
+        self.assertEqual(station.occupant,'r');self.assertEqual(flow.charging_robots,{'r':'charge'})
+        with self.assertRaises(ValueError):coordinator.release_after_exit('r','charge',360,exit_budget=budget)
+        motion=MotionExecution(world,'r',minimums={'r':25});runner=SharedExecution(world,[motion],minimums={'r':25})
+        released=[]
+        def clear(world,at,shared):
+            coordinator.release_after_exit('r','charge',at,exit_budget=budget);released.append(at)
+        runner.schedule_action(clearance,0,clear);runner.run()
+        self.assertEqual(released,[clearance]);self.assertIsNone(station.occupant);self.assertEqual(flow.charging_robots,{})
+        self.assertEqual(plan.trajectory.position_at(world.flow.time),(1.5,1.5))
+    def test_failed_exit_budget_keeps_charging_and_original_plan(self):
+        flow,table,meter,station,trajectory=ChargingIntegrationTests().build(Workload((),(),()))
+        coordinator=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        coordinator.enter('r','charge',0);coordinator.start('r','charge',0);old=table.get('r')
+        budget=dict(task_wh=1000,to_charger_wh=0,waiting_wh=0,reserve_fraction=.05,charger_reachable=True)
+        with self.assertRaises(ValueError):coordinator.plan_exit('r','charge',(1,1),0,exit_budget=budget)
+        self.assertEqual(table.get('r'),old);self.assertEqual(meter.state,'CHARGING');self.assertEqual(station.occupant,'r')

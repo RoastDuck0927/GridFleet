@@ -17,8 +17,16 @@ class MotionExecution:
         plan=clock.table.get(robot);meter=clock.meters[robot]
         if plan is None or plan.effective_time>now or plan.locked_until>now or meter.state not in ('IDLE','WAIT'):
             raise ValueError('robot is unavailable for trajectory execution')
-        if robot in clock.flow.busy_robots or robot in clock.flow.charging_robots or any(item.robot==robot and (item.pending_drop_until is not None or item.pending_delivery_until is not None) for item in clock.flow.records.values()):
-            raise ValueError('robot cannot move during an operation or charging occupancy')
+        if robot in clock.flow.busy_robots or any(item.robot==robot and (item.pending_drop_until is not None or item.pending_delivery_until is not None) for item in clock.flow.records.values()):
+            raise ValueError('robot cannot move during a cargo operation')
+        if robot in clock.flow.charging_robots:
+            from math import isfinite
+            station=meter._station
+            if station is None or station.id!=clock.flow.charging_robots[robot] or station.occupant!=robot or robot in clock.flow.carriers:
+                raise ValueError('charging exit ownership mismatch')
+            coverage=[item for item in plan.intervals if item.cell==station.cell and item.end>now]
+            if not coverage or any(not isfinite(item.end) for item in coverage):
+                raise ValueError('charging exit must clear the occupied station')
         if any(s.start_time<now<s.end_time for s in plan.trajectory.segments):
             raise ValueError('execution cannot begin within a motion segment')
         self.clock=clock;self.robot=robot;self.version=plan.version;self.minimums=dict(minimums)
