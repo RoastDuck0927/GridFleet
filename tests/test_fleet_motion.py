@@ -367,3 +367,17 @@ class SerialInitialDispatcherTests(unittest.TestCase):
         dispatcher=SerialInitialDispatcher(initialized);self.assertEqual(dispatcher.run(),'COMPLETED')
         self.assertEqual(len(dispatcher.charge_sessions),1)
         self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initialized.flow.records.values()))
+    def test_multiple_seeded_robot_starts_and_equal_releases(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((),(Outbound('a',0,'out'),Outbound('b',0,'out'),Outbound('c',5,'out')),('a','b','c'))
+        for seed in range(5):
+            with self.subTest(seed=seed):
+                initialized=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1,seed=seed)))
+                original={stock.cargo_id:stock.cell for stock in initialized.layout.stocks}
+                self.assertEqual(SerialInitialDispatcher(initialized).run(),'COMPLETED')
+                self.assertEqual({x.cargo_id:x.cell for x in initialized.inventory_timeline.intervals},original)
+                self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initialized.flow.records.values()))
