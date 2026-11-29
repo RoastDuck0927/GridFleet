@@ -543,3 +543,21 @@ class InboundRetargetTests(unittest.TestCase):
             tx.retarget_carried_inbound('a','r',0,cell=target,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
         self.assertEqual(clock.table.get('r'),previous);self.assertEqual(clock.flow.reservations,{old:'a'})
         self.assertEqual(clock.flow.carriers,{'r':'a'});clock.flow.validate()
+    def test_ranked_search_retargets_from_actual_carrier_position(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        clock,tx,old,_,_,_=self.prepare()
+        result,plan,station,charge=tx.search_and_retarget_inbound('a','r',0,waiting_wh=0)
+        self.assertNotEqual(result.cell,old);self.assertEqual(result.inbound_path[0],old)
+        self.assertEqual(station,'charge');self.assertGreater(charge,0)
+        self.assertEqual(clock.flow.reservations,{result.cell:'a'});self.assertEqual(clock.flow.carriers,{'r':'a'})
+        minimums={'r':25+charge};now=MotionExecution(clock,'r',minimums=minimums).run()
+        tx.begin_storage_drop('a','r',now,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        OperationExecution(tx,'a','r',minimums=minimums,to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
+        self.assertEqual(clock.flow.inventory,{result.cell:'a'});clock.flow.validate()
+    def test_ranked_search_exhaustion_retains_cargo_and_original_plan(self):
+        clock,tx,old,_,_,_=self.prepare();previous=clock.table.get('r')
+        with self.assertRaisesRegex(ValueError,'no safe candidate'):
+            tx.search_and_retarget_inbound('a','r',0,waiting_wh=1000)
+        self.assertEqual(clock.table.get('r'),previous);self.assertEqual(clock.flow.reservations,{old:'a'})
+        self.assertEqual(clock.flow.carriers,{'r':'a'});self.assertEqual(clock.flow.inventory,{})

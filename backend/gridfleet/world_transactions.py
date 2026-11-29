@@ -449,6 +449,73 @@ class WorldTransactions:
                 raise
         finally:table._pending.pop(id(proposal),None)
 
+    def search_and_retarget_inbound(self,cargo_id,robot,at,*,waiting_wh):
+        """Search ranked storage candidates and atomically commit one safe route.
+
+        Waiting energy is an explicit conservative budget supplied by the
+        caller; inability to find a candidate is not proof of infeasibility.
+        """
+        from gridfleet.storage import InitialCargo,Stock,ProtectedInbound,allocate_storage
+        from gridfleet.dstar import for_task
+        from gridfleet.motion import build_trajectory
+        from gridfleet.occupancy import coverage
+        clock=self.clock;flow=clock.flow;table=clock.table
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config;old=table.get(robot)
+        if (cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or flow.carriers.get(robot)!=cargo_id
+                or cargo.reserved_cell is None or cargo.pending_drop_until is not None or meter.state not in ('IDLE','WAIT') or old is None):
+            raise ValueError('carrier is not available for storage retargeting')
+        if any(item.state in ('CARRIED_OUTBOUND','AT_OUTBOUND') or item.pending_robot is not None or item.pending_outbound_robot is not None for item in flow.records.values()):
+            raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
+        size=flow.map.cell_size_meters;p=old.trajectory.position_at(at);start=(int(p[0]//size),int(p[1]//size))
+        if p!=((start[0]+.5)*size,(start[1]+.5)*size) or abs(old.trajectory.velocity_at(at))>1e-10:
+            raise ValueError('carrier must be stopped at a cell center')
+        projected=[];protected=[]
+        for item in flow.records.values():
+            if item.cargo_id==cargo_id:continue
+            cell=item.cell if item.state=='STORED' else item.reserved_cell
+            if cell is not None:projected.append(Stock(item.cargo_id,cell,item.release_time,item.outbound_port))
+            if item.reserved_cell is not None:protected.append(ProtectedInbound(item.cargo_id,item.inbound_port,item.reserved_cell))
+        blocked_robots={interval.cell for other in table.robot_ids()-{robot} for interval in table.get(other).intervals if interval.end>at}
+        def build(path,when):
+            return build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
+                                    max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=when)
+        excluded={cargo.reserved_cell};last_reason='no candidate considered'
+        while True:
+            choice=allocate_storage(flow.map,InitialCargo(cargo_id,cargo.release_time,cargo.outbound_port),cargo.inbound_port,tuple(projected),
+                protected_inbounds=tuple(protected),batch_size=flow.storage_candidate_batch,max_validator_states=flow.validator_max_states,
+                weights=flow.storage_weights,future_inbound_demand=flow.future_inbound_demand,origin=start,excluded_cells=excluded)
+            if choice.cell is None:raise ValueError('retarget search found no safe candidate: '+last_reason+'; '+choice.reason)
+            excluded.add(choice.cell)
+            allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col)==start)
+            planner=for_task(flow.map,start,choice.cell,loaded=True,inventory=set(flow.inventory),allowed_facilities=allowed)
+            planner.update_blocked(add=blocked_robots|{p.reserved_cell for p in protected});path=planner.path()
+            if path is None:last_reason='loaded route unavailable';continue
+            trajectory=build(path,at);chargers=[]
+            for station in flow.map.facilities:
+                if station.type!='CHARGING':continue
+                goal=(station.row,station.col)
+                planner=for_task(flow.map,choice.cell,goal,loaded=False,inventory=set(flow.inventory),allowed_facilities=frozenset({station.id}))
+                planner.update_blocked(add=blocked_robots);charge_path=planner.path()
+                if charge_path is None:continue
+                charge=build(charge_path,trajectory.end_time+config.drop_time)
+                try:
+                    envelope=coverage(charge,flow.map.rows,flow.map.cols,cell_size=size,
+                        half_row=config.robot_length/2+config.safety_margin,half_col=config.robot_width/2+config.safety_margin,
+                        time_buffer=config.time_safety_buffer)
+                except ValueError:continue
+                if any(x.cell in blocked_robots for x in envelope):continue
+                wh=trajectory_energy(charge,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+                chargers.append((wh,station.id))
+            if not chargers:last_reason='no protected charger route';continue
+            wh,station=min(chargers)
+            try:
+                plan=self.retarget_carried_inbound(cargo_id,robot,at,cell=choice.cell,trajectory=trajectory,
+                    to_charger_wh=wh,waiting_wh=waiting_wh,charger_reachable=True)
+            except ValueError as exc:last_reason=str(exc);continue
+            return choice,plan,station,wh
+
     def convert_carried_to_crossdock(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
         """Atomically replace a stopped inbound carrier's route after release."""
         clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
