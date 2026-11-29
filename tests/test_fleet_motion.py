@@ -261,3 +261,16 @@ class SingleOrderDispatcherTests(unittest.TestCase):
     def test_release_before_pickup_converts_reserved_order(self):
         clock,dispatcher=self.run_order(1,start=(2,2))
         self.assertIsNone(clock.flow.records['a'].stored_at);self.assertEqual(clock.inventory.intervals,())
+    def test_low_initial_soc_charges_then_completes_real_order(self):
+        from gridfleet.single_order_dispatch import SingleOrderDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',0,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        meter=EnergyMeter(Battery(500,100),ScenarioConfig(),robot_id='r')
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));dispatcher=SingleOrderDispatcher(clock,work)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
+        self.assertGreater(flow.time,2520);self.assertGreater(meter.battery.remaining_wh,400)
+        self.assertTrue(all(station.occupant is None for station in dispatcher.charging.stations.values()))
+        self.assertEqual(flow.charging_robots,{})

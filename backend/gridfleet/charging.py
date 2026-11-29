@@ -58,8 +58,8 @@ class ChargingCoordinator:
             raise ValueError('exit requires the full safe energy budget')
         if self.table.time_buffer<config.time_safety_buffer or self.table.half_row<config.robot_length/2+config.safety_margin or self.table.half_col<config.robot_width/2+config.safety_margin:
             raise ValueError('reservation safety envelope does not match scenario')
-        if self.flow.charging_robots.get(robot)!=station_id or station.occupant!=robot or meter.state!='CHARGING':
-            raise ValueError('robot must be charging at its occupied station')
+        if self.flow.charging_robots.get(robot)!=station_id or station.occupant!=robot or meter.state not in ('CHARGING','IDLE') or meter._station is not station:
+            raise ValueError('robot must own its occupied charging station')
         if not isinstance(target,tuple) or len(target)!=2 or any(type(x) is not int for x in target) or not (0<=target[0]<self.flow.map.rows and 0<=target[1]<self.flow.map.cols) or self.flow.map.grid[target[0]][target[1]] not in 'AS':
             raise ValueError('exit target must be a traversable non-facility cell')
         path=for_task(self.flow.map,station.cell,target,loaded=False,inventory=set(self.flow.inventory),allowed_facilities=frozenset({station_id})).path()
@@ -78,7 +78,7 @@ class ChargingCoordinator:
         previous=(meter.battery,meter.time,meter.state,meter.state_since,meter._station,meter._charge_table)
         try:
             plan=self.table.commit_proposal(proposal,blocked_cells=forbidden)
-            self.stop(robot,at,exit_budget=total)
+            if meter.state=='CHARGING':self.stop(robot,at,exit_budget=total)
             return plan,clearance
         except Exception:
             self.table._plans[robot]=old
