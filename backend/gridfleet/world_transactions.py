@@ -389,6 +389,66 @@ class WorldTransactions:
             raise ValueError('energy budget does not permit cross-dock task')
         flow.complete_reserved_crossdock_lift(cargo_id,at,table=table)
 
+    def retarget_carried_inbound(self,cargo_id,robot,at,*,cell,trajectory,to_charger_wh,waiting_wh,charger_reachable):
+        """Atomically replace an unstored carrier's slot and loaded route.
+
+        Candidate selection is external; this transaction independently checks
+        the projected stock, other inbound routes, traffic and energy budgets.
+        """
+        from gridfleet.motion import Trajectory
+        from gridfleet.inventory_time import PalletInterval
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters or not isinstance(trajectory,Trajectory):
+            raise ValueError('world clock, robot or trajectory mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config;old_plan=table.get(robot)
+        if table.time_buffer<config.time_safety_buffer or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
+            raise ValueError('reservation safety envelope does not match scenario')
+        if (cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or flow.carriers.get(robot)!=cargo_id
+                or cargo.pending_drop_until is not None or cargo.reserved_cell is None
+                or flow.reservations.get(cargo.reserved_cell)!=cargo_id or meter.state not in ('IDLE','WAIT') or old_plan is None):
+            raise ValueError('carrier is not available for storage retargeting')
+        if (not isinstance(cell,tuple) or len(cell)!=2 or any(type(x) is not int for x in cell)
+                or not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols) or flow.map.grid[cell[0]][cell[1]]!='S'
+                or cell==cargo.reserved_cell or cell in flow.inventory or cell in flow.reservations):
+            raise ValueError('new storage cell is not available')
+        size=flow.map.cell_size_meters;target=((cell[0]+.5)*size,(cell[1]+.5)*size)
+        validate_kinematics(trajectory,config)
+        if trajectory.start_time!=at or trajectory.position_at(trajectory.end_time)!=target:
+            raise ValueError('loaded trajectory must start now and end at new storage')
+        travel=trajectory_energy(trajectory,move_power_w=config.loaded_power,idle_power_w=config.idle_power,
+                                 operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not meter.battery.can_accept(travel,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError('energy budget does not permit storage retargeting')
+        trial=deepcopy(flow);item=trial.records[cargo_id]
+        del trial.reservations[item.reserved_cell];item.reserved_cell=cell;trial.reservations[cell]=cargo_id
+        trial.validate();trial.store(cargo_id,trajectory.end_time+config.drop_time)
+        forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row) if k=='X' or k in 'IOC'}
+        start=old_plan.trajectory.position_at(at)
+        for facility in flow.map.facilities:
+            if facility.type=='INBOUND' and start==((facility.row+.5)*size,(facility.col+.5)*size):forbidden.discard((facility.row,facility.col))
+        forbidden.update(place for place,owner in flow.reservations.items() if owner!=cargo_id)
+        half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
+        half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
+        proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden,half_row=half_row,half_col=half_col)
+        try:
+            future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in proposal.intervals if x.end>at)
+            if timeline.conflicts(future,loaded=True):raise ValueError('retarget route intersects projected inventory')
+            trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,trajectory.end_time+config.drop_time))
+            for other in table.robot_ids()-{robot}:
+                if (cargo_id,cell) in trial_timeline.conflicts(table.get(other).intervals,loaded=True):
+                    raise ValueError('new pallet conflicts with an existing vehicle reservation')
+            old_flow=deepcopy(flow.__dict__)
+            try:
+                plan=table.commit_proposal(proposal,blocked_cells=forbidden)
+                del flow.reservations[cargo.reserved_cell];cargo.reserved_cell=cell;flow.reservations[cell]=cargo_id
+                flow.validate();clock._check_inventory(at)
+                return plan
+            except Exception:
+                table._plans[robot]=old_plan;flow.__dict__.clear();flow.__dict__.update(old_flow)
+                raise
+        finally:table._pending.pop(id(proposal),None)
+
     def convert_carried_to_crossdock(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
         """Atomically replace a stopped inbound carrier's route after release."""
         clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory

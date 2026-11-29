@@ -478,3 +478,68 @@ class OutboundClaimTests(unittest.TestCase):
         self.assertEqual(clock.flow.records['a'].claimed_outbound_version,stopped.version)
         tx.cancel_outbound_claim('a','r1',clock.flow.time,expected_version=stopped.version)
         self.assertEqual(clock.flow.outbound_claims,{});self.assertEqual(clock.flow.inventory,{(1,2):'a'})
+
+class InboundRetargetTests(unittest.TestCase):
+    def prepare(self):
+        clock,old_cell=StorageDropTransactionTests().prepare();tx=WorldTransactions(clock);c=clock.meters['r'].config
+        target=next((1,col) for col in (2,3,4) if (1,col)!=old_cell)
+        route=for_task(MAP,old_cell,target,loaded=True,inventory=set()).path()
+        self.assertIsNotNone(route)
+        def build(path,start=0):return build_trajectory(path,cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,direction_change_time=c.direction_change_time,start_time=start)
+        trajectory=build(route)
+        charge_route=for_task(MAP,target,(1,0),loaded=False,inventory=set(),allowed_facilities=frozenset({'charge'})).path()
+        self.assertIsNotNone(charge_route)
+        charge=trajectory_energy(build(charge_route),move_power_w=c.empty_power,idle_power_w=c.idle_power)
+        return clock,tx,old_cell,target,trajectory,charge
+    def test_retarget_commits_route_and_slot_then_stores_once(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        clock,tx,old,target,trajectory,charge=self.prepare();previous=clock.table.get('r')
+        plan=tx.retarget_carried_inbound('a','r',0,cell=target,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertGreater(plan.version,previous.version);self.assertEqual(clock.flow.reservations,{target:'a'})
+        self.assertEqual(clock.flow.carriers,{'r':'a'});self.assertEqual(clock.flow.inventory,{})
+        self.assertEqual(clock.inventory.intervals,())
+        minimums={'r':25+charge};now=MotionExecution(clock,'r',minimums=minimums).run()
+        tx.begin_storage_drop('a','r',now,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        OperationExecution(tx,'a','r',minimums=minimums,to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
+        self.assertEqual(clock.flow.inventory,{target:'a'});self.assertNotIn(old,clock.flow.inventory)
+        self.assertEqual([(x.cargo_id,x.cell) for x in clock.inventory.intervals],[('a',target)])
+        clock.flow.validate()
+    def test_failed_retarget_keeps_original_reservation_route_and_cargo(self):
+        clock,tx,old,target,trajectory,charge=self.prepare();previous=clock.table.get('r')
+        with self.assertRaises(ValueError):
+            tx.retarget_carried_inbound('a','r',0,cell=target,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=False)
+        self.assertEqual(clock.table.get('r'),previous);self.assertEqual(clock.flow.reservations,{old:'a'})
+        self.assertEqual(clock.flow.carriers,{'r':'a'});self.assertEqual(clock.inventory.intervals,())
+        clock.flow.validate()
+    def test_unexpected_commit_failure_restores_both_route_and_slot(self):
+        from unittest.mock import patch
+        clock,tx,old,target,trajectory,charge=self.prepare();previous=clock.table.get('r')
+        original=clock._check_inventory;calls=[]
+        def fail_after_commit(at):
+            calls.append(at)
+            if len(calls)==2:raise RuntimeError('injected commit failure')
+            return original(at)
+        with patch.object(clock,'_check_inventory',side_effect=fail_after_commit):
+            with self.assertRaises(RuntimeError):
+                tx.retarget_carried_inbound('a','r',0,cell=target,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.table.get('r'),previous);self.assertEqual(clock.flow.reservations,{old:'a'})
+        self.assertEqual(clock.flow.carriers,{'r':'a'});self.assertEqual(clock.inventory.intervals,())
+        clock.flow.validate();clock._check_inventory(0)
+    def test_invalid_target_preserves_carrying_and_original_plan(self):
+        clock,tx,old,target,trajectory,charge=self.prepare();previous=clock.table.get('r')
+        for bad in (old,(1,99),(0,0)):
+            with self.assertRaises(ValueError):
+                tx.retarget_carried_inbound('a','r',0,cell=bad,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+            self.assertEqual(clock.table.get('r'),previous);self.assertEqual(clock.flow.reservations,{old:'a'})
+            self.assertEqual(clock.flow.carriers,{'r':'a'})
+    def test_other_parked_vehicle_blocks_retarget_without_state_change(self):
+        clock,tx,old,target,trajectory,charge=self.prepare();previous=clock.table.get('r')
+        c=clock.meters['r'].config
+        stop=build_trajectory([target],cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed)
+        clock.table.commit('r2',stop,half_row=.475,half_col=.475)
+        clock.meters['r2']=EnergyMeter(Battery(500,500),c,robot_id='r2')
+        with self.assertRaises(ValueError):
+            tx.retarget_carried_inbound('a','r',0,cell=target,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.table.get('r'),previous);self.assertEqual(clock.flow.reservations,{old:'a'})
+        self.assertEqual(clock.flow.carriers,{'r':'a'});clock.flow.validate()
