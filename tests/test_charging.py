@@ -235,3 +235,24 @@ class RealChargingQueueTests(unittest.TestCase):
         queue.request('r1','charge',0);queue.grant_next('charge',0)
         with self.assertRaisesRegex(ValueError,'unavailable'):coord.enter('r2','charge',0)
         self.assertEqual(queue.grants,{'charge':'r1'});self.assertIsNone(station.occupant)
+
+class AutomaticFleetChargingTests(unittest.TestCase):
+    def test_two_low_energy_robots_charge_fifo_and_clear_station(self):
+        from gridfleet.fleet_charging import FleetChargingRunner
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',stop((2,2)));table.commit('r2',stop((0,2)))
+        meters={r:EnergyMeter(Battery(500,100),conf,robot_id=r) for r in ('r1','r2')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(OPEN_MAP));runner=FleetChargingRunner(world,['r1','r2'])
+        self.assertEqual(runner.run(),'COMPLETED');self.assertEqual([x[0] for x in runner.sessions],['r1','r2'])
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.4,.4))
+        self.assertLessEqual(runner.sessions[0][3],runner.sessions[1][2])
+        self.assertTrue(all(abs(after-before-conf.charging_power*(end-start)/3600)<1e-7 for _,_,start,end,before,after in runner.sessions))
+        self.assertTrue(all(m.battery.soc>conf.charge_low for m in meters.values()))
+        self.assertEqual(flow.charging_requests,{});self.assertEqual(flow.charging_grants,{})
+        self.assertEqual(flow.charging_robots,{});self.assertTrue(all(s.occupant is None for s in runner.coordinator.stations.values()))

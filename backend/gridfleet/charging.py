@@ -102,7 +102,9 @@ class ChargingCoordinator:
         old=(meter.battery,meter.time,meter.state,meter.state_since,meter._station,meter._charge_table)
         entered=False
         try:
-            self.enter(robot,station_id,at);entered=True;self.start(robot,station_id,at)
+            if self.flow.charging_robots.get(robot)!=station_id or station.occupant!=robot:
+                self.enter(robot,station_id,at);entered=True
+            self.start(robot,station_id,at)
             def finish(world,when,shared):self.stop(robot,when,exit_budget=exit_budget)
             return runner.schedule_action(at+duration,0,finish)
         except Exception:

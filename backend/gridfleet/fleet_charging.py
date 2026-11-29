@@ -1,0 +1,103 @@
+"""Restricted automatic multi-robot charging jobs on a shared event clock.
+
+Only the supplied empty, stopped robots are scheduled here; job dispatch and
+idle-blocker recovery remain outside this runner.
+"""
+from gridfleet.charging import ChargingCoordinator
+from gridfleet.charging_queue import ChargingQueue
+from gridfleet.dstar import for_task
+from gridfleet.energy import ChargingStation,choose_charger_route,trajectory_energy
+from gridfleet.motion import MotionProfile,build_trajectory
+from gridfleet.motion_execution import MotionExecution
+from gridfleet.shared_execution import SharedExecution
+from gridfleet.world_transactions import WorldTransactions
+
+class FleetChargingRunner:
+    def __init__(self,clock,robots):
+        if not isinstance(robots,(tuple,list)) or not robots or len(set(robots))!=len(robots) or not set(robots)<=set(clock.meters):
+            raise ValueError('nonempty distinct registered charging robots required')
+        self.clock=clock;self.robots=tuple(sorted(robots));self.phase={r:'NEW' for r in self.robots};self.sessions=[];self._started={}
+        self.paths={r:[] for r in self.robots};self.initial_positions={r:clock.table.get(r).trajectory.position_at(clock.flow.time) for r in self.robots}
+        self.floors={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in clock.meters.items()}
+        self.runner=SharedExecution(clock,[],minimums=self.floors)
+        stations={f.id:ChargingStation(f.id,next(iter(clock.meters.values())).config.charging_power,warehouse_map=clock.flow.map)
+                  for f in clock.flow.map.facilities if f.type=='CHARGING'}
+        if not stations:raise ValueError('no charging stations')
+        self.coordinator=ChargingCoordinator(clock.flow,clock.table,clock.meters,stations)
+        self.queue=ChargingQueue(WorldTransactions(clock),self.coordinator)
+        self.queue.bind_runner(self.runner,base_minimums=self.floors)
+        self.runner.add_after_batch(self._dispatch);self.runner.schedule_action(clock.flow.time,20,lambda world,at,shared:None)
+    def _cell(self,robot,at):
+        plan=self.clock.table.get(robot);p=plan.trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
+        cell=(int(p[0]//size),int(p[1]//size));center=((cell[0]+.5)*size,(cell[1]+.5)*size)
+        if p!=center or abs(plan.trajectory.velocity_at(at))>1e-10:raise ValueError('charging robot must be stopped at a cell center')
+        return cell
+    def _waits(self,robot):
+        # Upper bound: each outstanding vehicle may travel a simple path,
+        # charge from empty to target, and traverse a simple exit path.
+        c=self.clock.meters[robot].config;size=self.clock.flow.map.cell_size_meters
+        step=MotionProfile.build(size,c.acceleration,c.deceleration,c.max_speed).duration+c.direction_change_time
+        travel_bound=2*self.clock.flow.map.rows*self.clock.flow.map.cols*step
+        service=travel_bound+c.charge_target*c.battery_capacity_wh/c.charging_power*3600
+        return {sid:service*(len(self.queue.queues[sid])+(1 if sid in self.queue.grants or station.occupant is not None else 0))
+                for sid,station in self.coordinator.stations.items()}
+    def _request(self,robot,at):
+        meter=self.clock.meters[robot];start=self._cell(robot,at)
+        choice=choose_charger_route(self.clock.flow.map,start,meter.battery,meter.config,start_time=at,estimated_waits=self._waits(robot))
+        if choice is None:raise ValueError('no charger safely reachable with conservative waiting energy')
+        self.queue.request(robot,choice.station_id,at);self.phase[robot]='WAITING'
+    def _exit_options(self,station,robot,at):
+        c=self.clock.meters[robot].config;flow=self.clock.flow;size=flow.map.cell_size_meters;r,col=station.cell;options=[]
+        for cell in sorted(((r-1,col),(r+1,col),(r,col-1),(r,col+1))):
+            if not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols) or flow.map.grid[cell[0]][cell[1]] not in 'AS':continue
+            route=for_task(flow.map,cell,station.cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=frozenset({station.id})).path()
+            if route is None:continue
+            tr=build_trajectory(route,cell_size=size,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,direction_change_time=c.direction_change_time,start_time=at)
+            wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power);options.append((wh,cell))
+        return sorted(options)
+    def _dispatch(self,world,at,runner):
+        for robot in self.robots:
+            if self.phase[robot]=='NEW':self._request(robot,at)
+        # Finish an authorized approach by transferring its grant to actual
+        # physical station occupancy, then schedule real power integration.
+        for station_id,robot in sorted(tuple(self.queue.grants.items())):
+            if robot in runner.members:continue
+            station=self.coordinator.stations[station_id];self.queue.arrive(robot,station_id,at)
+            options=self._exit_options(station,robot,at)
+            if not options:raise ValueError('charging station has no safe exit candidate')
+            wh,_=options[0];meter=world.meters[robot];c=meter.config
+            budget=dict(task_wh=0,to_charger_wh=wh,waiting_wh=0,reserve_fraction=c.energy_reserve,charger_reachable=True)
+            self.coordinator.schedule_charge(runner,robot,station_id,at,target_soc=c.charge_target,exit_budget=budget)
+            self._started[robot]=(station_id,at,meter.battery.remaining_wh);self.phase[robot]='CHARGING'
+        for robot in self.robots:
+            if self.phase[robot]!='CHARGING' or world.meters[robot].state=='CHARGING':continue
+            station_id,started,before=self._started[robot];station=self.coordinator.stations[station_id];meter=world.meters[robot];c=meter.config
+            self.sessions.append((robot,station_id,started,at,before,meter.battery.remaining_wh));self.phase[robot]='PREPARE_EXIT'
+        for robot in self.robots:
+            if self.phase[robot]!='PREPARE_EXIT':continue
+            station_id,_,_=self._started[robot];station=self.coordinator.stations[station_id];c=world.meters[robot].config
+            for wh,target in self._exit_options(station,robot,at):
+                budget=dict(task_wh=0,to_charger_wh=wh,waiting_wh=0,reserve_fraction=c.energy_reserve,charger_reachable=True)
+                try:plan,clearance=self.coordinator.plan_exit(robot,station_id,target,at,exit_budget=budget)
+                except ValueError:continue
+                self.phase[robot]='EXITING';self.paths[robot].append(plan.trajectory)
+                runner.add(MotionExecution(world,robot,minimums=runner.minimums))
+                def clear(current,when,shared,r=robot,sid=station_id,b=budget):self.coordinator.release_after_exit(r,sid,when,exit_budget=b)
+                runner.schedule_action(clearance,0,clear);break
+        for robot in self.robots:
+            if self.phase[robot]=='EXITING' and robot not in runner.members and robot not in world.flow.charging_robots:
+                self.phase[robot]='DONE'
+        for station_id in sorted(self.coordinator.stations):
+            if not self.queue.queues[station_id] or station_id in self.queue.grants or self.coordinator.stations[station_id].occupant is not None:continue
+            try:robot,plan=self.queue.grant_next(station_id,at)
+            except ValueError:continue
+            self.phase[robot]='APPROACHING';self.paths[robot].append(plan.trajectory);runner.add(MotionExecution(world,robot,minimums=runner.minimums))
+        if any(state!='DONE' for state in self.phase.values()) and not runner.members and runner.engine.next_time is None:
+            runner.engine.stall('charging queue cannot make progress without blocker or energy recovery')
+    def run(self):
+        engine=self.runner.engine;engine.start()
+        while engine.next_time is not None and engine.status=='RUNNING':engine.step()
+        if engine.status=='RUNNING':
+            if all(state=='DONE' for state in self.phase.values()):engine.finish(all_terminal=True)
+            else:engine.stall('charging jobs remain unfinished')
+        return engine.status
