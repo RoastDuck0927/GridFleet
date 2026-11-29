@@ -27,7 +27,7 @@ class WorldTransactions:
         if robot in flow.outbound_claims and flow.outbound_claims[robot]!=cargo_id:raise ValueError('robot has another outbound claim')
         if cargo.claimed_outbound_robot is not None and (table.get(robot) is None or cargo.claimed_outbound_version!=table.get(robot).version):
             raise ValueError('outbound claim reservation is stale')
-        if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or meter.state not in ('IDLE','WAIT'):
+        if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or robot in flow.charging_requests or meter.state not in ('IDLE','WAIT'):
             raise ValueError('robot is not idle and empty')
         if flow.outbound_active[cargo.outbound_port] is not None:raise ValueError('outbound port currently occupied')
         validate_kinematics(trajectory,config)
@@ -253,7 +253,7 @@ class WorldTransactions:
         cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
         if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or cargo.reserved_cell is None:
             raise ValueError('inbound cargo has no available storage reservation')
-        if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or robot in flow.outbound_claims or meter.state not in ('IDLE','WAIT'):
+        if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or robot in flow.outbound_claims or robot in flow.charging_requests or meter.state not in ('IDLE','WAIT'):
             raise ValueError('robot is not idle and empty')
         source=next(f for f in flow.map.facilities if f.id==cargo.inbound_port);size=flow.map.cell_size_meters
         origin=((source.row+.5)*size,(source.col+.5)*size);cell=cargo.reserved_cell
@@ -309,7 +309,7 @@ class WorldTransactions:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise
 
-    def plan_empty_trip(self,robot,target,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset()):
+    def plan_empty_trip(self,robot,target,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset(),charging_request_station=None):
         """Find and reserve a real empty-robot path at a safe stop."""
         from gridfleet.dstar import for_task
         from gridfleet.motion import build_trajectory
@@ -318,6 +318,11 @@ class WorldTransactions:
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         if not isinstance(target,tuple) or len(target)!=2 or any(type(v) is not int for v in target):raise ValueError('invalid destination')
         meter=clock.meters[robot];config=meter.config;old=table.get(robot);size=flow.map.cell_size_meters
+        requested=flow.charging_requests.get(robot)
+        if requested is not None:
+            station=next((f for f in flow.map.facilities if f.id==requested and f.type=='CHARGING'),None)
+            if requested!=charging_request_station or flow.charging_grants.get(requested)!=robot or old is None or flow.charging_grant_versions.get(requested)!=old.version+1 or station is None or target!=(station.row,station.col):raise ValueError('robot lacks the matching charging approach grant')
+        elif charging_request_station is not None:raise ValueError('robot has no matching charging request')
         if robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or robot in flow.outbound_claims or meter.state not in ('IDLE','WAIT') or old is None:
             raise ValueError('robot is not idle and empty')
         if table.time_buffer<config.time_safety_buffer or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
@@ -457,7 +462,7 @@ class WorldTransactions:
             raise ValueError('reservation safety envelope does not match scenario')
         if cargo.state!='STORED' or cargo.pending_outbound_robot is not None or cargo.claimed_outbound_robot is not None or at<cargo.release_time:
             raise ValueError('cargo is not released and available')
-        if old is None or robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or robot in flow.outbound_claims or meter.state not in ('IDLE','WAIT'):
+        if old is None or robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or robot in flow.outbound_claims or robot in flow.charging_requests or meter.state not in ('IDLE','WAIT'):
             raise ValueError('robot is not idle and empty')
         if flow.outbound_active[cargo.outbound_port] is not None or any(x.pending_delivery_until is not None and x.outbound_port==cargo.outbound_port for x in flow.records.values()):
             raise ValueError('outbound port unavailable')
@@ -506,7 +511,7 @@ class WorldTransactions:
         cargo=flow.records[cargo_id];meter=clock.meters[robot]
         if cargo.state!='STORED' or cargo.cell!=cell or cargo.claimed_outbound_robot is not None or cargo.pending_outbound_robot is not None or at<cargo.release_time:
             raise ValueError('outbound cargo is no longer available')
-        if robot in flow.outbound_claims or robot in flow.busy_robots or robot in flow.carriers or robot in flow.charging_robots or meter.state not in ('IDLE','WAIT'):
+        if robot in flow.outbound_claims or robot in flow.busy_robots or robot in flow.carriers or robot in flow.charging_robots or robot in flow.charging_requests or meter.state not in ('IDLE','WAIT'):
             raise ValueError('outbound robot is no longer available')
         if flow.outbound_active[cargo.outbound_port] is not None or any(x.pending_delivery_until is not None and x.outbound_port==cargo.outbound_port for x in flow.records.values()):
             raise ValueError('outbound port is no longer available')

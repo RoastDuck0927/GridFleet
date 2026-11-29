@@ -37,7 +37,7 @@ class WorldClock:
             raise ValueError('cannot skip a planned inventory change')
         if not isinstance(minimums,dict) or set(minimums)!=set(self.meters):
             raise ValueError('a current energy safety minimum is required for every robot')
-        if not set(self.flow.outbound_claims)<=set(self.meters):raise ValueError('claimed robot has no energy meter')
+        if not set(self.flow.outbound_claims)<=set(self.meters) or not set(self.flow.charging_requests)<=set(self.meters):raise ValueError('claimed or charging-requested robot has no energy meter')
         claims={item.claimed_outbound_robot:item for item in self.flow.records.values() if item.claimed_outbound_robot is not None}
         pending_lifts={item.pending_outbound_robot:item for item in self.flow.records.values() if item.pending_outbound_robot is not None}
         pending_inbounds={item.pending_inbound_robot:item for item in self.flow.records.values() if item.pending_inbound_robot is not None}
@@ -51,6 +51,9 @@ class WorldClock:
             validate_kinematics(plan.trajectory,meter.config)
             if self.table.half_row<meter.config.robot_length/2+meter.config.safety_margin or self.table.half_col<meter.config.robot_width/2+meter.config.safety_margin:
                 raise ValueError('reservation baseline is smaller than robot safety envelope')
+            for station,granted in self.flow.charging_grants.items():
+                if granted==robot and plan.version!=self.flow.charging_grant_versions[station]:
+                    raise ValueError('charging approach reservation version is stale')
             if robot in claims and plan.version!=claims[robot].claimed_outbound_version:
                 raise ValueError('outbound claim reservation version is stale')
             if robot in pending_crossdock:

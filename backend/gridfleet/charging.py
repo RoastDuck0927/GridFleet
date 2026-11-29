@@ -25,7 +25,7 @@ class ChargingCoordinator:
 
     def enter(self,robot,station_id,at):
         meter=self._check(robot,at)
-        if meter.state not in ('IDLE','WAIT') or robot in self.flow.charging_robots or station_id in self.flow.charging_robots.values():
+        if meter.state not in ('IDLE','WAIT') or robot in self.flow.charging_robots or robot in self.flow.charging_requests or station_id in self.flow.charging_robots.values():
             raise ValueError('robot or charging station is unavailable')
         self.stations[station_id].enter(robot,loaded=False,table=self.table,at=at)
         self.flow.charging_robots[robot]=station_id

@@ -116,3 +116,73 @@ class ScheduledChargingTests(unittest.TestCase):
         self.assertAlmostEqual(samples[0],100+500*1000/3600)
         self.assertAlmostEqual(meter.battery.remaining_wh,450);self.assertEqual(meter.state,'IDLE')
         self.assertEqual(station.occupant,'r');self.assertEqual(flow.charging_robots,{'r':'charge'})
+
+class RealChargingQueueTests(unittest.TestCase):
+    def test_two_vehicles_wait_fifo_until_actual_station_clearance(self):
+        from gridfleet.charging_queue import ChargingQueue
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.world_transactions import WorldTransactions
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        def build(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',build((2,2)));table.commit('r2',build((0,2)))
+        meters={r:EnergyMeter(Battery(500,100),conf,robot_id=r) for r in ('r1','r2')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(OPEN_MAP));tx=WorldTransactions(world)
+        station=ChargingStation('charge',500,warehouse_map=OPEN_MAP)
+        coordinator=ChargingCoordinator(flow,table,meters,{'charge':station});queue=ChargingQueue(tx,coordinator)
+        queue.request('r1','charge',0);queue.request('r2','charge',0)
+        with self.assertRaises(ValueError):tx.plan_empty_trip('r2',(2,0),0,to_charger_wh=0,waiting_wh=0,charger_reachable=True,charging_request_station='charge')
+        with self.assertRaises(ValueError):tx.plan_empty_trip('r2',(0,3),0,to_charger_wh=0,waiting_wh=0,charger_reachable=True)
+        robot,plan=queue.grant_next('charge',0);self.assertEqual(robot,'r1')
+        with self.assertRaises(ValueError):queue.arrive('r1','charge',0)
+        self.assertEqual(queue.grants,{'charge':'r1'})
+        with self.assertRaises(ValueError):tx.plan_empty_trip('r1',(2,0),0,to_charger_wh=0,waiting_wh=0,charger_reachable=True,charging_request_station='charge')
+        with self.assertRaises(ValueError):queue.grant_next('charge',0)
+        with self.assertRaises(ValueError):queue.cancel_waiting('r1','charge',0)
+        MotionExecution(world,'r1',minimums={'r1':25,'r2':25}).run();queue.arrive('r1','charge',world.flow.time)
+        self.assertEqual(station.occupant,'r1');self.assertEqual(tuple(queue.queues['charge']),('r2',))
+        runner=SharedExecution(world,[],minimums={'r1':25,'r2':25})
+        budget=dict(task_wh=0,to_charger_wh=1,waiting_wh=0,reserve_fraction=.05,charger_reachable=True)
+        coordinator.start('r1','charge',world.flow.time)
+        # The real power ledger and shared clock determine charge completion.
+        stop_at=world.flow.time+meters['r1'].battery.charge_time_to(.9,station.power_w)
+        runner.schedule_action(stop_at,0,lambda current,when,shared:coordinator.stop('r1',when,exit_budget=budget))
+        runner.run()
+        with self.assertRaises(ValueError):queue.grant_next('charge',world.flow.time)
+        plan,clearance=coordinator.plan_exit('r1','charge',(1,0),world.flow.time,exit_budget=budget)
+        exit_motion=MotionExecution(world,'r1',minimums={'r1':25,'r2':25})
+        runner=SharedExecution(world,[exit_motion],minimums={'r1':25,'r2':25})
+        runner.schedule_action(clearance,0,lambda current,when,shared:coordinator.release_after_exit('r1','charge',when,exit_budget=budget))
+        runner.run();self.assertIsNone(station.occupant)
+        robot,plan2=queue.grant_next('charge',world.flow.time);self.assertEqual(robot,'r2')
+        MotionExecution(world,'r2',minimums={'r1':25,'r2':25}).run();queue.arrive('r2','charge',world.flow.time)
+        self.assertEqual(station.occupant,'r2');self.assertEqual(flow.charging_requests,{})
+        self.assertEqual(flow.charging_robots,{'r2':'charge'})
+    def test_stale_grant_version_blocks_clock_and_station_entry(self):
+        from gridfleet.charging_queue import ChargingQueue
+        from gridfleet.world_transactions import WorldTransactions
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        stationary=build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r',stationary);meter=EnergyMeter(Battery(500,100),conf,robot_id='r')
+        world=WorldClock(flow,table,{'r':meter},InventoryTimeline(OPEN_MAP));tx=WorldTransactions(world)
+        station=ChargingStation('charge',500,warehouse_map=OPEN_MAP);coord=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        queue=ChargingQueue(tx,coord);queue.request('r','charge',0);queue.grant_next('charge',0)
+        table.replace_at_stop('r',stationary,0)
+        with self.assertRaisesRegex(ValueError,'charging approach reservation version'):
+            world.advance(0,1,minimums={'r':25})
+        with self.assertRaises(ValueError):queue.arrive('r','charge',0)
+        self.assertEqual(world.flow.time,0);self.assertIsNone(station.occupant);self.assertEqual(queue.grants,{'charge':'r'})
+    def test_waiting_robot_cannot_take_cargo(self):
+        from gridfleet.charging_queue import ChargingQueue
+        from gridfleet.world_transactions import WorldTransactions
+        w=Workload((Inbound('a',0,'in'),),(Outbound('a',0,'out'),),())
+        flow,table,meter,station,trajectory=ChargingIntegrationTests().build(w)
+        world=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));coord=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        queue=ChargingQueue(WorldTransactions(world),coord);queue.request('r','charge',0)
+        flow.arrive('a',0);flow.admit('in',0)
+        with self.assertRaises(ValueError):flow.lift_inbound('a','r',0,cross_dock=True)
+        self.assertEqual(flow.records['a'].state,'AT_INBOUND');self.assertEqual(flow.charging_requests,{'r':'charge'})

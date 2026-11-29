@@ -111,6 +111,9 @@ class CargoFlow:
         self.carriers = {}
         self.busy_robots = {}
         self.outbound_claims = {}
+        self.charging_requests = {}
+        self.charging_grants = {}
+        self.charging_grant_versions = {}
         self.charging_robots = {}
         for cid, order in out_map.items():
             incoming = in_map.get(cid)
@@ -210,6 +213,12 @@ class CargoFlow:
         chargers={f.id for f in self.map.facilities if f.type=='CHARGING'}
         if any(not isinstance(robot,str) or not robot or station not in chargers for robot,station in self.charging_robots.items()) or len(set(self.charging_robots.values()))!=len(self.charging_robots):
             raise ValueError('invalid or duplicate charging occupancy')
+        if any(not isinstance(robot,str) or not robot or station not in chargers for robot,station in self.charging_requests.items()):
+            raise ValueError('invalid charging request')
+        if set(self.charging_grant_versions)!=set(self.charging_grants) or any(type(v) is not int or v<=0 for v in self.charging_grant_versions.values()) or any(station not in chargers or self.charging_requests.get(robot)!=station for station,robot in self.charging_grants.items()) or len(set(self.charging_grants.values()))!=len(self.charging_grants) or set(self.charging_grants)&set(self.charging_robots.values()):
+            raise ValueError('invalid charging approach grant')
+        if set(self.charging_requests)&(set(expected_busy)|set(expected_carriers)|set(expected_claims)|set(self.charging_robots)):
+            raise ValueError('charging requester has conflicting ownership')
         if set(self.charging_robots)&(set(expected_busy)|set(expected_carriers)|set(expected_claims)):
             raise ValueError('charging robot cannot carry cargo or perform lift')
         if (expected_inventory!=self.inventory or expected_reservations!=self.reservations or expected_carriers!=self.carriers or
@@ -299,7 +308,7 @@ class CargoFlow:
     @_checked
     def lift_inbound(self, cargo_id: str, robot: str, at: float, *, cross_dock: bool = False):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots or robot in self.outbound_claims:
+        if cargo.state != 'AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots or robot in self.outbound_claims or robot in self.charging_requests:
             raise ValueError('cargo or robot unavailable')
         if cross_dock and at < cargo.release_time:
             raise ValueError('cross-dock before release')
@@ -322,7 +331,7 @@ class CargoFlow:
         self._time(at);cargo=self.records[cargo_id]
         if type(allow_unreserved) is not bool or cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or (cargo.reserved_cell is None and not allow_unreserved) or at<cargo.release_time:
             raise ValueError('cargo is not eligible for reserved cross-docking')
-        if not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots or robot in self.outbound_claims:
+        if not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots or robot in self.outbound_claims or robot in self.charging_requests:
             raise ValueError('robot is unavailable')
         if self.outbound_active[cargo.outbound_port] is not None:
             raise ValueError('outbound port is occupied')
@@ -470,7 +479,7 @@ class CargoFlow:
     @_checked
     def lift_outbound(self, cargo_id: str, robot: str, at: float):
         self._time(at); cargo = self.records[cargo_id]
-        if cargo.state != 'STORED' or cargo.pending_outbound_robot is not None or cargo.claimed_outbound_robot is not None or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots or robot in self.outbound_claims:
+        if cargo.state != 'STORED' or cargo.pending_outbound_robot is not None or cargo.claimed_outbound_robot is not None or at < cargo.release_time or not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots or robot in self.outbound_claims or robot in self.charging_requests:
             raise ValueError('outbound cargo or robot not eligible')
         if self.inventory.get(cargo.cell) != cargo_id:
             raise ValueError('inventory inconsistent')
