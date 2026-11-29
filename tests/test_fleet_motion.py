@@ -156,3 +156,31 @@ class WorkloadEventTests(unittest.TestCase):
         self.assertEqual(flow.inbound_active['in'],'b');self.assertEqual(flow.carriers,{'r':'a'})
         self.assertEqual([e for e in events.events if e[1]=='ARRIVE'],[(5.0,'ARRIVE','a'),(5.0,'ARRIVE','b')])
         self.assertIn((6.0,'ADMIT','b'),events.events)
+    def test_crossdock_port_processing_departure_is_scheduled_at_real_time(self):
+        from gridfleet.dstar import for_task
+        from gridfleet.motion import Trajectory
+        from gridfleet.operation_execution import OperationExecution
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.workload import Inbound,Outbound
+        from gridfleet.workload_events import WorkloadEvents
+        from gridfleet.world_transactions import WorldTransactions
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',0,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1,start_time=start)
+        table.commit('r',build([(0,0)],0));meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));tx=WorldTransactions(clock)
+        shared=SharedExecution(clock,[],minimums={'r':30},continue_after_lift=True);events=WorkloadEvents(shared,work)
+        def begin(world,at,runner):
+            path=for_task(MAP,(0,0),(1,5),loaded=True,inventory=set(),allowed_facilities=frozenset({'in','out'})).path()
+            move=build(path,at+conf.lift_time);trajectory=Trajectory(move.segments,move.initial,at)
+            tx.begin_crossdock_lift('a','r',at,trajectory=trajectory,to_charger_wh=5,waiting_wh=0,charger_reachable=True,allow_unreserved=True)
+            runner.add(OperationExecution(tx,'a','r',minimums={'r':30},to_charger_wh=5,waiting_wh=0,charger_reachable=True))
+        def deliver(world,at,runner):
+            if world.flow.records['a'].state=='CARRIED_OUTBOUND' and meter.state=='IDLE' and 'r' not in runner.members:
+                tx.begin_delivery_drop('a','r',at,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+                runner.add(OperationExecution(tx,'a','r',minimums={'r':30},to_charger_wh=5,waiting_wh=0,charger_reachable=True))
+        shared.schedule_action(0,20,begin);shared.add_after_batch(deliver);shared.run()
+        cargo=flow.records['a'];self.assertEqual(cargo.state,'DEPARTED')
+        self.assertEqual(cargo.departed_time,cargo.outbound_started+flow.processing_time)
+        self.assertIn((cargo.departed_time,'DEPART','a'),events.events)

@@ -23,14 +23,23 @@ class WorkloadEvents:
             if (cargo.release_time,cargo.outbound_port)!=(item.release_time,item.outbound_port):raise ValueError('outbound workload mismatch')
         if len(set(workload.initial))!=len(workload.initial) or set(workload.initial)!={cid for cid,cargo in flow.records.items() if cargo.arrival_time is None}:
             raise ValueError('initial workload mismatch')
-        self.runner=runner;self.events=[];runner._workload_events=self
-        runner.add_after_batch(self._admit)
+        self.runner=runner;self.events=[];self._departures=set();runner._workload_events=self
+        runner.add_after_batch(self._after_batch)
         # Stable input order breaks ties; releases happen before same-time
         # arrivals and after previously scheduled operation completions.
         for item in workload.outbound:
             runner.schedule_action(item.release_time,10,lambda world,at,run,cid=item.cargo_id:self._release(world,at,cid))
         for item in workload.inbound:
             runner.schedule_action(item.arrival_time,11,lambda world,at,run,cid=item.cargo_id:self._arrive(world,at,cid))
+    def _after_batch(self,world,at,runner):
+        self._admit(world,at,runner)
+        for cargo_id in world.flow.outbound_active.values():
+            if cargo_id is not None and cargo_id not in self._departures:
+                cargo=world.flow.records[cargo_id];when=cargo.outbound_started+world.flow.processing_time
+                self._departures.add(cargo_id)
+                runner.schedule_action(when,0,lambda current,time,run,cid=cargo_id:self._depart(current,time,cid))
+    def _depart(self,world,at,cargo_id):
+        world.flow.depart(cargo_id,at);self.events.append((at,'DEPART',cargo_id))
     def _admit(self,world,at,runner):
         for port in sorted(world.flow.queues):
             if world.flow.inbound_active[port] is None and world.flow.queues[port]:
