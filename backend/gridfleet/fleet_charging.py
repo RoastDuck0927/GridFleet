@@ -13,13 +13,15 @@ from gridfleet.shared_execution import SharedExecution
 from gridfleet.world_transactions import WorldTransactions
 
 class FleetChargingRunner:
-    def __init__(self,clock,robots):
+    def __init__(self,clock,robots,*,runner=None):
         if not isinstance(robots,(tuple,list)) or not robots or len(set(robots))!=len(robots) or not set(robots)<=set(clock.meters):
             raise ValueError('nonempty distinct registered charging robots required')
         self.clock=clock;self.robots=tuple(sorted(robots));self.phase={r:'NEW' for r in self.robots};self.sessions=[];self._started={}
         self.paths={r:[] for r in self.robots};self.initial_positions={r:clock.table.get(r).trajectory.position_at(clock.flow.time) for r in self.robots}
         self.floors={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in clock.meters.items()}
-        self.runner=SharedExecution(clock,[],minimums=self.floors)
+        if runner is not None and (not isinstance(runner,SharedExecution) or runner.clock is not clock or runner.engine.status!='CREATED'):
+            raise ValueError('fresh shared runner for this world required')
+        self.runner=SharedExecution(clock,[],minimums=self.floors) if runner is None else runner
         stations={f.id:ChargingStation(f.id,next(iter(clock.meters.values())).config.charging_power,warehouse_map=clock.flow.map)
                   for f in clock.flow.map.facilities if f.type=='CHARGING'}
         if not stations:raise ValueError('no charging stations')
@@ -84,9 +86,11 @@ class FleetChargingRunner:
                 runner.add(MotionExecution(world,robot,minimums=runner.minimums))
                 def clear(current,when,shared,r=robot,sid=station_id,b=budget):self.coordinator.release_after_exit(r,sid,when,exit_budget=b)
                 runner.schedule_action(clearance,0,clear);break
+        newly_done=False
         for robot in self.robots:
             if self.phase[robot]=='EXITING' and robot not in runner.members and robot not in world.flow.charging_robots:
-                self.phase[robot]='DONE'
+                self.phase[robot]='DONE';newly_done=True
+        if newly_done:runner.schedule_action(at,30,lambda current,when,shared:None)
         for station_id in sorted(self.coordinator.stations):
             if not self.queue.queues[station_id] or station_id in self.queue.grants or self.coordinator.stations[station_id].occupant is not None:continue
             try:robot,plan=self.queue.grant_next(station_id,at)

@@ -18,15 +18,15 @@ from gridfleet.workload_events import WorkloadEvents
 from gridfleet.world_transactions import WorldTransactions
 
 class FleetInitialSerialDispatcher:
-    def __init__(self,initialized: InitializedWorld):
+    def __init__(self,initialized: InitializedWorld,*,allow_low_soc=False):
         if not isinstance(initialized,InitializedWorld):raise ValueError('optimized initialized world required')
         world=initialized.clock;scenario=initialized.scenario;work=scenario.workload
         if work.inbound or not work.initial or not world.meters or {x.cargo_id for x in initialized.layout.stocks}!=set(work.initial):
             raise ValueError('runner requires optimized initial inventory and no inbound orders')
-        if world.flow.time!=0 or any(m.state!='IDLE' or charge_required(m.battery,m.config.charge_low) for m in world.meters.values()):
+        if type(allow_low_soc) is not bool or world.flow.time!=0 or any(m.state!='IDLE' or (not allow_low_soc and charge_required(m.battery,m.config.charge_low)) for m in world.meters.values()):
             raise ValueError('fresh, idle, adequately charged robots required')
         self.clock=world;self.config=scenario.config;self.weights=scenario.algorithms.priority_weights
-        self.robots=tuple(sorted(world.meters));self.floors={r:max(m.config.energy_reserve,m.config.charge_low)*m.battery.capacity_wh for r,m in world.meters.items()}
+        self.robots=tuple(sorted(world.meters));self.floors={r:(m.config.energy_reserve if allow_low_soc else max(m.config.energy_reserve,m.config.charge_low))*m.battery.capacity_wh for r,m in world.meters.items()}
         self.runner=SharedExecution(world,[],minimums=self.floors,continue_after_lift=True)
         self.workload_events=WorkloadEvents(self.runner,work);self.tx=WorldTransactions(world)
         self.active=None;self.assignments=[];self.paths={r:[] for r in self.robots}

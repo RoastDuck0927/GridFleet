@@ -819,3 +819,31 @@ class EnergyFloorCompositionTests(unittest.TestCase):
         def third(current,at,shared):seen.append(shared.minimums['r'])
         runner.schedule_action(1,0,first);runner.schedule_action(2,0,second);runner.schedule_action(3,0,third)
         runner.run();self.assertEqual(seen,[40,50,35])
+
+class ConcurrentFleetInitialChargingTests(unittest.TestCase):
+    def test_low_initial_fleet_charges_then_executes_real_orders(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',0,'out2')),('a','b'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=1,initial_soc=.2)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(len(dispatcher.charge_runner.sessions),2)
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        histories=[]
+        for robot in dispatcher.robots:
+            paths=dispatcher.charge_runner.paths[robot]+dispatcher.paths[robot]
+            histories.append(Trajectory(tuple(segment for path in paths for segment in path.segments),dispatcher.initial_positions[robot],0))
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+        self.assertEqual(initial.flow.charging_robots,{});self.assertEqual(initial.flow.charging_requests,{})
+        self.assertEqual(initial.flow.outbound_claims,{})

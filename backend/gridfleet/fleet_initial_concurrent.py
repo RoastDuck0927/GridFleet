@@ -6,7 +6,8 @@ implemented. Conservative static protection can report STALLED.
 """
 from gridfleet.assignment import FeasibleEdge,WaitingTask,Task,fair_hungarian,nearest
 from gridfleet.dstar import for_task
-from gridfleet.energy import energy_for,trajectory_energy
+from gridfleet.energy import energy_for,trajectory_energy,charge_required
+from gridfleet.fleet_charging import FleetChargingRunner
 from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
 from gridfleet.motion import Trajectory
 from gridfleet.motion_execution import MotionExecution
@@ -17,9 +18,13 @@ from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
 
 class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def __init__(self,initialized):
-        super().__init__(initialized)
-        self.claims={};self.protected={};self.task_intervals=[]
+        low={r for r,m in initialized.clock.meters.items() if charge_required(m.battery,m.config.charge_low)}
+        if low and low!=set(initialized.clock.meters):
+            raise ValueError('mixed initial charge levels are not yet supported by this runner')
+        super().__init__(initialized,allow_low_soc=bool(low))
+        self.claims={};self.protected={};self.task_intervals=[];self.charge_pending=set(low);self.charge_runner=None
         self.runner.add_floor_provider(self._refresh_idle_energy)
+        if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
     def _position_cell(self,robot,at):
         p=self.clock.table.get(robot).trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
         return (int(p[0]//size),int(p[1]//size))
@@ -75,7 +80,26 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         c=self.config;floors={}
         queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
         for robot in self.robots:
-            if robot in runner.members or robot in self.claims or robot in world.flow.carriers or robot in world.flow.busy_robots or robot in world.flow.outbound_claims:continue
+            if robot in self.charge_pending:
+                if self.charge_runner is None or self.charge_runner.phase[robot]!='DONE':continue
+                start=self._cell(robot,at);blocked=set();size=world.flow.map.cell_size_meters
+                stations={s.cell for s in self.charge_runner.coordinator.stations.values()}
+                for other in self.robots:
+                    if other==robot:continue
+                    plan=world.table.get(other);p=plan.trajectory.position_at(at)
+                    cell=(int(p[0]//size),int(p[1]//size))
+                    if abs(plan.trajectory.velocity_at(at))<=1e-10 and cell not in stations:blocked.add(cell)
+                route=self._charger_route(robot,start,at,blocked)
+                if route is None:raise ValueError('charged idle robot has no safe charger route')
+                remaining=sum(self.charge_runner.phase[r]!='DONE' for r in self.charge_pending)
+                from gridfleet.motion import MotionProfile
+                step=MotionProfile.build(size,c.acceleration,c.deceleration,c.max_speed).duration+c.direction_change_time
+                wait=remaining*(2*world.flow.map.rows*world.flow.map.cols*step+c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
+                floor=max(c.charge_low*c.battery_capacity_wh,c.energy_reserve*c.battery_capacity_wh+route[0]+queue_wh)
+                if world.meters[robot].battery.remaining_wh<floor+energy_for(c.idle_power,wait):
+                    raise ValueError('charged idle robot cannot safely wait for the fleet')
+                floors[robot]=floor;continue
+            if robot in runner.members or robot in self.claims or robot in world.flow.carriers or robot in world.flow.busy_robots or robot in world.flow.outbound_claims or robot in world.flow.charging_robots or robot in world.flow.charging_requests:continue
             start=self._cell(robot,at);blocked=set();wait_until=at
             for other in self.robots:
                 if other==robot:continue
@@ -96,6 +120,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         return floors
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
+        if self.charge_pending:
+            if any(self.charge_runner.phase[r]!='DONE' for r in self.charge_pending):return
+            self.charge_pending.clear()
         # Finished approaches become actual protected lifts, only after the
         # real robot is at the claimed source and stock is still present.
         for robot in tuple(sorted(self.claims)):
