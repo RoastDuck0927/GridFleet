@@ -30,10 +30,19 @@ class FleetChargingRunner:
         self.queue.bind_runner(self.runner,base_minimums=self.floors)
         self.runner.add_after_batch(self._dispatch);self.runner.schedule_action(clock.flow.time,20,lambda world,at,shared:None)
     def add_robots(self,robots,at):
-        if not isinstance(robots,(tuple,list)) or not robots or len(set(robots))!=len(robots) or at!=self.runner.engine.time or not set(robots)<=set(self.clock.meters):
+        from math import isfinite
+        if (not isinstance(robots,(tuple,list)) or not robots or len(set(robots))!=len(robots)
+                or not set(robots)<=set(self.clock.meters) or isinstance(at,bool) or not isinstance(at,(int,float))
+                or not isfinite(at) or at!=self.runner.engine.time or at!=self.clock.flow.time
+                or self.runner.engine.status not in ('CREATED','RUNNING','PAUSED')):
             raise ValueError('invalid charging job addition')
+        flow=self.clock.flow
         for robot in robots:
             if robot in self.phase and self.phase[robot]!='DONE':raise ValueError('robot already has a charging job')
+            if (robot in self.runner.members or robot in flow.carriers or robot in flow.busy_robots or
+                    robot in flow.outbound_claims or robot in flow.charging_requests or robot in flow.charging_robots):
+                raise ValueError('charging job requires an available empty robot')
+            self._cell(robot,at)
         for robot in robots:
             if robot not in self.phase:
                 self.paths[robot]=[];self.initial_positions[robot]=self.clock.table.get(robot).trajectory.position_at(at)

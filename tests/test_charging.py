@@ -320,9 +320,17 @@ class AutomaticFleetChargingTests(unittest.TestCase):
         world=WorldClock(flow,table,meters,InventoryTimeline(OPEN_MAP))
         shared=SharedExecution(world,[],minimums={'r1':25,'r2':25});fleets=[]
         def attach(current,at,runner):fleets.append(FleetChargingRunner(current,['r1'],runner=runner))
+        def reject_partial(current,at,runner):
+            with self.assertRaises(ValueError):fleets[0].add_robots(['r2','r1'],at)
+            self.assertNotIn('r2',fleets[0].phase)
+            self.assertNotIn('r2',fleets[0].paths)
         def add(current,at,runner):fleets[0].add_robots(['r2'],at)
-        shared.schedule_action(1,20,attach);shared.schedule_action(2000,20,add);shared.run()
+        shared.schedule_action(1,20,attach);shared.schedule_action(10,20,reject_partial)
+        shared.schedule_action(2000,20,add);shared.run()
         fleet=fleets[0]
+        phase_before=dict(fleet.phase)
+        with self.assertRaises(ValueError):fleet.add_robots(['r1'],world.flow.time)
+        self.assertEqual(fleet.phase,phase_before)
         self.assertEqual([session[0] for session in fleet.sessions],['r1','r2'])
         self.assertTrue(all(state=='DONE' for state in fleet.phase.values()))
         self.assertTrue(all(after>before for _,_,_,_,before,after in fleet.sessions))
