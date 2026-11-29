@@ -38,12 +38,13 @@ def phase_state(segments,initial,t):
     return pos,velocity,accel
 
 
-def continuous_collision(a,b,start_a,start_b,limits,horizon):
-    cuts={0.,horizon}
+def continuous_collision(a,b,start_a,start_b,limits,horizon,begin=0.):
+    if horizon<=begin:return False
+    cuts={begin,horizon}
     for segment in a+b:
         p=segment['profile'];start=segment['start_time'];ta=p['acceleration_time'];tc=p['cruise_time'];td=p['deceleration_time']
         cuts.update((start,start+ta,start+ta+tc,start+ta+tc+td))
-    cuts=sorted(x for x in cuts if 0<=x<=horizon)
+    cuts=sorted(x for x in cuts if begin<=x<=horizon)
     for left,right in zip(cuts,cuts[1:]):
         mid=(left+right)/2;pa,va,aa=phase_state(a,start_a,mid);pb,vb,ab=phase_state(b,start_b,mid)
         polynomials=[(.5*(aa[i]-ab[i]),va[i]-vb[i],pa[i]-pb[i]) for i in range(2)]
@@ -89,6 +90,18 @@ def main():
     original={x['cargo_id']:x['cell'] for x in data['initial_layout']['stocks']}
     require({x['cargo_id']:x['cell'] for x in history}==original,'initial storage changed')
     require(all(x['end']>=releases[x['cargo_id']] for x in history),'stock cleared before release')
+    if 'task_intervals' in data:
+        def end_time(segment):
+            p=segment['profile']
+            return segment['start_time']+p['acceleration_time']+p['cruise_time']+p['deceleration_time']
+        require(any(a['start_time']<end_time(b) and b['start_time']<end_time(a) for a in trajectories[robots[0]] for b in trajectories[robots[1]]),'no actual concurrent movement')
+        for cid,robot,assigned,arrival,pickup,end in data['task_intervals']:
+            require(robot in trajectories and cid in records and assigned<=arrival<=pickup<=end,'invalid task interval')
+            for pallet in history:
+                if pallet['cargo_id']==cid:continue
+                begin=max(pickup,pallet['start']);finish=min(end,pallet['end'])
+                center=[pallet['cell'][0]+.5,pallet['cell'][1]+.5]
+                require(not continuous_collision(trajectories[robot],[],starts[robot],center,limits,finish,begin),'loaded robot intersects another stored pallet')
     require(all(v>=cfg['energy_reserve']*cfg['battery_capacity_wh'] for v in data['final_energy_wh'].values()),'energy below reserve')
     require(data['report']['planned_outbound']==len(records)==data['report']['completed_outbound'],'report count mismatch')
     print(json.dumps({'verified':True,'robots':len(robots),'cargo':len(records),'continuous_collision':False,'scope':'recorded two-robot scenario only'}))

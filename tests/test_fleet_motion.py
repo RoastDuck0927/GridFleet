@@ -657,3 +657,58 @@ class FleetInitialSerialTests(unittest.TestCase):
                 histories=[Trajectory(tuple(segment for path in dispatcher.paths[r] for segment in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
                 self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
                 self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+
+class ConcurrentInitialDispatcherTests(unittest.TestCase):
+    def exercise(self,strategy):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',0,'out2')),('a','b'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=1 if strategy=='hungarian' else 4,assignment=strategy)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(len(dispatcher.assignments),2);self.assertEqual(dispatcher.assignments[0][0],dispatcher.assignments[1][0])
+        self.assertEqual(len({r for _,r,_ in dispatcher.assignments}),2)
+        histories=[Trajectory(tuple(segment for path in dispatcher.paths[r] for segment in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
+        self.assertTrue(any(a.start_time<b.end_time and b.start_time<a.end_time for a in histories[0].segments for b in histories[1].segments))
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        by_robot=dict(zip(dispatcher.robots,histories))
+        for cid,robot,_,_,pickup,end in dispatcher.task_intervals:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(by_robot[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+        self.assertEqual(initial.flow.outbound_claims,{})
+        from gridfleet.occupancy import coverage
+        for robot in dispatcher.robots:
+            other=next(r for r in dispatcher.robots if r!=robot)
+            for path in dispatcher.paths[robot]:
+                cells={x.cell for x in coverage(path,warehouse.rows,warehouse.cols,cell_size=1,half_row=.475,half_col=.475,time_buffer=.01)}
+                self.assertFalse(cells & dispatcher.protected[other][0])
+    def test_concurrent_hungarian(self):self.exercise('hungarian')
+    def test_concurrent_nearest(self):self.exercise('nearest')
+
+def independent_loaded_pallet_collision(trajectory,pallet_cell,begin,end):
+    """Analytical overlap on a clipped interval, independent of reservations."""
+    from test_continuous_oracle import boundaries,local_polynomial,roots
+    if end<=begin:return False
+    center=(pallet_cell[0]+.5,pallet_cell[1]+.5);limit=.95
+    cuts=sorted(set([begin,end]+[x for x in boundaries(trajectory) if begin<x<end]))
+    for left,right in zip(cuts,cuts[1:]):
+        mid=(left+right)/2;pos,vel,acc=local_polynomial(trajectory,mid)
+        polynomials=[(.5*acc[i],vel[i],pos[i]-center[i]) for i in range(2)]
+        candidates=[left-mid,right-mid]
+        for a,b,c in polynomials:
+            for side in (-limit,limit):candidates.extend(t for t in roots(a,b,c-side) if left-mid<=t<=right-mid)
+        candidates.sort();checks=candidates+[(x+y)/2 for x,y in zip(candidates,candidates[1:])]
+        if any(all(abs(a*t*t+b*t+c)<=limit+1e-9 for a,b,c in polynomials) for t in checks):return True
+    return False
