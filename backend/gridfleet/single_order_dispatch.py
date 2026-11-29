@@ -40,6 +40,7 @@ class SingleOrderDispatcher:
         self.charging=ChargingCoordinator(clock.flow,clock.table,clock.meters,stations)
         self.runner.add_after_batch(self._dispatch)
         self._charge_budget=None;self._charging_phase=None;self._station_id=None;self._exit_budget=None;self._charge_check=None
+        self.charge_sessions=[];self._charge_started=None
         if needs_charge:self.runner.schedule_action(0,20,self._start_charge)
         else:self.runner.schedule_action(0,20,lambda world,at,runner:None)
     def _charger(self,cell,at):
@@ -97,9 +98,12 @@ class SingleOrderDispatcher:
         if self._charging_phase=='TO_STATION':
             self._exit_target,self._exit_budget=self._exit_plan(station,at)
             self.charging.schedule_charge(runner,self.robot,station.id,at,target_soc=self.config.charge_target,exit_budget=self._exit_budget)
+            self._charge_started=(station.id,at,meter.battery.remaining_wh)
             self._charging_phase='CHARGING';return True
         if self._charging_phase=='CHARGING':
             if meter.state=='CHARGING':return True
+            sid,started,initial=self._charge_started
+            self.charge_sessions.append((sid,started,at,initial,meter.battery.remaining_wh));self._charge_started=None
             plan,clearance=self.charging.plan_exit(self.robot,station.id,self._exit_target,at,exit_budget=self._exit_budget)
             self._charging_phase='EXITING';runner.add(MotionExecution(world,self.robot,minimums=self.floors))
             def clear(current,when,shared):self.charging.release_after_exit(self.robot,station.id,when,exit_budget=self._exit_budget)

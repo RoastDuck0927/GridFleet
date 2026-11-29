@@ -69,7 +69,7 @@ class ChargingStation:
         if loaded or self.occupant is not None or table.now!=at or table.warehouse_map!=self.map:raise ValueError('station unavailable, loaded or map/clock mismatch')
         plan=table.get(robot_id)
         center=((self.cell[0]+.5)*table.cell_size,(self.cell[1]+.5)*table.cell_size)
-        if plan is None or plan.trajectory.position_at(at)!=center or plan.trajectory.velocity_at(at)!=0:
+        if plan is None or plan.trajectory.position_at(at)!=center or abs(plan.trajectory.velocity_at(at))>1e-10:
             raise ValueError('robot is not stopped at the charging station')
         self.occupant=robot_id
 

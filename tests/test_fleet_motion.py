@@ -298,3 +298,16 @@ class SingleOrderDispatcherTests(unittest.TestCase):
         self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
         self.assertIsNotNone(flow.records['a'].stored_at);self.assertGreater(flow.time,3000)
         self.assertGreaterEqual(clock.inventory.intervals[0].end,2000)
+    def test_very_long_wait_runs_multiple_real_charging_sessions(self):
+        from gridfleet.single_order_dispatch import SingleOrderDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',10000,'in'),),(Outbound('a',10000,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        conf=ScenarioConfig(idle_power=1000);meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));dispatcher=SingleOrderDispatcher(clock,work)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
+        self.assertGreaterEqual(len(dispatcher.charge_sessions),2)
+        for station,start,end,before,after in dispatcher.charge_sessions:
+            self.assertAlmostEqual(after-before,conf.charging_power*(end-start)/3600,places=7)
