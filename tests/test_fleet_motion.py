@@ -635,3 +635,25 @@ class FleetInitialSerialTests(unittest.TestCase):
             dispatcher.run()
         self.assertEqual(initial.flow.time,0);self.assertEqual(initial.flow.records['a'].state,'STORED')
         self.assertTrue(all(m.battery.remaining_wh==500 for m in initial.meters.values()))
+    def test_two_robot_initial_positions_across_six_seeds(self):
+        from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',10,'out2')),('a','b'))
+        for seed in range(6):
+            with self.subTest(seed=seed):
+                initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=seed)))
+                dispatcher=FleetInitialSerialDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
+                histories=[Trajectory(tuple(segment for path in dispatcher.paths[r] for segment in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
+                self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+                self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
