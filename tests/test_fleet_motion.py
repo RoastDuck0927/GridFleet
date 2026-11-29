@@ -518,3 +518,26 @@ class SerialMixedDispatcherTests(unittest.TestCase):
         self.assertEqual(len(dispatcher.charge_sessions),1)
         self.assertEqual(initialized.flow.records['a'].state,'STORED')
         self.assertEqual(dispatcher.runner.engine.status,'FAILED')
+    def test_many_fifo_orders_complete_or_reject_without_losing_plans(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.metrics import cargo_report
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        from test_storage import MAP as LINE_MAP
+        ids=('a','b','c','d','e');releases=(0,2,60,4,100)
+        work=Workload(tuple(Inbound(cid,0,'in') for cid in ids),tuple(Outbound(cid,t,'out') for cid,t in zip(ids,releases)),())
+        for seed in range(3):
+            with self.subTest(seed=seed):
+                init=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1,seed=seed)))
+                dispatcher=SerialMixedDispatcher(init);self.assertEqual(dispatcher.run(),'COMPLETED')
+                self.assertTrue(all(item.state in ('DEPARTED','REJECTED') for item in init.flow.records.values()))
+                self.assertTrue(all(item.outbound_started>=item.release_time for item in init.flow.records.values() if item.state=='DEPARTED'))
+                report=cargo_report(init.flow)
+                self.assertEqual(report.planned_outbound,5)
+                self.assertEqual(report.completed_outbound+report.failed_outbound,5)
+                admissions=[cid for _,kind,cid in dispatcher.workload_events.events if kind=='ADMIT']
+                self.assertEqual(admissions,list(ids))
+                positions={}
+                for item in init.inventory_timeline.intervals:
+                    self.assertNotIn(item.cargo_id,positions);positions[item.cargo_id]=item.cell
