@@ -139,6 +139,25 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 raise ValueError('idle robot cannot safely wait and reach a charger')
             floors[robot]=floor
         return floors
+    def _expand_charging_set(self,at):
+        # Idle vehicles that cannot wait through the full charging queue must
+        # enter it as well; otherwise a safe first charge can strand them.
+        from gridfleet.motion import MotionProfile
+        c=self.config;size=self.clock.flow.map.cell_size_meters
+        step=MotionProfile.build(size,c.acceleration,c.deceleration,c.max_speed).duration+c.direction_change_time
+        service=2*self.clock.flow.map.rows*self.clock.flow.map.cols*step+c.charge_target*c.battery_capacity_wh/c.charging_power*3600
+        queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
+        while True:
+            added=set()
+            for robot in self.robots:
+                if robot in self.charge_pending:continue
+                route=self._charger_route(robot,self._cell(robot,at),at,self._other_occupied(robot,at))
+                if route is None:raise ValueError('idle robot has no safe charger route before fleet charging')
+                floor=max(c.charge_low*c.battery_capacity_wh,c.energy_reserve*c.battery_capacity_wh+route[0]+queue_wh)
+                if self.clock.meters[robot].battery.remaining_wh<floor+energy_for(c.idle_power,service*len(self.charge_pending)):
+                    added.add(robot)
+            if not added:return
+            self.charge_pending.update(added)
     def _clear_watches(self,runner):
         for robot in tuple(self._watches):
             version=self._watch_versions.get(robot,0)+1;self._watch_versions[robot]=version
@@ -200,7 +219,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if self.charge_pending:
             # Drain committed cargo work before moving vehicles to a charger.
             if runner.members or self.claims or flow.carriers or flow.busy_robots or any(item.state=='AT_OUTBOUND' for item in remaining):return
-            self._clear_watches(runner)
+            self._expand_charging_set(at);self._clear_watches(runner)
             jobs=tuple(sorted(self.charge_pending));self.charging_active=True
             if self.charge_runner is None:self.charge_runner=FleetChargingRunner(world,jobs,runner=runner)
             else:self.charge_runner.add_robots(jobs,at)
