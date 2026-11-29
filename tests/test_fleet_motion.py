@@ -1013,3 +1013,34 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
         self.assertEqual(initial.flow.records['a'].state,'STORED')
         self.assertEqual(len(dispatcher.charge_runner.sessions),1)
         self.assertEqual(dispatcher.assignments,[])
+
+    def test_empty_claim_preempts_at_reserved_stop_then_replans(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);requested=[]
+        def request(world,at,runner):
+            robot=next(iter(dispatcher.claims));plan=world.table.get(robot)
+            self.assertGreater(abs(plan.trajectory.velocity_at(at)),0)
+            self.assertEqual(world.flow.records['a'].state,'STORED')
+            requested.append((at,robot,dispatcher.claims[robot][1]))
+            dispatcher.request_claim_preemption(robot,at)
+            self.assertEqual(world.flow.outbound_claims[robot],'a')
+        dispatcher.runner.schedule_action(.1,20,request)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        at,robot,cid=dispatcher.cancelled_claims[0]
+        self.assertEqual((at,robot,cid),(requested[0][2],requested[0][1],'a'))
+        self.assertGreater(at,requested[0][0]);self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        self.assertEqual(initial.flow.outbound_claims,{})
+        paths=dispatcher.paths[robot]
+        for a,b in zip(paths,paths[1:]):self.assertEqual(a.position_at(a.end_time),b.initial)

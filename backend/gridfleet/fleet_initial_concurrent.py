@@ -23,6 +23,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         low={r for r,m in initialized.clock.meters.items() if charge_required(m.battery,m.config.charge_low)}
         super().__init__(initialized,allow_low_soc=bool(low))
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
+        self.preempt_pending=set();self.cancelled_claims=[]
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
         if low:
@@ -46,6 +47,18 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.runner._base_minimums={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in self.clock.meters.items()}
         self.runner.add_floor_provider(self._refresh_idle_energy)
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
+    def request_claim_preemption(self,robot,at):
+        """Cancel an empty approach at its already reserved pickup stop.
+
+        This bounded request keeps the existing trajectory and reservation
+        until the robot stops; no cargo operation or loaded task is interrupted.
+        """
+        if (at!=self.clock.flow.time or at!=self.runner.engine.time or self.runner.engine.status not in ('RUNNING','PAUSED')
+                or robot not in self.claims or robot not in self.runner.members or robot in self.preempt_pending):
+            raise ValueError('no interruptible empty approach at this time')
+        if self.clock.flow.outbound_claims.get(robot)!=self.claims[robot][0]:
+            raise ValueError('outbound claim no longer matches the approach')
+        self.preempt_pending.add(robot)
     def _position_cell(self,robot,at):
         p=self.clock.table.get(robot).trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
         return (int(p[0]//size),int(p[1]//size))
@@ -203,6 +216,17 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             plan=world.table.get(robot)
             if cargo.claimed_outbound_robot!=robot or plan is None:raise ValueError('claimed task lost its reservation')
             if at<arrival:continue
+            if robot in self.preempt_pending:
+                from gridfleet.reservations import ReservationConflict
+                self.preempt_pending.remove(robot)
+                try:self.tx.cancel_outbound_claim(cid,robot,at,expected_version=plan.version)
+                except ReservationConflict:pass  # Preserve the original trip if a stationary reservation is unsafe.
+                else:
+                    del self.claims[robot];self.protected.pop(robot,None)
+                    original=self.paths[robot][-1]
+                    self.paths[robot][-1]=Trajectory(tuple(segment for segment in original.segments if segment.end_time<=arrival),original.initial,original.start_time)
+                    self.task_intervals=[entry for entry in self.task_intervals if not (entry[0]==cid and entry[1]==robot and entry[3]==arrival)]
+                    self.cancelled_claims.append((at,robot,cid));continue
             remaining=tuple(s for s in plan.trajectory.segments if s.start_time>=pickup)
             future=Trajectory(remaining,plan.trajectory.position_at(at),at)
             self.tx.begin_outbound_lift(cid,robot,at,trajectory=future,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
