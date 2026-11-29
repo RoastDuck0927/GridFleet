@@ -72,3 +72,32 @@ class TwoInboundWorldTests(unittest.TestCase):
                 if pallet.cargo_id!=cid:
                     self.assertFalse(independent_loaded_pallet_collision(trajectory,pallet.cell,max(c.lift_time,pallet.start),min(trajectory.end_time,pallet.end)))
         flow.validate();world._check_inventory(flow.time)
+
+class InboundRetargetSearchTests(unittest.TestCase):
+    def test_blocked_first_candidate_searches_later_safe_slot(self):
+        from gridfleet.storage import allocate_storage,InitialCargo
+        from gridfleet.motion_execution import MotionExecution
+        m=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',100,'out1'),),())
+        flow=CargoFlow(m,work,(),validate_temporal(m,()));c=ScenarioConfig()
+        flow.arrive('a',0);flow.admit('in1',0);old=flow.reserve('a',0).cell;flow.lift_inbound('a','r1',0)
+        first=allocate_storage(m,InitialCargo('a',100,'out1'),'in1',(),origin=old,excluded_cells={old}).cell
+        self.assertIsNotNone(first)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed)
+        table=ReservationTable(5,7,cell_size=1,half_row=.475,half_col=.475,time_buffer=.01,warehouse_map=m)
+        table.commit('r1',stop(old));table.commit('r2',stop(first))
+        meters={r:EnergyMeter(Battery(500,500),c,robot_id=r) for r in ('r1','r2')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(m));tx=WorldTransactions(world)
+        choice,plan,station,charge=tx.search_and_retarget_inbound('a','r1',0,waiting_wh=0)
+        self.assertNotIn(choice.cell,{first,old});self.assertEqual(flow.reservations,{choice.cell:'a'})
+        now=MotionExecution(world,'r1',minimums={'r1':25+charge,'r2':25}).run()
+        tx.begin_storage_drop('a','r1',now,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        OperationExecution(tx,'a','r1',minimums={'r1':25+charge,'r2':25},to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
+        self.assertEqual(flow.inventory,{choice.cell:'a'});self.assertEqual(flow.carriers,{})
+        self.assertFalse(analytic_collision(plan.trajectory,table.get('r2').trajectory,.475,.475))
