@@ -372,3 +372,23 @@ class WorldTransactions:
         if not meter.battery.can_accept(travel,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
             raise ValueError('energy budget does not permit cross-dock task')
         flow.complete_reserved_crossdock_lift(cargo_id,at,table=table)
+
+    def convert_carried_to_crossdock(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
+        """Atomically replace a stopped inbound carrier's route after release."""
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        cargo=flow.records[cargo_id];meter=clock.meters[robot]
+        if cargo.robot!=robot or meter.state not in ('IDLE','WAIT'):
+            raise ValueError('carrier must be stopped and available')
+        old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__)
+        try:
+            plan=flow.convert_carried_to_crossdock(cargo_id,at,trajectory=trajectory,table=table,
+                battery=meter.battery,config=meter.config,to_charger_wh=to_charger_wh,waiting_wh=waiting_wh,charger_reachable=charger_reachable)
+            future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in plan.intervals if x.end>at)
+            if timeline.conflicts(future,loaded=True):raise ValueError('cross-dock path intersects projected inventory')
+            return plan
+        except Exception:
+            if old_plan is not None:table._plans[robot]=old_plan
+            flow.__dict__.clear();flow.__dict__.update(old_flow)
+            raise

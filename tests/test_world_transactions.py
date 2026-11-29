@@ -327,3 +327,28 @@ class CrossDockWorldTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             WorldTransactions(clock).begin_crossdock_lift('a','r',0,trajectory=trajectory,to_charger_wh=5,waiting_wh=0,charger_reachable=True,allow_unreserved=True)
         self.assertEqual(table.get('r'),old);self.assertEqual(flow.inbound_active['in'],'a');self.assertEqual(flow.busy_robots,{})
+
+class CarriedCrossDockWorldTests(unittest.TestCase):
+    def test_stopped_carrier_replaces_route_only_after_release(self):
+        from gridfleet.workload import Inbound
+        from gridfleet.motion_execution import MotionExecution
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',10,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()));flow.arrive('a',0);flow.admit('in',0)
+        cell=flow.reserve('a',0).cell;flow.lift_inbound('a','r',0)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1,start_time=start)
+        table.commit('r',build([(1,2)],0),half_row=.475,half_col=.475)
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),conf,robot_id='r')},InventoryTimeline(MAP))
+        route=for_task(MAP,(1,2),(1,5),loaded=True,inventory=set(),allowed_facilities=frozenset({'out'})).path()
+        tx=WorldTransactions(clock);old=table.get('r')
+        with self.assertRaises(ValueError):tx.convert_carried_to_crossdock('a','r',0,trajectory=build(route,0),to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(table.get('r'),old);self.assertEqual(flow.reservations[cell],'a')
+        clock.advance(0,10,minimums={'r':30})
+        clock.inventory.add(PalletInterval('future',(1,4),11))
+        with self.assertRaises(ValueError):
+            tx.convert_carried_to_crossdock('a','r',10,trajectory=build(route,10),to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(table.get('r'),old);self.assertEqual(flow.reservations[cell],'a')
+        clock.inventory.cancel_future('future')
+        plan=tx.convert_carried_to_crossdock('a','r',10,trajectory=build(route,10),to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(flow.records['a'].state,'CARRIED_OUTBOUND');self.assertNotIn(cell,flow.reservations)
+        self.assertEqual(MotionExecution(clock,'r',minimums={'r':30}).run(),plan.trajectory.end_time)
