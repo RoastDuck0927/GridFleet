@@ -36,7 +36,7 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
         self.charging=ChargingCoordinator(world.flow,world.table,world.meters,stations)
         self.runner.add_after_batch(self._dispatch)
         self._charge_budget=None;self._charging_phase=None;self._station_id=None;self._exit_budget=None;self._charge_check=None
-        self.charge_sessions=[];self._charge_started=None;self.assignments=[];self._chosen=None
+        self.charge_sessions=[];self._charge_started=None;self.assignments=[];self._chosen=None;self._energy_retry_key=None
         if needs_charge:self.runner.schedule_action(0,20,self._start_charge)
         else:self.runner.schedule_action(0,20,lambda world,at,runner:None)
 
@@ -104,9 +104,11 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
             self._schedule_wait_charge(at,item.release_time,'STORED');return
         selection=self._select(world,at,ready)
         if selection is None:
-            if meter.battery.soc<c.charge_target-1e-9:
-                self._start_charge(world,at,runner);return
+            key=tuple(sorted((item.cargo_id,item.cell,item.release_time) for item in remaining))
+            if self._energy_retry_key!=key and meter.battery.soc<c.charge_target-1e-9:
+                self._energy_retry_key=key;self._start_charge(world,at,runner);return
             raise ValueError('no released task has a safe route and energy budget after charging')
+        self._energy_retry_key=None
         cid,(approach,move,charger,task_wh)=selection;self.cargo_id=cid;cargo=flow.records[cid];self._charge_budget=charger
         pos=world.table.get(self.robot).trajectory.position_at(at);size=flow.map.cell_size_meters
         origin=((cargo.cell[0]+.5)*size,(cargo.cell[1]+.5)*size)

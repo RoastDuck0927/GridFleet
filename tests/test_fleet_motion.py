@@ -505,3 +505,16 @@ class SerialMixedDispatcherTests(unittest.TestCase):
         self.assertEqual(dispatcher.run(),'COMPLETED')
         self.assertTrue(all(item.state=='DEPARTED' for item in initialized.flow.records.values()))
         self.assertGreaterEqual(len(dispatcher.charge_sessions),1)
+    def test_unserviceable_energy_budget_fails_after_one_charge_without_loop(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((),(Outbound('a',0,'out'),),('a',))
+        conf=ScenarioConfig(robot_count=1,initial_soc=.3,loaded_power=1000000)
+        initialized=initialize(Scenario.create(LINE_MAP,work,conf));dispatcher=SerialInitialDispatcher(initialized)
+        with self.assertRaisesRegex(ValueError,'after charging'):dispatcher.run()
+        self.assertEqual(len(dispatcher.charge_sessions),1)
+        self.assertEqual(initialized.flow.records['a'].state,'STORED')
+        self.assertEqual(dispatcher.runner.engine.status,'FAILED')

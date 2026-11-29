@@ -34,7 +34,7 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
         self.charging=ChargingCoordinator(world.flow,world.table,world.meters,stations)
         self.runner.add_after_batch(self._dispatch)
         self._charge_budget=None;self._charging_phase=None;self._station_id=None;self._exit_budget=None;self._charge_check=None
-        self.charge_sessions=[];self._charge_started=None;self.assignments=[]
+        self.charge_sessions=[];self._charge_started=None;self.assignments=[];self._energy_retry_key=None
         if needs_charge:self.runner.schedule_action(0,20,self._start_charge)
         else:self.runner.schedule_action(0,20,lambda world,at,runner:None)
     def _inbound_candidate(self,world,cargo,at):
@@ -130,11 +130,13 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
             future.extend((item.release_time,item.cargo_id,'STORED') for item in flow.records.values() if item.state=='STORED' and item.release_time>at)
             if future:
                 deadline,self.cargo_id,state=min(future);self._schedule_wait_charge(at,deadline,state);return
-            if meter.battery.soc<c.charge_target-1e-9:
-                self._start_charge(world,at,runner);return
             # Any terminal rejection may have queued a same-time admission.
             if runner.engine.next_time==at:return
+            key=tuple(sorted((item.cargo_id,item.state,item.reserved_cell,item.cell) for item in flow.records.values()))
+            if self._energy_retry_key!=key and meter.battery.soc<c.charge_target-1e-9:
+                self._energy_retry_key=key;self._start_charge(world,at,runner);return
             raise ValueError('no pending mixed task has a safe route and energy budget')
+        self._energy_retry_key=None
         cid,candidate=selected;self.cargo_id=cid;cargo=flow.records[cid]
         if candidate[0]=='OUTBOUND':
             approach,move,charger,task_wh=candidate[1];target=cargo.cell
