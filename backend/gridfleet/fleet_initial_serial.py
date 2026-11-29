@@ -71,9 +71,22 @@ class FleetInitialSerialDispatcher:
         if charger is None:return None
         empty_wh=trajectory_energy(approach,move_power_w=c.empty_power,idle_power_w=c.idle_power)
         loaded_wh=trajectory_energy(move,move_power_w=c.loaded_power,idle_power_w=c.idle_power)
-        task_wh=empty_wh+loaded_wh+energy_for(c.lift_drop_power,c.lift_time+c.drop_time)
+        task_wh=empty_wh+loaded_wh+energy_for(c.lift_drop_power,c.lift_time+c.drop_time)+energy_for(c.idle_power,flow.processing_time)
         reserve=max(c.energy_reserve,c.charge_low)
         if not self.clock.meters[robot].battery.can_accept(task_wh,charger,0,reserve,charger_reachable=True):return None
+        # While this task executes, every other robot remains stationary. It
+        # must retain enough energy both to wait and to reach a charger after
+        # the active vehicle stops at its outbound port.
+        finish=move.end_time+c.drop_time+flow.processing_time
+        for other in self.robots:
+            if other==robot:continue
+            other_start=self._cell(other,at)
+            post_blocked={self._cell(r,at) for r in self.robots if r not in (robot,other)}|{goal}
+            other_charger=self._charger_energy(other,other_start,finish,post_blocked)
+            if other_charger is None:return None
+            wait_wh=energy_for(c.idle_power,finish-at)
+            safety=max(self.floors[other],c.energy_reserve*self.clock.meters[other].battery.capacity_wh+other_charger)
+            if self.clock.meters[other].battery.remaining_wh<wait_wh+safety:return None
         return approach,move,charger,task_wh
     def _choose(self,at,ready):
         flow=self.clock.flow;total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];candidates={}
@@ -94,6 +107,14 @@ class FleetInitialSerialDispatcher:
         robot,cid=min(matching,key=lambda pair:(0 if scores[pair[1]][0]>=300 else 1,
             -scores[pair[1]][0] if scores[pair[1]][0]>=300 else 0,-scores[pair[1]][1],pair[1],pair[0]))
         return robot,cid,candidates[(robot,cid)]
+    def _check_safe_wait(self,at,deadline):
+        for robot in self.robots:
+            meter=self.clock.meters[robot];start=self._cell(robot,at);blocked=self._blocked(robot,at)
+            charger=self._charger_energy(robot,start,at,blocked)
+            if charger is None:raise ValueError('idle robot has no safe charger route; charging recovery unavailable')
+            minimum=max(self.floors[robot],meter.config.energy_reserve*meter.battery.capacity_wh+charger)
+            if meter.battery.remaining_wh<minimum+energy_for(meter.config.idle_power,deadline-at):
+                raise ValueError('idle robot requires charging before next release; charging unavailable')
     def _dispatch(self,world,at,runner):
         if runner.members:return
         if self.active is not None and world.flow.records[self.active[1]].state=='DEPARTED':self.active=None
@@ -113,11 +134,13 @@ class FleetInitialSerialDispatcher:
         else:
             ready=world.flow.ready_outbound(at)
             if not ready:
-                if any(item.release_time>at for item in remaining):return
+                future=[item.release_time for item in remaining if item.release_time>at]
+                if future:self._check_safe_wait(at,min(future));return
                 runner.engine.stall('no released initial cargo is physically reachable');return
             chosen=self._choose(at,ready)
             if chosen is None:
-                if any(item.release_time>at for item in remaining):return
+                future=[item.release_time for item in remaining if item.release_time>at]
+                if future:self._check_safe_wait(at,min(future));return
                 runner.engine.stall('no safe task-robot edge; charging or blocker recovery is not implemented');return
             robot,cid,candidate=chosen;cargo=world.flow.records[cid]
             self.assignments.append((at,robot,cid))

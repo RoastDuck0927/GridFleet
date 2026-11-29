@@ -612,3 +612,26 @@ class FleetInitialSerialTests(unittest.TestCase):
         self.assertEqual(len({robot for _,robot,_ in dispatcher.assignments}),2)
         histories=[Trajectory(tuple(segment for path in dispatcher.paths[r] for segment in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+    def test_idle_robot_energy_is_preflighted_before_other_task(self):
+        from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        work=Workload((),(Outbound('a',0,'out'),),('a',))
+        conf=ScenarioConfig(robot_count=2,idle_power=10000000)
+        initial=initialize(Scenario.create(MAP,work,conf));dispatcher=FleetInitialSerialDispatcher(initial)
+        self.assertEqual(dispatcher.run(),'STALLED')
+        self.assertEqual(initial.flow.time,0);self.assertEqual(initial.flow.records['a'].state,'STORED')
+        self.assertTrue(all(m.battery.remaining_wh==500 for m in initial.meters.values()))
+    def test_idle_fleet_refuses_unsafe_wait_before_future_release(self):
+        from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        work=Workload((),(Outbound('a',2000,'out'),),('a',))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,idle_power=1000)))
+        dispatcher=FleetInitialSerialDispatcher(initial)
+        with self.assertRaisesRegex(ValueError,'requires charging before next release'):
+            dispatcher.run()
+        self.assertEqual(initial.flow.time,0);self.assertEqual(initial.flow.records['a'].state,'STORED')
+        self.assertTrue(all(m.battery.remaining_wh==500 for m in initial.meters.values()))
