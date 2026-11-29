@@ -145,3 +145,15 @@ class SearchProgressTests(unittest.TestCase):
         self.assertEqual(events[-1].examined_candidates,result.explored_candidates)
         self.assertAlmostEqual(events[-1].best_score,result.score)
         with self.assertRaises(ValueError):optimize_initial(MAP,cargos,progress='not callable')
+
+class CarriedRetargetCandidateTests(unittest.TestCase):
+    def test_search_uses_actual_origin_and_excludes_previous_slot(self):
+        from gridfleet.storage import allocate_storage
+        result=allocate_storage(MAP,InitialCargo('a',10,'out'),'in',(),origin=(1,3),excluded_cells=frozenset({(1,3)}))
+        self.assertIsNotNone(result.cell);self.assertNotEqual(result.cell,(1,3))
+        self.assertEqual(result.inbound_path[0],(1,3));self.assertEqual(result.inbound_path[-1],result.cell)
+        self.assertTrue(validate_temporal(MAP,(Stock('a',result.cell,10,'out'),)).valid)
+    def test_invalid_origin_and_exclusion_are_rejected(self):
+        from gridfleet.storage import allocate_storage
+        for kwargs in ({'origin':(9,9)},{'origin':(1,0)},{'excluded_cells':{(0,0)}}):
+            with self.assertRaises(ValueError):allocate_storage(MAP,InitialCargo('a',10,'out'),'in',(),**kwargs)

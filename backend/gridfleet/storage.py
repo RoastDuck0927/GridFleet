@@ -363,7 +363,8 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
                      batch_size: int = 20, max_validator_states: int = 10000,
                      weights: DynamicWeights = DynamicWeights(),
                      future_inbound_demand: dict[str,float] | None = None,
-                     traffic_cost: dict[Cell,float] | None = None) -> AllocationResult:
+                     traffic_cost: dict[Cell,float] | None = None,
+                     origin: Cell | None = None, excluded_cells: frozenset[Cell] = frozenset()) -> AllocationResult:
     """Search all ranked candidates until one passes conservative static checks.
 
     `projected` includes actual inventory and pending reservations. The caller
@@ -384,7 +385,15 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
     if not baseline.valid:
         return AllocationResult(None, None, (), (), 0, 'projected inventory failed validation: ' + baseline.reason)
     port = ports[inbound_port]
-    start = (port.row, port.col)
+    start = (port.row, port.col) if origin is None else origin
+    if (not isinstance(start,tuple) or len(start)!=2 or any(type(x) is not int for x in start)
+            or not (0<=start[0]<m.rows and 0<=start[1]<m.cols)
+            or (m.grid[start[0]][start[1]] not in 'AS' and start!=(port.row,port.col))):
+        raise ValueError('invalid inbound planning origin')
+    if (not isinstance(excluded_cells,(set,frozenset)) or any(not isinstance(cell,tuple) or len(cell)!=2
+            or any(type(x) is not int for x in cell) or not (0<=cell[0]<m.rows and 0<=cell[1]<m.cols)
+            or m.grid[cell[0]][cell[1]]!='S' for cell in excluded_cells)):
+        raise ValueError('invalid excluded storage cells')
     outlet = ports.get(cargo.outbound_port)
     if not outlet or outlet.type != 'OUTBOUND':
         raise ValueError('invalid outbound port')
@@ -398,6 +407,7 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
         if not facility or facility.type != 'INBOUND':
             raise ValueError('protected inbound must reference an inbound port')
     occupied = {s.cell for s in projected}
+    if start in occupied:raise ValueError('inbound planning origin is occupied')
     if not isinstance(weights,DynamicWeights):raise ValueError('invalid dynamic weights')
     inbound_ports={f.id:(f.row,f.col) for f in m.facilities if f.type=='INBOUND'}
     demand=future_inbound_demand if future_inbound_demand is not None else {p:1.0 for p in inbound_ports}
@@ -439,7 +449,7 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
     for r, row in enumerate(m.grid):
         for c, kind in enumerate(row):
             cell = (r,c)
-            if kind != 'S' or cell in occupied:
+            if kind != 'S' or cell in occupied or cell in excluded_cells:
                 continue
             if cell not in incoming_tree or cell not in outgoing_tree:
                 continue
