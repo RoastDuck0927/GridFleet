@@ -40,7 +40,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     if self.clock.meters[robot].battery.remaining_wh<floor+energy_for(c.idle_power,service*len(low)):added.add(robot)
                 if not added:break
                 low.update(added)
-        self.charge_pending=set(low);self.charging_active=bool(low);self._watches={};self._watch_versions={}
+        self.charge_pending=set(low);self.charging_active=bool(low);self._watches={};self._watch_versions={};self._recovery_attempted=set()
         # Charging approaches may spend energy below the task-acceptance SOC.
         # Idle/queue providers still impose their stronger phase-specific floors.
         self.runner._base_minimums={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in self.clock.meters.items()}
@@ -248,7 +248,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             proposal,arrival,pickup,budget,protected,bound=offers[(robot,cid)]
             plan=self.tx.commit_outbound_trip(proposal,at)
             self.claims[robot]=(cid,arrival,pickup,budget);self.protected[robot]=(protected,budget)
-            self.assignments.append((at,robot,cid));self.paths[robot].append(plan.trajectory)
+            self.assignments.append((at,robot,cid));self.paths[robot].append(plan.trajectory);self._recovery_attempted.clear()
             self.task_intervals.append((cid,robot,at,arrival,pickup,plan.trajectory.end_time))
             runner.add(MotionExecution(world,robot,minimums=runner.minimums,end_at=arrival))
         remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]
@@ -258,5 +258,13 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 if not self._watches or min(self._watches.values())>=min(future):self._check_safe_wait(at,min(future))
                 return
             if runner.engine.next_time==at:return
+            # No task edge may be energy-feasible even before the low-SOC
+            # threshold. Try charging each idle candidate once per progress
+            # epoch; this is not evidence that energy was the only blocker.
+            candidates={r for r in self.robots if r not in self._recovery_attempted
+                        and world.meters[r].battery.soc<c.charge_target-.001}
+            if candidates:
+                self._recovery_attempted.update(candidates);self.charge_pending.update(candidates)
+                runner.schedule_action(at,20,lambda current,when,shared:None);return
             self._clear_watches(runner)
             runner.engine.stall('no safe concurrent task; charging, blocker or protected-route recovery unavailable')

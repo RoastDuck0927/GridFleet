@@ -971,3 +971,45 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
             segments=sorted((s for path in paths for s in path.segments),key=lambda s:s.start_time)
             histories.append(Trajectory(tuple(segments),dispatcher.initial_positions[robot],0))
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+
+    def test_no_energy_feasible_order_charges_then_retries(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        config=ScenarioConfig(robot_count=1,seed=1,initial_soc=.25,loaded_power=10000)
+        initial=initialize(Scenario.create(warehouse,work,config))
+        dispatcher=FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        self.assertEqual(len(dispatcher.charge_runner.sessions),1)
+        self.assertGreater(dispatcher.assignments[0][0],dispatcher.charge_runner.sessions[0][3])
+
+    def test_unrecoverable_order_stalls_after_bounded_charging(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        config=ScenarioConfig(robot_count=1,seed=1,initial_soc=.25,loaded_power=10000000)
+        initial=initialize(Scenario.create(warehouse,work,config))
+        dispatcher=FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual(dispatcher.run(),'STALLED')
+        self.assertEqual(initial.flow.records['a'].state,'STORED')
+        self.assertEqual(len(dispatcher.charge_runner.sessions),1)
+        self.assertEqual(dispatcher.assignments,[])
