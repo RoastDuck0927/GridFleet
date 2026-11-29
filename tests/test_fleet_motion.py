@@ -1246,3 +1246,23 @@ class FutureEventStagnationTests(unittest.TestCase):
         dispatcher.runner.schedule_action(100,20,lambda world,at,runner:seen.append((at,len(dispatcher.repositions))))
         self.assertEqual(dispatcher.run(),'STALLED');self.assertEqual(seen,[(100,0)])
         self.assertEqual(initial.flow.records['a'].state,'STORED');initial.flow.validate()
+    def test_stale_future_event_does_not_prevent_bounded_stall(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1,loaded_power=10000000)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);called=[];engine=dispatcher.runner.engine
+        engine.set_version('stale-test',1)
+        dispatcher.runner.schedule_action(100,20,lambda world,at,runner:called.append(at),entity='stale-test',version=1)
+        engine.set_version('stale-test',2)
+        self.assertEqual(dispatcher.run(),'STALLED');self.assertEqual(called,[])
+        self.assertLess(initial.flow.time,100);self.assertEqual(initial.flow.records['a'].state,'STORED')
