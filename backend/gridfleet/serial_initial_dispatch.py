@@ -110,9 +110,10 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
         pos=world.table.get(self.robot).trajectory.position_at(at);size=flow.map.cell_size_meters
         origin=((cargo.cell[0]+.5)*size,(cargo.cell[1]+.5)*size)
         if pos!=origin:
-            # task_wh includes the approach itself; double counting it in this
-            # preflight is conservative and does not weaken the safety bound.
-            self.tx.plan_empty_trip(self.robot,cargo.cell,at,to_charger_wh=task_wh+charger,waiting_wh=0,charger_reachable=True)
+            approach_wh=trajectory_energy(approach,move_power_w=c.empty_power,idle_power_w=c.idle_power)
+            # The approach transaction calculates its own energy; pass only
+            # the remaining task and charger budget to avoid counting it twice.
+            self.tx.plan_empty_trip(self.robot,cargo.cell,at,to_charger_wh=task_wh-approach_wh+charger,waiting_wh=0,charger_reachable=True)
             self.assignments.append((at,cid));runner.add(MotionExecution(world,self.robot,minimums=self.floors));return
         future=Trajectory(move.segments,move.initial,at)
         self.tx.begin_outbound_lift(cid,self.robot,at,trajectory=future,to_charger_wh=charger,waiting_wh=0,charger_reachable=True)

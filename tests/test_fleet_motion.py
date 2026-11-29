@@ -407,3 +407,28 @@ class TerminalEventCleanupTests(unittest.TestCase):
         initialized=initialize(Scenario.create(LINE_MAP,work,conf));dispatcher=SerialInitialDispatcher(initialized)
         self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(initialized.flow.records['a'].state,'DEPARTED')
         self.assertEqual(len(dispatcher.charge_sessions),1)
+    def test_approach_energy_is_counted_once_in_serial_dispatch(self):
+        from gridfleet.energy import trajectory_energy
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        from test_storage import MAP as LINE_MAP
+        work=Workload((),(Outbound('a',0,'out'),),('a',))
+        found=None
+        for seed in range(20):
+            conf=ScenarioConfig(robot_count=1,seed=seed,empty_power=100000,loaded_power=250000,battery_capacity_wh=2000)
+            initial=initialize(Scenario.create(LINE_MAP,work,conf));dispatcher=SerialInitialDispatcher(initial)
+            cargo=initial.flow.records['a'];candidate=dispatcher._candidate(initial.clock,cargo,0)
+            if candidate is None:continue
+            approach,move,charger,task=candidate
+            approach_wh=trajectory_energy(approach,move_power_w=conf.empty_power,idle_power_w=conf.idle_power)
+            if approach_wh<=0:continue
+            required=task+charger+conf.energy_reserve*conf.battery_capacity_wh
+            energy=required+approach_wh/2
+            if energy<2000 and energy-approach_wh>conf.charge_low*2000:
+                found=(initial,dispatcher,energy);break
+        self.assertIsNotNone(found)
+        initial,dispatcher,energy=found;initial.meters[dispatcher.robot].battery=Battery(2000,energy)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        self.assertEqual(dispatcher.charge_sessions,[])
