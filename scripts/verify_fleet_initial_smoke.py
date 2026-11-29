@@ -61,7 +61,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('artifact',type=Path);args=parser.parse_args()
     data=json.loads(args.artifact.read_text(encoding='utf-8'));cfg=data['input']['config'];work=data['input']['workload']
     starts=data['robot_starts'];paths=data['robot_paths'];robots=sorted(starts)
-    require(len(robots)==2 and set(paths)==set(robots),'robot identities mismatch')
+    require(len(robots)>=2 and set(paths)==set(robots),'robot identities mismatch')
     trajectories={}
     for robot in robots:
         previous=starts[robot];last=0.;segments=[]
@@ -82,7 +82,9 @@ def main():
         trajectories[robot]=segments
     limits=(2*(max(cfg['robot_length'],cfg['pallet_length'])/2+cfg['safety_margin']),
             2*(max(cfg['robot_width'],cfg['pallet_width'])/2+cfg['safety_margin']))
-    require(not continuous_collision(trajectories[robots[0]],trajectories[robots[1]],starts[robots[0]],starts[robots[1]],limits,data['execution']['logical_seconds']),'continuous vehicle envelopes collide')
+    for index,robot in enumerate(robots):
+        for other in robots[index+1:]:
+            require(not continuous_collision(trajectories[robot],trajectories[other],starts[robot],starts[other],limits,data['execution']['logical_seconds']),'continuous vehicle envelopes collide')
     records={x['cargo_id']:x for x in data['cargo']};releases={x['cargo_id']:x['release_time'] for x in work['outbound']}
     require(set(records)==set(releases) and len(data['cargo'])==len(records),'cargo conservation mismatch')
     require(all(x['state']=='DEPARTED' and x['outbound_started']>=releases[cid] and x['departed_time']>=x['outbound_started']+cfg['outbound_processing_time'] for cid,x in records.items()),'invalid outbound completion')
@@ -94,7 +96,7 @@ def main():
         def end_time(segment):
             p=segment['profile']
             return segment['start_time']+p['acceleration_time']+p['cruise_time']+p['deceleration_time']
-        require(any(a['start_time']<end_time(b) and b['start_time']<end_time(a) for a in trajectories[robots[0]] for b in trajectories[robots[1]]),'no actual concurrent movement')
+        require(any(a['start_time']<end_time(b) and b['start_time']<end_time(a) for i,r in enumerate(robots) for other in robots[i+1:] for a in trajectories[r] for b in trajectories[other]),'no actual concurrent movement')
         for cid,robot,assigned,arrival,pickup,end in data['task_intervals']:
             require(robot in trajectories and cid in records and assigned<=arrival<=pickup<=end,'invalid task interval')
             for pallet in history:
@@ -104,5 +106,5 @@ def main():
                 require(not continuous_collision(trajectories[robot],[],starts[robot],center,limits,finish,begin),'loaded robot intersects another stored pallet')
     require(all(v>=cfg['energy_reserve']*cfg['battery_capacity_wh'] for v in data['final_energy_wh'].values()),'energy below reserve')
     require(data['report']['planned_outbound']==len(records)==data['report']['completed_outbound'],'report count mismatch')
-    print(json.dumps({'verified':True,'robots':len(robots),'cargo':len(records),'continuous_collision':False,'scope':'recorded two-robot scenario only'}))
+    print(json.dumps({'verified':True,'robots':len(robots),'cargo':len(records),'continuous_collision':False,'scope':'recorded finite scenario only'}))
 if __name__=='__main__':main()
