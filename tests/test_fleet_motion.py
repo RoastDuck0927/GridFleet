@@ -184,3 +184,41 @@ class WorkloadEventTests(unittest.TestCase):
         cargo=flow.records['a'];self.assertEqual(cargo.state,'DEPARTED')
         self.assertEqual(cargo.departed_time,cargo.outbound_started+flow.processing_time)
         self.assertIn((cargo.departed_time,'DEPART','a'),events.events)
+
+class DirectDispatcherTests(unittest.TestCase):
+    def test_single_released_order_runs_autonomously_to_departure(self):
+        from gridfleet.direct_dispatch import DirectCrossdockDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',5,'in'),),(Outbound('a',3,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        dispatcher=DirectCrossdockDispatcher(clock,work)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        cargo=flow.records['a'];self.assertEqual(cargo.state,'DEPARTED')
+        self.assertGreaterEqual(cargo.outbound_started,cargo.release_time)
+        self.assertEqual(cargo.departed_time,cargo.outbound_started+flow.processing_time)
+        self.assertLess(clock.meters['r'].battery.remaining_wh,500)
+        self.assertIn((cargo.departed_time,'DEPART','a'),dispatcher.workload_events.events)
+    def test_out_of_scope_unreleased_order_is_rejected_before_execution(self):
+        from gridfleet.direct_dispatch import DirectCrossdockDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',3,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        with self.assertRaises(ValueError):DirectCrossdockDispatcher(clock,work)
+        self.assertEqual(flow.records['a'].state,'NOT_ARRIVED');self.assertEqual(flow.time,0)
+    def test_waiting_that_requires_charging_is_rejected_before_time_advances(self):
+        from gridfleet.direct_dispatch import DirectCrossdockDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',10,'in'),),(Outbound('a',0,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,100.01),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        with self.assertRaisesRegex(ValueError,'charging is required'):
+            DirectCrossdockDispatcher(clock,work)
+        self.assertEqual(clock.flow.time,0);self.assertEqual(flow.records['a'].state,'NOT_ARRIVED')
