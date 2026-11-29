@@ -56,3 +56,31 @@ class MotionExecution:
         while self.engine.next_time is not None:self.engine.step()
         self.engine.finish(all_terminal=True)
         return self.clock.flow.time
+
+class FleetMotionExecution:
+    """Run several independently reserved trajectories on one event clock.
+
+    This does not select tasks, resolve conflicts, or start cargo operations.
+    The reservation table must already contain compatible trajectories.
+    """
+    def __init__(self,clock: WorldClock,robots,*,minimums: dict[str,float]):
+        if not isinstance(robots,(tuple,list)) or not robots or len(robots)!=len(set(robots)):
+            raise ValueError('nonempty distinct robot list required')
+        self.clock=clock;self.minimums=dict(minimums)
+        self.members={robot:MotionExecution(clock,robot,minimums=minimums) for robot in sorted(robots)}
+        self.engine=EventEngine(self._handle,advance=self._advance);self.engine.time=clock.flow.time
+        for robot,member in self.members.items():
+            self.engine.set_version(robot,member.version)
+            for event in sorted(member.engine._queue):
+                self.engine.schedule(event.time,event.priority,event.kind,entity=robot,version=member.version)
+    def _advance(self,before,after):
+        for member in self.members.values():member._current()
+        self.clock.advance(before,after,minimums=self.minimums)
+    def _handle(self,event,engine):
+        self.members[event.entity]._handle(event,engine)
+    def run(self):
+        if self.engine.status=='CREATED':self.engine.start()
+        if self.engine.status!='RUNNING':raise ValueError('fleet motion execution is not running')
+        while self.engine.next_time is not None:self.engine.step()
+        self.engine.finish(all_terminal=True)
+        return self.clock.flow.time
