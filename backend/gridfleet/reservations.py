@@ -29,7 +29,11 @@ class ReservationProposal:
     half_col: float
 
 class ReservationConflict(ValueError):
-    pass
+    """Reservation failure, optionally identifying an actual blocking plan."""
+    def __init__(self,message,*,cell=None,holder=None,expected_release=None,holder_version=None,requester_version=None):
+        super().__init__(message)
+        self.cell=cell;self.holder=holder;self.expected_release=expected_release
+        self.holder_version=holder_version;self.requester_version=requester_version
 
 class ReservationTable:
     def __init__(self, rows, cols, *, cell_size, half_row, half_col, time_buffer, warehouse_map=None):
@@ -66,12 +70,22 @@ class ReservationTable:
     def _check(self,robot_id,intervals,blocked_cells,blocked_from=0):
         for candidate in intervals:
             if candidate.cell in blocked_cells and candidate.end>blocked_from:
-                raise ReservationConflict(f'blocked cell {candidate.cell}')
+                raise ReservationConflict(f'blocked cell {candidate.cell}',cell=candidate.cell)
             for other,plan in self._plans.items():
                 if other==robot_id:continue
                 for existing in plan.intervals:
                     if candidate.cell==existing.cell and candidate.start<existing.end and existing.start<candidate.end:
-                        raise ReservationConflict(f'cell {candidate.cell} conflicts with {other}')
+                        # Merge contiguous occupancy in the same held cell;
+                        # indefinite parking has no known release event.
+                        release=existing.end
+                        while isfinite(release):
+                            extended=max((item.end for item in plan.intervals
+                                          if item.cell==candidate.cell and item.start<=release and item.end>release),default=release)
+                            if extended==release:break
+                            release=extended
+                        raise ReservationConflict(f'cell {candidate.cell} conflicts with {other}',cell=candidate.cell,
+                                                  holder=other,expected_release=release if isfinite(release) else None,holder_version=plan.version,
+                                                  requester_version=self._plans[robot_id].version if robot_id in self._plans else None)
 
     def commit(self,robot_id,trajectory: Trajectory,*,blocked_cells=frozenset(),half_row=None,half_col=None):
         if self.now!=0:

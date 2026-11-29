@@ -8,6 +8,37 @@ class WaitEdge:
     holder: str
     since: float
     expected_release: float | None = None
+    holder_version: int | None = None
+    waiter_version: int | None = None
+
+
+def edge_from_reservation_conflict(waiter,conflict,*,since):
+    """Translate an actual vehicle reservation conflict into a wait edge.
+
+    Static obstacles and stale proposals do not identify a vehicle holder and
+    therefore cannot be represented as a vehicle-to-vehicle wait edge.
+    """
+    from gridfleet.reservations import ReservationConflict
+    if (not isinstance(waiter,str) or not waiter or not isinstance(conflict,ReservationConflict)
+            or not isinstance(conflict.holder,str) or not conflict.holder or conflict.holder==waiter
+            or isinstance(since,bool) or not isinstance(since,(int,float)) or not isfinite(since) or since<0):
+        raise ValueError('conflict does not identify a valid waiting vehicle and holder')
+    return WaitEdge(waiter,conflict.holder,since,conflict.expected_release,conflict.holder_version,conflict.requester_version)
+
+
+def current_reservation_edges(edges,table):
+    """Discard observed waits whose real holder reservation has changed."""
+    from gridfleet.reservations import ReservationTable
+    if not isinstance(table,ReservationTable):raise ValueError('reservation table required')
+    current=[]
+    for edge in edges:
+        if (not isinstance(edge,WaitEdge) or type(edge.holder_version) is not int or edge.holder_version<=0
+                or type(edge.waiter_version) is not int or edge.waiter_version<=0):
+            raise ValueError('versioned reservation wait edges required')
+        holder=table.get(edge.holder);waiter=table.get(edge.waiter)
+        if (holder is not None and holder.version==edge.holder_version and waiter is not None and waiter.version==edge.waiter_version
+                and (edge.expected_release is None or edge.expected_release>table.now)):current.append(edge)
+    return tuple(current)
 
 
 def find_cycles(edges: tuple[WaitEdge,...], *, now: float, threshold: float = 10.0):

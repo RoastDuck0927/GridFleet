@@ -50,3 +50,65 @@ class YieldClockTests(unittest.TestCase):
             try_safe_yield(robot_id='r',at=1,candidates=[(0,1)],warehouse_map=m,inventory=set(),loaded=False,
                            table=t,battery=Battery(500,500),config=ScenarioConfig(),to_charger_wh=1,waiting_wh=0,charger_reachable=True)
         self.assertEqual(t.get('r'),old)
+
+class RealReservationWaitGraphTests(unittest.TestCase):
+    def test_actual_conflicts_build_cycle_with_unknown_release(self):
+        from gridfleet.deadlock import edge_from_reservation_conflict
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        def path(cells):return build_trajectory(cells,cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        table.commit('a',path([(1,1)]));table.commit('b',path([(1,2)]))
+        with self.assertRaises(ReservationConflict) as ac:table.propose_at_stop('a',path([(1,1),(1,2)]),0)
+        with self.assertRaises(ReservationConflict) as bc:table.propose_at_stop('b',path([(1,2),(1,1)]),0)
+        edges=(edge_from_reservation_conflict('a',ac.exception,since=0),edge_from_reservation_conflict('b',bc.exception,since=0))
+        self.assertEqual(find_cycles(edges,now=9),())
+        self.assertEqual(find_cycles(edges,now=10),(('a','b'),))
+        self.assertEqual(table.get('a').version,1);self.assertEqual(table.get('b').version,1)
+    def test_static_conflict_does_not_fabricate_waiting_vehicle(self):
+        from gridfleet.deadlock import edge_from_reservation_conflict
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        path=build_trajectory([(1,1)],cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        with self.assertRaises(ReservationConflict) as error:table.commit('a',path,blocked_cells={(1,1)})
+        with self.assertRaises(ValueError):edge_from_reservation_conflict('a',error.exception,since=0)
+    def test_real_future_release_suppresses_cycle_until_reservation_can_clear(self):
+        from gridfleet.deadlock import edge_from_reservation_conflict
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        def path(cells,start=0):return build_trajectory(cells,cell_size=1,acceleration=1,deceleration=1,max_speed=1,start_time=start)
+        table.commit('a',path([(1,0),(1,1),(1,2)],100));table.commit('b',path([(0,1)]))
+        with self.assertRaises(ReservationConflict) as ac:table.propose_at_stop('a',path([(1,0),(0,0),(0,1)]),0)
+        with self.assertRaises(ReservationConflict) as bc:table.propose_at_stop('b',path([(0,1),(1,1)]),0)
+        edges=(edge_from_reservation_conflict('a',ac.exception,since=0),edge_from_reservation_conflict('b',bc.exception,since=0))
+        self.assertGreater(bc.exception.expected_release,100)
+        self.assertEqual(find_cycles(edges,now=10),())
+        self.assertEqual(table.get('a').version,1);self.assertEqual(table.get('b').version,1)
+        from gridfleet.deadlock import current_reservation_edges
+        table.advance_to(bc.exception.expected_release)
+        self.assertEqual(current_reservation_edges(edges,table),(edges[0],))
+    def test_replaced_real_reservation_invalidates_observed_wait_edge(self):
+        from gridfleet.deadlock import edge_from_reservation_conflict,current_reservation_edges
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        def path(cells):return build_trajectory(cells,cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        table.commit('a',path([(1,1)]));table.commit('b',path([(1,2)]))
+        with self.assertRaises(ReservationConflict) as error:table.propose_at_stop('a',path([(1,1),(1,2)]),0)
+        edge=edge_from_reservation_conflict('a',error.exception,since=0)
+        self.assertEqual(edge.holder_version,1);self.assertEqual(current_reservation_edges((edge,),table),(edge,))
+        table.replace_at_stop('b',path([(1,2),(2,2)]),0)
+        self.assertEqual(current_reservation_edges((edge,),table),())
+    def test_waiter_replanning_also_invalidates_old_wait_edge(self):
+        from gridfleet.deadlock import edge_from_reservation_conflict,current_reservation_edges
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        def path(cells):return build_trajectory(cells,cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        table.commit('a',path([(1,1)]));table.commit('b',path([(1,2)]))
+        with self.assertRaises(ReservationConflict) as error:table.propose_at_stop('a',path([(1,1),(1,2)]),0)
+        edge=edge_from_reservation_conflict('a',error.exception,since=0)
+        table.replace_at_stop('a',path([(1,1),(2,1)]),0)
+        self.assertEqual(current_reservation_edges((edge,),table),())

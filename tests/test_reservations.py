@@ -141,3 +141,23 @@ class StaticInventoryTests(unittest.TestCase):
         # Empty robots can pass beneath stationary pallets; the physical map
         # still supplies obstacles and facilities independently.
         self.assertIsNotNone(table.commit('empty',path,blocked_cells=set()))
+
+class StructuredReservationConflictTests(unittest.TestCase):
+    def test_moving_holder_reports_real_cell_and_finite_release(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        holder=table.commit('holder',traj([(1,0),(1,1),(1,2)]))
+        with self.assertRaises(ReservationConflict) as caught:table.commit('waiter',traj([(1,1)]))
+        conflict=caught.exception
+        self.assertEqual(conflict.holder,'holder');self.assertEqual(conflict.cell,(1,1))
+        self.assertIsNotNone(conflict.expected_release)
+        self.assertTrue(any(x.cell==(1,1) and x.end==conflict.expected_release for x in holder.intervals))
+        self.assertIsNone(table.get('waiter'))
+    def test_stationary_holder_has_no_predicted_release(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        table.commit('holder',traj([(1,1)]))
+        with self.assertRaises(ReservationConflict) as caught:table.commit('waiter',traj([(1,1)]))
+        self.assertEqual((caught.exception.holder,caught.exception.cell,caught.exception.expected_release),('holder',(1,1),None))
+    def test_static_block_has_no_fabricated_vehicle_holder(self):
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        with self.assertRaises(ReservationConflict) as caught:table.commit('waiter',traj([(1,1)]),blocked_cells={(1,1)})
+        self.assertEqual((caught.exception.holder,caught.exception.cell,caught.exception.expected_release),(None,(1,1),None))
