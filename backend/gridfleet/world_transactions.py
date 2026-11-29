@@ -334,7 +334,7 @@ class WorldTransactions:
         proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden)
         return table.commit_proposal(proposal,blocked_cells=forbidden)
 
-    def begin_crossdock_lift(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
+    def begin_crossdock_lift(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable,allow_unreserved=False):
         """Coordinate a reserved inbound pallet's released cross-dock lift."""
         clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
@@ -344,7 +344,7 @@ class WorldTransactions:
         old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__);old_meter=deepcopy(meter.__dict__)
         try:
             plan=flow.begin_reserved_crossdock_lift(cargo_id,robot,at,trajectory=trajectory,table=table,
-                battery=meter.battery,config=meter.config,to_charger_wh=to_charger_wh,waiting_wh=waiting_wh,charger_reachable=charger_reachable)
+                battery=meter.battery,config=meter.config,to_charger_wh=to_charger_wh,waiting_wh=waiting_wh,charger_reachable=charger_reachable,allow_unreserved=allow_unreserved)
             finish=at+meter.config.lift_time
             future=tuple(CellInterval(x.cell,max(finish,x.start),x.end) for x in plan.intervals if x.end>finish)
             if timeline.conflicts(future,loaded=True):raise ValueError('cross-dock path intersects projected inventory')

@@ -304,14 +304,14 @@ class CargoFlow:
 
     @_checked
     def begin_reserved_crossdock_lift(self, cargo_id, robot, at, *, trajectory, table, battery, config,
-                                      to_charger_wh, waiting_wh, charger_reachable):
+                                      to_charger_wh, waiting_wh, charger_reachable, allow_unreserved=False):
         """Reserve a released cargo's outbound plan before its atomic lift."""
         from gridfleet.config import ScenarioConfig
         from gridfleet.energy import Battery,energy_for
         from gridfleet.motion import Trajectory,validate_kinematics
         from gridfleet.reservations import ReservationTable
         self._time(at);cargo=self.records[cargo_id]
-        if cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or cargo.reserved_cell is None or at<cargo.release_time:
+        if type(allow_unreserved) is not bool or cargo.state!='AT_INBOUND' or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or (cargo.reserved_cell is None and not allow_unreserved) or at<cargo.release_time:
             raise ValueError('cargo is not eligible for reserved cross-docking')
         if not isinstance(robot,str) or not robot or robot in self.carriers or robot in self.busy_robots or robot in self.charging_robots:
             raise ValueError('robot is unavailable')
@@ -340,7 +340,8 @@ class CargoFlow:
         half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
         half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
         plan=table.replace_at_stop(robot,trajectory,at,blocked_cells=blocked,half_row=half_row,half_col=half_col,locked_until=lift_end)
-        del self.reservations[cargo.reserved_cell];cargo.reserved_cell=None
+        if cargo.reserved_cell is not None:
+            del self.reservations[cargo.reserved_cell];cargo.reserved_cell=None
         cargo.pending_robot=robot;cargo.pending_until=lift_end;cargo.pending_plan_version=plan.version
         self.busy_robots[robot]=cargo_id;self.time=at
         return plan

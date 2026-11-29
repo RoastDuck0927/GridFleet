@@ -280,13 +280,13 @@ class EmptyTripTests(unittest.TestCase):
         self.assertEqual(clock.table.get('r'),old)
 
 class CrossDockWorldTests(unittest.TestCase):
-    def test_reserved_crossdock_lift_uses_world_events_and_retains_cargo(self):
+    def exercise_crossdock(self,reserved):
         from gridfleet.workload import Inbound
         from gridfleet.operation_execution import OperationExecution
         from gridfleet.motion_execution import MotionExecution
         conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',0,'out'),),())
         flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()));flow.arrive('a',0);flow.admit('in',0)
-        cell=flow.reserve('a',0).cell
+        cell=flow.reserve('a',0).cell if reserved else None
         table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
         def build(path,start):return build_trajectory(path,cell_size=1,acceleration=conf.acceleration,deceleration=conf.deceleration,max_speed=conf.max_speed,direction_change_time=conf.direction_change_time,start_time=start)
         table.commit('r',build([(0,0)],0));meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
@@ -299,9 +299,11 @@ class CrossDockWorldTests(unittest.TestCase):
         old=table.get('r')
         with patch.object(meter,'transition',side_effect=RuntimeError('injected failure')):
             with self.assertRaises(RuntimeError):
-                tx.begin_crossdock_lift('a','r',0,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
-        self.assertEqual(table.get('r'),old);self.assertEqual(flow.reservations[cell],'a')
-        plan=tx.begin_crossdock_lift('a','r',0,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+                tx.begin_crossdock_lift('a','r',0,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True,allow_unreserved=not reserved)
+        self.assertEqual(table.get('r'),old)
+        if reserved:self.assertEqual(flow.reservations[cell],'a')
+        else:self.assertEqual(flow.reservations,{})
+        plan=tx.begin_crossdock_lift('a','r',0,trajectory=trajectory,to_charger_wh=charge,waiting_wh=0,charger_reachable=True,allow_unreserved=not reserved)
         self.assertNotIn(cell,flow.reservations);self.assertEqual(flow.busy_robots,{'r':'a'})
         with self.assertRaises(ValueError):clock.advance(0,conf.lift_time+1,minimums={'r':0})
         OperationExecution(tx,'a','r',minimums={'r':25+charge},to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
@@ -311,3 +313,17 @@ class CrossDockWorldTests(unittest.TestCase):
         done=OperationExecution(tx,'a','r',minimums={'r':25+charge},to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
         clock.advance(done,done+flow.processing_time,minimums={'r':25+charge});flow.depart('a',clock.flow.time)
         self.assertEqual(flow.records['a'].state,'DEPARTED');self.assertEqual(flow.inventory,{})
+    def test_reserved_crossdock(self):self.exercise_crossdock(True)
+    def test_direct_crossdock(self):self.exercise_crossdock(False)
+    def test_direct_crossdock_rejects_before_release(self):
+        from gridfleet.workload import Inbound
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',10,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()));flow.arrive('a',0);flow.admit('in',0)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1,start_time=start)
+        table.commit('r',build([(0,0)],0));clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),conf,robot_id='r')},InventoryTimeline(MAP))
+        route=for_task(MAP,(0,0),(1,5),loaded=True,inventory=set(),allowed_facilities=frozenset({'in','out'})).path()
+        move=build(route,2);trajectory=Trajectory(move.segments,move.initial,0);old=table.get('r')
+        with self.assertRaises(ValueError):
+            WorldTransactions(clock).begin_crossdock_lift('a','r',0,trajectory=trajectory,to_charger_wh=5,waiting_wh=0,charger_reachable=True,allow_unreserved=True)
+        self.assertEqual(table.get('r'),old);self.assertEqual(flow.inbound_active['in'],'a');self.assertEqual(flow.busy_robots,{})
