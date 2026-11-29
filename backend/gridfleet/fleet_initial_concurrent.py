@@ -1,8 +1,8 @@
 """Restricted concurrent initial-outbound dispatcher with protected return routes.
 
 Only initial inventory is supported. Charging runs between cargo batches.
-Idle-blocker relocation is not implemented; conservative static protection
-can report STALLED.
+Bounded idle-vehicle repositioning can clear some blockers; conservative static
+protection can still report STALLED.
 """
 from gridfleet.assignment import FeasibleEdge,WaitingTask,Task,fair_hungarian,nearest
 from gridfleet.dstar import for_task
@@ -336,6 +336,12 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 if not self._watches or min(self._watches.values())>=min(future):self._check_safe_wait(at,min(future))
                 return
             if runner.engine.next_time==at:return
+            # Future non-watch events may change availability; retain the
+            # energy watches and wait rather than declaring early stagnation.
+            watch_keys={'fleet-energy:'+r for r in self._watch_versions}
+            if any((event.version is None or runner.engine.versions.get(event.entity)==event.version)
+                   and not (event.kind=='WORLD_ACTION' and event.entity in watch_keys)
+                   for event in runner.engine._queue):return
             # No task edge may be energy-feasible even before the low-SOC
             # threshold. Try charging each idle candidate once per progress
             # epoch; this is not evidence that energy was the only blocker.

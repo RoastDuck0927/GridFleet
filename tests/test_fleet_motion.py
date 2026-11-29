@@ -1226,3 +1226,23 @@ class RuntimeIdleBlockerRecoveryTests(unittest.TestCase):
         self.assertIn('bounded',dispatcher.runner.engine.failure)
         history={item.cargo_id:item.cell for item in initial.inventory_timeline.intervals}
         self.assertEqual(history,original);initial.flow.validate()
+
+class FutureEventStagnationTests(unittest.TestCase):
+    def test_future_world_event_is_processed_before_blocker_recovery(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1,loaded_power=10000000)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);seen=[]
+        dispatcher.runner.schedule_action(100,20,lambda world,at,runner:seen.append((at,len(dispatcher.repositions))))
+        self.assertEqual(dispatcher.run(),'STALLED');self.assertEqual(seen,[(100,0)])
+        self.assertEqual(initial.flow.records['a'].state,'STORED');initial.flow.validate()
