@@ -890,3 +890,56 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
         dispatcher=FleetInitialConcurrentDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
         self.assertEqual({x[0] for x in dispatcher.charge_runner.sessions},{r1,r2})
         self.assertTrue(all(item.state=='DEPARTED' for item in initial.flow.records.values()))
+
+    def test_idle_fleet_charges_during_wait_then_serves_released_orders(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        release=145000
+        work=Workload((),(Outbound('a',release,'out1'),Outbound('b',release,'out2')),('a','b'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(dispatcher.charge_runner.sessions)
+        self.assertTrue(all(start>0 and after>before for _,_,start,_,before,after in dispatcher.charge_runner.sessions))
+        self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=release for item in initial.flow.records.values()))
+        histories=[]
+        for robot in dispatcher.robots:
+            paths=dispatcher.charge_runner.paths.get(robot,[])+dispatcher.paths[robot]
+            segments=sorted((s for path in paths for s in path.segments),key=lambda s:s.start_time)
+            histories.append(Trajectory(tuple(segments),dispatcher.initial_positions[robot],0))
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+
+    def test_charging_request_waits_for_active_cargo_to_finish(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=1,initial_soc=.3)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);requested=[]
+        def request(world,at,runner):
+            free=next(r for r in dispatcher.robots if r not in runner.members and r not in dispatcher.claims)
+            dispatcher.charge_pending.add(free);requested.append(free)
+        dispatcher.runner.schedule_action(1,20,request)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        session=dispatcher.charge_runner.sessions[0]
+        self.assertEqual(session[0],requested[0])
+        self.assertGreaterEqual(session[2],initial.flow.records['a'].outbound_started+initial.flow.processing_time)

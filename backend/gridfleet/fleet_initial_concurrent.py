@@ -1,8 +1,8 @@
 """Restricted concurrent initial-outbound dispatcher with protected return routes.
 
-Only initial inventory is supported; robots must start above the low-SOC
-threshold. Idle-blocker relocation and actual multi-robot charging are not
-implemented. Conservative static protection can report STALLED.
+Only initial inventory is supported. Charging runs between cargo batches.
+Idle-blocker relocation is not implemented; conservative static protection
+can report STALLED.
 """
 from gridfleet.assignment import FeasibleEdge,WaitingTask,Task,fair_hungarian,nearest
 from gridfleet.dstar import for_task
@@ -40,7 +40,10 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     if self.clock.meters[robot].battery.remaining_wh<floor+energy_for(c.idle_power,service*len(low)):added.add(robot)
                 if not added:break
                 low.update(added)
-        self.charge_pending=set(low)
+        self.charge_pending=set(low);self.charging_active=bool(low);self._watches={};self._watch_versions={}
+        # Charging approaches may spend energy below the task-acceptance SOC.
+        # Idle/queue providers still impose their stronger phase-specific floors.
+        self.runner._base_minimums={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in self.clock.meters.items()}
         self.runner.add_floor_provider(self._refresh_idle_energy)
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
     def _position_cell(self,robot,at):
@@ -98,7 +101,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         c=self.config;floors={}
         queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
         for robot in self.robots:
-            if self.charge_pending:
+            if self.charging_active:
                 if self.charge_runner is None or (robot in self.charge_pending and self.charge_runner.phase[robot]!='DONE'):continue
                 start=self._cell(robot,at);blocked=set();size=world.flow.map.cell_size_meters
                 stations={s.cell for s in self.charge_runner.coordinator.stations.values()}
@@ -136,11 +139,43 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 raise ValueError('idle robot cannot safely wait and reach a charger')
             floors[robot]=floor
         return floors
+    def _clear_watches(self,runner):
+        for robot in tuple(self._watches):
+            version=self._watch_versions.get(robot,0)+1;self._watch_versions[robot]=version
+            runner.engine.set_version('fleet-energy:'+robot,version)
+        self._watches.clear()
+    def _watch_energy(self,world,at,runner):
+        floors=self._refresh_idle_energy(world,at,runner);c=self.config
+        for robot in self.robots:
+            if robot not in floors:
+                if robot in self._watches:
+                    version=self._watch_versions.get(robot,0)+1;self._watch_versions[robot]=version
+                    runner.engine.set_version('fleet-energy:'+robot,version);del self._watches[robot]
+                continue
+            # Leave an extra margin for discrete scheduling and charger approach.
+            meter=world.meters[robot];margin=max(.01,meter.battery.capacity_wh*.002)
+            if c.idle_power<=0:continue
+            wait_until=at
+            for other in self.robots:
+                if other!=robot and (other in runner.members or other in self.claims or other in world.flow.carriers or other in world.flow.busy_robots):
+                    wait_until=max(wait_until,world.table.get(other).trajectory.end_time+c.drop_time+world.flow.processing_time)
+            for cargo in world.flow.records.values():
+                if cargo.state=='AT_OUTBOUND':wait_until=max(wait_until,cargo.outbound_started+world.flow.processing_time)
+            wait_energy=energy_for(c.idle_power,max(0,wait_until-at))
+            deadline=at+max(0,(meter.battery.remaining_wh-floors[robot]-wait_energy-margin)*3600/c.idle_power)
+            if robot in self._watches and self._watches[robot]<=deadline+1e-8:continue
+            version=self._watch_versions.get(robot,0)+1;self._watch_versions[robot]=version
+            key='fleet-energy:'+robot;runner.engine.set_version(key,version);self._watches[robot]=deadline
+            def request(current,when,shared,r=robot):
+                self._watches.pop(r,None)
+                if r not in shared.members and r not in self.claims and r not in current.flow.carriers and r not in current.flow.busy_robots:
+                    self.charge_pending.add(r)
+            runner.schedule_action(deadline,20,request,entity=key,version=version)
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
-        if self.charge_pending:
+        if self.charging_active:
             if any(self.charge_runner.phase[r]!='DONE' for r in self.charge_pending):return
-            self.charge_pending.clear()
+            self.charge_pending.clear();self.charging_active=False
         # Finished approaches become actual protected lifts, only after the
         # real robot is at the claimed source and stock is still present.
         for robot in tuple(sorted(self.claims)):
@@ -160,6 +195,17 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             robot=cargo.robot;budget=self.protected[robot][1]
             self.tx.begin_delivery_drop(cargo.cargo_id,robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,cargo.cargo_id,robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
+        remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]
+        if remaining and not self.charge_pending:self._watch_energy(world,at,runner)
+        if self.charge_pending:
+            # Drain committed cargo work before moving vehicles to a charger.
+            if runner.members or self.claims or flow.carriers or flow.busy_robots or any(item.state=='AT_OUTBOUND' for item in remaining):return
+            self._clear_watches(runner)
+            jobs=tuple(sorted(self.charge_pending));self.charging_active=True
+            if self.charge_runner is None:self.charge_runner=FleetChargingRunner(world,jobs,runner=runner)
+            else:self.charge_runner.add_robots(jobs,at)
+            return
+        if not remaining:self._clear_watches(runner)
         while True:
             free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims)
             ready=[x for x in flow.records.values() if x.state=='STORED' and x.claimed_outbound_robot is None and x.pending_outbound_robot is None and at>=x.release_time]
@@ -189,6 +235,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]
         if remaining and not runner.members and not self.claims and not any(item.state=='AT_OUTBOUND' for item in remaining):
             future=[item.release_time for item in remaining if item.state=='STORED' and item.release_time>at]
-            if future:self._check_safe_wait(at,min(future));return
+            if future:
+                if not self._watches or min(self._watches.values())>=min(future):self._check_safe_wait(at,min(future))
+                return
             if runner.engine.next_time==at:return
+            self._clear_watches(runner)
             runner.engine.stall('no safe concurrent task; charging, blocker or protected-route recovery unavailable')
