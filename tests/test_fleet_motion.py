@@ -592,3 +592,23 @@ class FleetInitialSerialTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'adequately charged'):
             FleetInitialSerialDispatcher(initial)
         self.assertEqual(initial.flow.time,0);self.assertEqual(initial.flow.records['a'].state,'STORED')
+    def test_two_different_robots_execute_real_tasks(self):
+        from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',10,'out2')),('a','b'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=0)))
+        dispatcher=FleetInitialSerialDispatcher(initial);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(len({robot for _,robot,_ in dispatcher.assignments}),2)
+        histories=[Trajectory(tuple(segment for path in dispatcher.paths[r] for segment in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))

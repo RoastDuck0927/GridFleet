@@ -17,13 +17,14 @@ def main():
     head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
     dirty=bool(subprocess.check_output(['git','status','--porcelain'],text=True).strip())
     warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
-        'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAAAAAC'],
+        'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
         'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
                       {'id':'in2','row':4,'col':0,'type':'INBOUND'},
-                      {'id':'out','row':0,'col':6,'type':'OUTBOUND'},
-                      {'id':'ch','row':4,'col':6,'type':'CHARGING'}]})
-    work=Workload((),(Outbound('a',0,'out'),Outbound('b',10,'out')),('a','b'))
-    scenario=Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=42))
+                      {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                      {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                      {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+    work=Workload((),(Outbound('a',0,'out1'),Outbound('b',10,'out2')),('a','b'))
+    scenario=Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=0))
     start=time.perf_counter();world=initialize(scenario);dispatcher=FleetInitialSerialDispatcher(world)
     status=dispatcher.run();elapsed=time.perf_counter()-start
     report=cargo_report(world.flow);world.flow.validate()
