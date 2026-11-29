@@ -221,3 +221,17 @@ class RealChargingQueueTests(unittest.TestCase):
         self.assertEqual(table.get('r1'),old);self.assertEqual(tuple(queue.queues['charge']),('r1',))
         self.assertEqual(queue.grants,{});self.assertEqual(flow.charging_requests,{'r1':'charge'})
         self.assertEqual(flow.charging_grant_versions,{});flow.validate()
+    def test_other_entry_is_blocked_while_station_approach_is_granted(self):
+        from gridfleet.charging_queue import ChargingQueue
+        from gridfleet.world_transactions import WorldTransactions
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',stop((2,2)));table.commit('r2',stop((0,3)))
+        meters={r:EnergyMeter(Battery(500,100),conf,robot_id=r) for r in ('r1','r2')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(OPEN_MAP));station=ChargingStation('charge',500,warehouse_map=OPEN_MAP)
+        coord=ChargingCoordinator(flow,table,meters,{'charge':station});queue=ChargingQueue(WorldTransactions(world),coord)
+        queue.request('r1','charge',0);queue.grant_next('charge',0)
+        with self.assertRaisesRegex(ValueError,'unavailable'):coord.enter('r2','charge',0)
+        self.assertEqual(queue.grants,{'charge':'r1'});self.assertIsNone(station.occupant)
