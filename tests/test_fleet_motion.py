@@ -483,3 +483,25 @@ class SerialMixedDispatcherTests(unittest.TestCase):
                 init=initialize(Scenario.create(LINE_MAP,work,ScenarioConfig(robot_count=1),AlgorithmSettings(priority_weights=weights)))
                 dispatcher=SerialMixedDispatcher(init);self.assertEqual(dispatcher.run(),'COMPLETED')
                 self.assertEqual(dispatcher.assignments[0][1],expected)
+    def test_full_storage_is_not_rejected_when_ready_outbound_can_free_capacity(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('new',0,'in'),),
+             (Outbound('i1',0,'out'),Outbound('new',100,'out')),('i1',))
+        initialized=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=1)))
+        dispatcher=SerialMixedDispatcher(initialized);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(initialized.flow.records['new'].state,'DEPARTED')
+        self.assertTrue(all(item.state=='DEPARTED' for item in initialized.flow.records.values()))
+    def test_budget_blocked_outbound_charges_before_rejecting_inbound(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('new',0,'in'),),(Outbound('i1',0,'out'),Outbound('new',5000,'out')),('i1',))
+        conf=ScenarioConfig(robot_count=1,initial_soc=.3,loaded_power=200000)
+        initialized=initialize(Scenario.create(MAP,work,conf));dispatcher=SerialMixedDispatcher(initialized)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(all(item.state=='DEPARTED' for item in initialized.flow.records.values()))
+        self.assertGreaterEqual(len(dispatcher.charge_sessions),1)

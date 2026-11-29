@@ -64,10 +64,11 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
         return ('INBOUND',target,direct,approach,move,charger,task_wh)
     def _select_mixed(self,world,at):
         flow=world.flow;c=self.config;total=sum(row.count('S') for row in flow.map.grid)
-        tasks=[];edges=[];candidates={}
-        for cid,_ in flow.ready_outbound(at):
+        tasks=[];edges=[];candidates={};no_storage=[];unresolved=False
+        ready=flow.ready_outbound(at)
+        for cid,_ in ready:
             cargo=flow.records[cid];candidate=self._candidate(world,cargo,at)
-            if candidate is None:continue
+            if candidate is None:unresolved=True;continue
             score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,inventory_fraction=len(flow.inventory)/total,unblocks=self._unblocks(flow,cargo),weights=self.priority_weights)
             tasks.append(WaitingTask(cid,score.points,at-cargo.release_time));candidates[cid]=('OUTBOUND',candidate)
             edges.append(FeasibleEdge(self.robot,cid,candidate[1].end_time-at+c.drop_time))
@@ -78,16 +79,20 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
             if cargo.pending_robot is not None or cargo.pending_inbound_robot is not None:continue
             candidate=self._inbound_candidate(world,cargo,at)
             if candidate is not None and candidate[0]=='NO_STORAGE':
-                flow.reject_if_no_storage(cid,at)
-                self.runner.schedule_action(at,20,lambda world,time,runner:None)
-                continue
-            if candidate is None:continue
+                no_storage.append(cid);continue
+            if candidate is None:unresolved=True;continue
             _,_,direct,approach,move,_,_=candidate
             wait=at-cargo.arrival_time
             score=task_priority(kind='OUTBOUND' if direct else 'INBOUND',wait_seconds=wait,queue_length=len(flow.queues[port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.priority_weights)
             tasks.append(WaitingTask(cid,score.points,wait));candidates[cid]=candidate
             edges.append(FeasibleEdge(self.robot,cid,move.end_time-at+c.drop_time))
-        if not edges:return None
+        if not edges:
+            # Consider a no-storage rejection only when no executable task
+            # can first release capacity; mere scanning is not dispatch.
+            if no_storage and not unresolved:
+                flow.reject_if_no_storage(no_storage[0],at)
+                self.runner.schedule_action(at,20,lambda world,time,runner:None)
+            return None
         if c.assignment=='nearest':selected=nearest((self.robot,),tuple(Task(t.id,t.priority) for t in tasks),tuple(edges))
         else:selected=fair_hungarian((self.robot,),tuple(tasks),tuple(edges))
         return None if not selected else (selected[0][1],candidates[selected[0][1]])
