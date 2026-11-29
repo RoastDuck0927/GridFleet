@@ -74,3 +74,20 @@ class SharedExecutionTests(unittest.TestCase):
         self.assertEqual(flow.carriers,{'r1':'a'});self.assertIsNone(flow.inbound_active['in'])
         self.assertEqual(plan.trajectory.position_at(end),((cell[0]+.5),(cell[1]+.5)))
         self.assertEqual(execution.engine.status,'COMPLETED')
+
+class DeferredStopSafetyTests(unittest.TestCase):
+    def test_future_pallet_blocks_indefinite_loaded_stop(self):
+        from gridfleet.inventory_time import PalletInterval
+        from gridfleet.workload import Inbound,Outbound
+        from gridfleet.world_transactions import WorldTransactions
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',100,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()));flow.arrive('a',0);flow.admit('in',0);flow.reserve('a',0);flow.lift_inbound('a','r',0)
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1)
+        table.commit('r',build([(1,1)]),half_row=.475,half_col=.475)
+        plan=table.replace_at_stop('r',build([(1,1),(1,2),(0,2)]),0,half_row=.475,half_col=.475)
+        timeline=InventoryTimeline(MAP);timeline.add(PalletInterval('future',(1,2),10))
+        meter=EnergyMeter(Battery(500,500),conf,robot_id='r');clock=WorldClock(flow,table,{'r':meter},timeline)
+        meter.transition('LOADED_MOVE',0);clock.advance(0,1,minimums={'r':30})
+        with self.assertRaises(ValueError):WorldTransactions(clock).stop_after_current_segment('r',1,minimums={'r':30})
+        self.assertEqual(clock.flow.time,1);self.assertEqual(table.get('r'),plan);self.assertEqual(flow.carriers,{'r':'a'})

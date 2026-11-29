@@ -392,3 +392,36 @@ class WorldTransactions:
             if old_plan is not None:table._plans[robot]=old_plan
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise
+
+    def stop_after_current_segment(self,robot,at,*,minimums):
+        """Conservatively preempt at the next existing full stop.
+
+        The original reservation remains committed while the vehicle completes
+        its current segment. If the resulting indefinite stop is unsafe, no
+        state changes are made. This is not an emergency-braking controller.
+        """
+        from gridfleet.motion import Trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
+        meter=clock.meters[robot];old=table.get(robot)
+        if old is None or at<old.locked_until or robot in flow.busy_robots or robot in flow.charging_robots:
+            raise ValueError('operation lock or unavailable robot prevents preemption')
+        loaded=robot in flow.carriers
+        if meter.state!=('LOADED_MOVE' if loaded else 'EMPTY_MOVE'):
+            raise ValueError('preemption requires the actual moving state')
+        active=[s for s in old.trajectory.segments if s.start_time<=at<s.end_time]
+        if len(active)!=1 or abs(old.trajectory.velocity_at(at))<=1e-10:
+            raise ValueError('preemption requires nonzero motion within one segment')
+        stop=active[0].end_time;point=old.trajectory.position_at(stop)
+        proposal=table.propose_at_stop(robot,Trajectory((),point,stop),stop,half_row=old.half_row,half_col=old.half_col)
+        future=tuple(CellInterval(x.cell,max(stop,x.start),x.end) for x in proposal.intervals if x.end>stop)
+        if timeline.conflicts(future,loaded=loaded):raise ValueError('safe stop intersects projected inventory')
+        clock.advance(at,stop,minimums=minimums)
+        previous=table.get(robot)
+        try:
+            plan=table.commit_proposal(proposal);meter.transition('IDLE',stop)
+            return plan
+        except Exception:
+            table._plans[robot]=previous
+            raise

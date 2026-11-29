@@ -352,3 +352,26 @@ class CarriedCrossDockWorldTests(unittest.TestCase):
         plan=tx.convert_carried_to_crossdock('a','r',10,trajectory=build(route,10),to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertEqual(flow.records['a'].state,'CARRIED_OUTBOUND');self.assertNotIn(cell,flow.reservations)
         self.assertEqual(MotionExecution(clock,'r',minimums={'r':30}).run(),plan.trajectory.end_time)
+
+class DeferredPreemptionTests(unittest.TestCase):
+    def test_loaded_robot_stops_at_next_reserved_stop_and_keeps_cargo(self):
+        from gridfleet.workload import Inbound
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',100,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()));flow.arrive('a',0);flow.admit('in',0);cell=flow.reserve('a',0).cell
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start=0):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,direction_change_time=1,start_time=start)
+        table.commit('r',build([(0,0)]));meter=EnergyMeter(Battery(500,500),conf,robot_id='r')
+        clock=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));tx=WorldTransactions(clock)
+        route=for_task(MAP,(0,0),cell,loaded=True,inventory=set(),allowed_facilities=frozenset({'in'})).path()
+        move=build(route,conf.lift_time);future=Trajectory(move.segments,move.initial,0)
+        plan=tx.begin_inbound_lift('a','r',0,trajectory=future,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        OperationExecution(tx,'a','r',minimums={'r':30},to_charger_wh=5,waiting_wh=0,charger_reachable=True).run()
+        stale=MotionExecution(clock,'r',minimums={'r':30});meter.transition('LOADED_MOVE',conf.lift_time)
+        now=conf.lift_time+.5;clock.advance(conf.lift_time,now,minimums={'r':30})
+        stopped=tx.stop_after_current_segment('r',now,minimums={'r':30})
+        self.assertEqual(clock.flow.time,move.segments[0].end_time);self.assertEqual(stopped.version,plan.version+1)
+        self.assertEqual(stopped.trajectory.position_at(clock.flow.time),move.segments[0].end)
+        self.assertEqual(flow.carriers,{'r':'a'});self.assertEqual(flow.reservations[cell],'a');self.assertEqual(meter.state,'IDLE')
+        with self.assertRaises(ValueError):stale.run()
