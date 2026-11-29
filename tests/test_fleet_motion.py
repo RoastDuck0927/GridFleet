@@ -1106,3 +1106,27 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
         dispatcher.runner.add_after_batch(observe)
         self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(len(checked),1)
         self.assertEqual(dispatcher.cancelled_claims,[]);self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+
+    def test_loaded_trip_rejects_empty_claim_preemption(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);checked=[]
+        def observe(world,at,runner):
+            if not checked and world.flow.carriers:
+                robot=next(iter(world.flow.carriers));self.assertEqual(world.flow.carriers[robot],'a')
+                with self.assertRaises(ValueError):dispatcher.request_claim_preemption(robot,at)
+                self.assertEqual(world.flow.carriers[robot],'a');checked.append(at)
+        dispatcher.runner.add_after_batch(observe)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(len(checked),1)
+        self.assertEqual(dispatcher.cancelled_claims,[]);self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
