@@ -123,8 +123,8 @@ class ChargingQueue:
     def bind_runner(self,runner,*,base_minimums):
         """Keep queue safety floors synchronized at every shared event batch."""
         from gridfleet.shared_execution import SharedExecution
-        if not isinstance(runner,SharedExecution) or runner.clock is not self.tx.clock or runner.engine.status!='CREATED':
-            raise ValueError('fresh shared runner for this charging world required')
+        if not isinstance(runner,SharedExecution) or runner.clock is not self.tx.clock or runner.engine.status not in ('CREATED','RUNNING','PAUSED'):
+            raise ValueError('active shared runner for this charging world required')
         if getattr(runner,'_charging_queue',None) is not None:raise ValueError('runner already has a charging queue')
         base=dict(base_minimums)
         runner.add_floor_provider(lambda world,at,shared:self.waiting_minimums(at,base))

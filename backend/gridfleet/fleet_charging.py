@@ -19,8 +19,8 @@ class FleetChargingRunner:
         self.clock=clock;self.robots=tuple(sorted(robots));self.phase={r:'NEW' for r in self.robots};self.sessions=[];self._started={}
         self.paths={r:[] for r in self.robots};self.initial_positions={r:clock.table.get(r).trajectory.position_at(clock.flow.time) for r in self.robots}
         self.floors={r:m.config.energy_reserve*m.battery.capacity_wh for r,m in clock.meters.items()}
-        if runner is not None and (not isinstance(runner,SharedExecution) or runner.clock is not clock or runner.engine.status!='CREATED'):
-            raise ValueError('fresh shared runner for this world required')
+        if runner is not None and (not isinstance(runner,SharedExecution) or runner.clock is not clock or runner.engine.status not in ('CREATED','RUNNING','PAUSED')):
+            raise ValueError('active shared runner for this world required')
         self.runner=SharedExecution(clock,[],minimums=self.floors) if runner is None else runner
         stations={f.id:ChargingStation(f.id,next(iter(clock.meters.values())).config.charging_power,warehouse_map=clock.flow.map)
                   for f in clock.flow.map.facilities if f.type=='CHARGING'}
@@ -29,6 +29,16 @@ class FleetChargingRunner:
         self.queue=ChargingQueue(WorldTransactions(clock),self.coordinator)
         self.queue.bind_runner(self.runner,base_minimums=self.floors)
         self.runner.add_after_batch(self._dispatch);self.runner.schedule_action(clock.flow.time,20,lambda world,at,shared:None)
+    def add_robots(self,robots,at):
+        if not isinstance(robots,(tuple,list)) or not robots or len(set(robots))!=len(robots) or at!=self.runner.engine.time or not set(robots)<=set(self.clock.meters):
+            raise ValueError('invalid charging job addition')
+        for robot in robots:
+            if robot in self.phase and self.phase[robot]!='DONE':raise ValueError('robot already has a charging job')
+        for robot in robots:
+            if robot not in self.phase:
+                self.paths[robot]=[];self.initial_positions[robot]=self.clock.table.get(robot).trajectory.position_at(at)
+            self.phase[robot]='NEW'
+        self.robots=tuple(sorted(self.phase));self.runner.schedule_action(at,20,lambda world,time,shared:None)
     def _cell(self,robot,at):
         plan=self.clock.table.get(robot);p=plan.trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
         cell=(int(p[0]//size),int(p[1]//size));center=((cell[0]+.5)*size,(cell[1]+.5)*size)

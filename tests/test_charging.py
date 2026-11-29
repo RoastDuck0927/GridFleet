@@ -306,3 +306,24 @@ class AutomaticFleetChargingTests(unittest.TestCase):
         fleet.runner.schedule_action(100,0,interrupt)
         self.assertEqual(fleet.run(),'COMPLETED');self.assertEqual(seen,['CHARGING'])
         self.assertAlmostEqual(fleet.sessions[0][5],450);self.assertEqual(flow.charging_robots,{})
+
+    def test_attach_to_running_clock_and_add_later_charging_job(self):
+        from gridfleet.fleet_charging import FleetChargingRunner
+        from gridfleet.shared_execution import SharedExecution
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',stop((2,2)));table.commit('r2',stop((0,2)))
+        meters={'r1':EnergyMeter(Battery(500,100),conf,robot_id='r1'),
+                'r2':EnergyMeter(Battery(500,300),conf,robot_id='r2')}
+        world=WorldClock(flow,table,meters,InventoryTimeline(OPEN_MAP))
+        shared=SharedExecution(world,[],minimums={'r1':25,'r2':25});fleets=[]
+        def attach(current,at,runner):fleets.append(FleetChargingRunner(current,['r1'],runner=runner))
+        def add(current,at,runner):fleets[0].add_robots(['r2'],at)
+        shared.schedule_action(1,20,attach);shared.schedule_action(2000,20,add);shared.run()
+        fleet=fleets[0]
+        self.assertEqual([session[0] for session in fleet.sessions],['r1','r2'])
+        self.assertTrue(all(state=='DONE' for state in fleet.phase.values()))
+        self.assertTrue(all(after>before for _,_,_,_,before,after in fleet.sessions))
+        self.assertEqual(flow.charging_requests,{});self.assertEqual(flow.charging_robots,{})
