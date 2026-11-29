@@ -10,6 +10,8 @@ class WorkloadEvents:
         flow=runner.clock.flow
         if len({item.cargo_id for item in workload.inbound})!=len(workload.inbound) or len({item.cargo_id for item in workload.outbound})!=len(workload.outbound):
             raise ValueError('duplicate cargo IDs')
+        if {'release:'+item.cargo_id for item in workload.outbound} & set(runner.clock.meters):
+            raise ValueError('robot ID conflicts with internal release event namespace')
         if set(flow.records)!={item.cargo_id for item in workload.outbound}:
             raise ValueError('workload and cargo state disagree')
         for item in workload.inbound:
@@ -24,13 +26,19 @@ class WorkloadEvents:
         if len(set(workload.initial))!=len(workload.initial) or set(workload.initial)!={cid for cid,cargo in flow.records.items() if cargo.arrival_time is None}:
             raise ValueError('initial workload mismatch')
         self.runner=runner;self.events=[];self._departures=set();runner._workload_events=self
-        runner.add_after_batch(self._after_batch)
+        runner.add_after_batch(self._after_batch);runner.add_batch_finalizer(self._cancel_terminal)
         # Stable input order breaks ties; releases happen before same-time
         # arrivals and after previously scheduled operation completions.
         for item in workload.outbound:
-            runner.schedule_action(item.release_time,10,lambda world,at,run,cid=item.cargo_id:self._release(world,at,cid))
+            key='release:'+item.cargo_id;runner.engine.set_version(key,1)
+            runner.schedule_action(item.release_time,10,lambda world,at,run,cid=item.cargo_id:self._release(world,at,cid),entity=key,version=1)
         for item in workload.inbound:
             runner.schedule_action(item.arrival_time,11,lambda world,at,run,cid=item.cargo_id:self._arrive(world,at,cid))
+    def _cancel_terminal(self,world,at,runner):
+        for cid,cargo in world.flow.records.items():
+            if cargo.state in ('REJECTED','DEPARTED'):
+                key='release:'+cid
+                if runner.engine.versions.get(key)==1:runner.engine.set_version(key,2)
     def _after_batch(self,world,at,runner):
         self._admit(world,at,runner)
         for cargo_id in world.flow.outbound_active.values():

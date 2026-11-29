@@ -381,3 +381,18 @@ class SerialInitialDispatcherTests(unittest.TestCase):
                 self.assertEqual(SerialInitialDispatcher(initialized).run(),'COMPLETED')
                 self.assertEqual({x.cargo_id:x.cell for x in initialized.inventory_timeline.intervals},original)
                 self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initialized.flow.records.values()))
+
+class TerminalEventCleanupTests(unittest.TestCase):
+    def test_rejected_order_does_not_hold_clock_until_future_release(self):
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.workload import Inbound,Outbound
+        from gridfleet.workload_events import WorkloadEvents
+        work=Workload((Inbound('a',0,'in'),Inbound('b',0,'in')),(Outbound('a',5,'out'),Outbound('b',1000,'out')),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()),inbound_queue_capacity=0)
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        runner=SharedExecution(clock,[],minimums={'r':25});events=WorkloadEvents(runner,work)
+        self.assertEqual(runner.run(),5);self.assertEqual(flow.records['b'].state,'REJECTED')
+        self.assertNotIn((1000.0,'RELEASE','b'),events.events)
+        self.assertEqual(len(flow.records),2)
