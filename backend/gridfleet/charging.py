@@ -19,7 +19,7 @@ class ChargingCoordinator:
         meter=self.meters[robot]
         if self.flow.time!=at or self.table.now!=at or meter.time!=at:
             raise ValueError('charging component clocks differ')
-        if robot in self.flow.carriers or robot in self.flow.busy_robots:
+        if robot in self.flow.carriers or robot in self.flow.busy_robots or robot in self.flow.outbound_claims:
             raise ValueError('charging requires an empty, non-operating robot')
         return meter
 

@@ -406,3 +406,75 @@ class OutboundTripProposalTests(unittest.TestCase):
         clock=self.prepare();old=clock.table.get('r')
         with self.assertRaises(ValueError):WorldTransactions(clock).propose_outbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=False)
         self.assertEqual(clock.table.get('r'),old);self.assertEqual(clock.flow.inventory,{(1,4):'a'})
+
+class OutboundClaimTests(unittest.TestCase):
+    def prepare(self):
+        from test_fleet_motion import MAP as OPEN_MAP
+        conf=ScenarioConfig();stock=(Stock('a',(1,2),0,'out'),)
+        flow=CargoFlow(OPEN_MAP,Workload((),(Outbound('a',0,'out'),),('a',)),stock,validate_temporal(OPEN_MAP,stock))
+        timeline=InventoryTimeline(OPEN_MAP);timeline.add(PalletInterval('a',(1,2),0))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',stop((0,1)));table.commit('r2',stop((2,1)))
+        meters={r:EnergyMeter(Battery(500,500),conf,robot_id=r) for r in ('r1','r2')}
+        return WorldClock(flow,table,meters,timeline)
+    def test_competing_claims_are_atomic_and_cancel_preserves_stock(self):
+        clock=self.prepare();tx=WorldTransactions(clock)
+        p1,arrival,pickup,_=tx.propose_outbound_trip('a','r1',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        p2,_,_,_=tx.propose_outbound_trip('a','r2',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        old2=clock.table.get('r2');plan=tx.commit_outbound_trip(p1,0)
+        self.assertEqual(clock.flow.outbound_claims,{'r1':'a'});self.assertEqual(clock.flow.inventory,{(1,2):'a'})
+        with self.assertRaises(ValueError):tx.commit_outbound_trip(p2,0)
+        with self.assertRaises(ValueError):clock.flow.lift_outbound('a','r2',0)
+        self.assertEqual(clock.table.get('r2'),old2)
+        stopped=tx.cancel_outbound_claim('a','r1',0,expected_version=plan.version)
+        self.assertEqual(clock.flow.outbound_claims,{});self.assertEqual(clock.flow.inventory,{(1,2):'a'})
+        self.assertGreater(stopped.version,plan.version);clock.flow.validate()
+    def test_claimed_approach_keeps_stock_until_full_lift(self):
+        from gridfleet.motion_execution import MotionExecution
+        clock=self.prepare();tx=WorldTransactions(clock)
+        proposal,arrival,pickup,_=tx.propose_outbound_trip('a','r1',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        full=tx.commit_outbound_trip(proposal,0)
+        MotionExecution(clock,'r1',minimums={'r1':30,'r2':30},end_at=arrival).run()
+        self.assertEqual(clock.flow.inventory,{(1,2):'a'});self.assertEqual(clock.flow.outbound_claims,{'r1':'a'})
+        remaining=tuple(segment for segment in full.trajectory.segments if segment.start_time>=pickup)
+        future=Trajectory(remaining,full.trajectory.position_at(arrival),arrival)
+        lift=tx.begin_outbound_lift('a','r1',arrival,trajectory=future,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.outbound_claims,{});self.assertEqual(clock.flow.inventory,{(1,2):'a'})
+        clock.advance(arrival,pickup,minimums={'r1':30,'r2':30})
+        tx.complete_outbound_lift('a','r1',pickup,expected_version=lift.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.inventory,{});self.assertEqual(clock.flow.carriers,{'r1':'a'})
+    def test_unexpected_commit_error_restores_plan_and_claim(self):
+        from unittest.mock import patch
+        clock=self.prepare();tx=WorldTransactions(clock)
+        proposal,_,_,_=tx.propose_outbound_trip('a','r1',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        old=clock.table.get('r1');original=CargoFlow.validate;calls=[]
+        def fail_second(instance):
+            calls.append(1)
+            if len(calls)==2:raise RuntimeError('injected failure')
+            return original(instance)
+        with patch.object(CargoFlow,'validate',new=fail_second):
+            with self.assertRaises(RuntimeError):tx.commit_outbound_trip(proposal,0)
+        self.assertEqual(clock.table.get('r1'),old);self.assertEqual(clock.flow.outbound_claims,{})
+        self.assertIsNone(clock.flow.records['a'].claimed_outbound_robot);clock.flow.validate()
+    def test_claim_blocks_stale_reservation_and_arbitrary_reassignment(self):
+        clock=self.prepare();tx=WorldTransactions(clock)
+        proposal,_,_,_=tx.propose_outbound_trip('a','r1',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        plan=tx.commit_outbound_trip(proposal,0)
+        with self.assertRaises(ValueError):
+            tx.plan_empty_trip('r1',(0,2),0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        stationary=build_trajectory([(0,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        clock.table.replace_at_stop('r1',stationary,0,half_row=.475,half_col=.475)
+        with self.assertRaisesRegex(ValueError,'claim reservation version'):
+            clock.advance(0,1,minimums={'r1':30,'r2':30})
+        self.assertEqual(clock.flow.time,0);self.assertEqual(clock.flow.inventory,{(1,2):'a'})
+    def test_moving_claim_preempts_only_at_stop_then_cancels(self):
+        clock=self.prepare();tx=WorldTransactions(clock)
+        proposal,arrival,_,_=tx.propose_outbound_trip('a','r1',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        plan=tx.commit_outbound_trip(proposal,0);clock.meters['r1'].transition('EMPTY_MOVE',0)
+        clock.advance(0,.5,minimums={'r1':30,'r2':30})
+        with self.assertRaises(ValueError):tx.cancel_outbound_claim('a','r1',.5,expected_version=plan.version)
+        stopped=tx.stop_after_current_segment('r1',.5,minimums={'r1':30,'r2':30})
+        self.assertEqual(clock.flow.records['a'].claimed_outbound_version,stopped.version)
+        tx.cancel_outbound_claim('a','r1',clock.flow.time,expected_version=stopped.version)
+        self.assertEqual(clock.flow.outbound_claims,{});self.assertEqual(clock.flow.inventory,{(1,2):'a'})

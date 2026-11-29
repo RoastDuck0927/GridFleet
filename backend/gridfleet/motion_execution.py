@@ -8,7 +8,7 @@ from gridfleet.events import EventEngine
 from gridfleet.world_clock import WorldClock
 
 class MotionExecution:
-    def __init__(self,clock: WorldClock,robot: str,*,minimums: dict[str,float]):
+    def __init__(self,clock: WorldClock,robot: str,*,minimums: dict[str,float],end_at: float | None = None):
         if not isinstance(clock,WorldClock) or robot not in clock.meters:
             raise ValueError('invalid world clock or robot')
         if not isinstance(minimums,dict) or set(minimums)!=set(clock.meters):
@@ -32,12 +32,17 @@ class MotionExecution:
         self.clock=clock;self.robot=robot;self.version=plan.version;self.minimums=dict(minimums)
         self.loaded=robot in clock.flow.carriers
         self.engine=EventEngine(self._handle,advance=self._advance);self.engine.time=now
-        segments=[s for s in plan.trajectory.segments if s.end_time>now]
+        finish=max(now,plan.trajectory.end_time) if end_at is None else end_at
+        from math import isfinite
+        if isinstance(finish,bool) or not isinstance(finish,(int,float)) or not isfinite(finish) or finish<now or finish>max(now,plan.trajectory.end_time) or abs(plan.trajectory.velocity_at(finish))>1e-10:
+            raise ValueError('execution end must be a full stop on the reserved trajectory')
+        if any(s.start_time<finish<s.end_time for s in plan.trajectory.segments):
+            raise ValueError('execution cannot end within a motion segment')
+        segments=[s for s in plan.trajectory.segments if s.end_time>now and s.start_time<finish]
         for segment in segments:
             if segment.start_time<now:raise ValueError('segment starts before execution')
             self.engine.schedule(segment.start_time,1,'MOVE',entity=robot,version=plan.version)
             self.engine.schedule(segment.end_time,0,'WAIT',entity=robot,version=plan.version)
-        finish=max(now,plan.trajectory.end_time)
         self.engine.schedule(finish,2,'FINISH',entity=robot,version=plan.version)
         self.engine.set_version(robot,plan.version)
 
