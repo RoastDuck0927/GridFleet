@@ -311,3 +311,29 @@ class SingleOrderDispatcherTests(unittest.TestCase):
         self.assertGreaterEqual(len(dispatcher.charge_sessions),2)
         for station,start,end,before,after in dispatcher.charge_sessions:
             self.assertAlmostEqual(after-before,conf.charging_power*(end-start)/3600,places=7)
+
+class InitialOrderDispatcherTests(unittest.TestCase):
+    def test_optimized_initial_pallet_runs_to_formal_outbound(self):
+        from gridfleet.initial_order_dispatch import SingleInitialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        work=Workload((),(Outbound('initial',100,'out'),),('initial',))
+        initialized=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=1)))
+        self.assertEqual(len(initialized.layout.evidence),1);self.assertGreater(initialized.layout.explored_candidates,0)
+        cell=initialized.layout.stocks[0].cell;dispatcher=SingleInitialDispatcher(initialized)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        cargo=initialized.flow.records['initial'];self.assertEqual(cargo.state,'DEPARTED')
+        self.assertGreaterEqual(cargo.outbound_started,100);self.assertEqual(initialized.inventory_timeline.intervals[0].cell,cell)
+        self.assertGreaterEqual(initialized.inventory_timeline.intervals[0].end,100)
+    def test_optimized_initial_pallet_waits_while_low_soc_robot_charges(self):
+        from gridfleet.initial_order_dispatch import SingleInitialDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        work=Workload((),(Outbound('initial',10,'out'),),('initial',))
+        initialized=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=1,initial_soc=.2)))
+        dispatcher=SingleInitialDispatcher(initialized);self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(initialized.flow.records['initial'].state,'DEPARTED')
+        self.assertEqual(len(dispatcher.charge_sessions),1)
+        self.assertGreaterEqual(initialized.inventory_timeline.intervals[0].end,10)
