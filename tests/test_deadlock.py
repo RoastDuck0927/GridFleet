@@ -112,3 +112,32 @@ class RealReservationWaitGraphTests(unittest.TestCase):
         edge=edge_from_reservation_conflict('a',error.exception,since=0)
         table.replace_at_stop('a',path([(1,1),(2,1)]),0)
         self.assertEqual(current_reservation_edges((edge,),table),())
+
+class RealReservationWaitTrackerTests(unittest.TestCase):
+    def test_real_waits_age_and_replanning_clears_cycle(self):
+        from gridfleet.deadlock import ReservationWaitTracker
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        def path(cells,start=0):return build_trajectory(cells,cell_size=1,acceleration=1,deceleration=1,max_speed=1,start_time=start)
+        table.commit('a',path([(1,1)]));table.commit('b',path([(1,2)]));tracker=ReservationWaitTracker(table)
+        def observe(at):
+            with self.assertRaises(ReservationConflict) as a:table.propose_at_stop('a',path([(1,1),(1,2)],at),at)
+            with self.assertRaises(ReservationConflict) as b:table.propose_at_stop('b',path([(1,2),(1,1)],at),at)
+            tracker.observe('a',a.exception,at=at);tracker.observe('b',b.exception,at=at)
+        observe(0);table.advance_to(5);observe(5)
+        self.assertEqual([e.since for e in tracker.edges()],[0,0]);self.assertEqual(tracker.cycles(),())
+        table.advance_to(10);self.assertEqual(tracker.cycles(),(('a','b'),))
+        table.replace_at_stop('b',path([(1,2),(2,2)],10),10)
+        self.assertEqual(tracker.edges(),());self.assertEqual(tracker.cycles(),())
+    def test_stale_observation_cannot_restart_wait(self):
+        from gridfleet.deadlock import ReservationWaitTracker
+        from gridfleet.motion import build_trajectory
+        from gridfleet.reservations import ReservationConflict,ReservationTable
+        table=ReservationTable(3,4,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01)
+        def path(cells):return build_trajectory(cells,cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        table.commit('a',path([(1,1)]));table.commit('b',path([(1,2)]))
+        with self.assertRaises(ReservationConflict) as failure:table.propose_at_stop('a',path([(1,1),(1,2)]),0)
+        table.replace_at_stop('b',path([(1,2),(2,2)]),0);tracker=ReservationWaitTracker(table)
+        with self.assertRaisesRegex(ValueError,'stale'):tracker.observe('a',failure.exception,at=0)
+        self.assertEqual(tracker.edges(),())

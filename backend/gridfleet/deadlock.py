@@ -137,3 +137,35 @@ def try_safe_yield(*, robot_id, at, candidates, warehouse_map, inventory, loaded
         except ReservationConflict:
             continue
     return YieldResult(None,attempts,'bounded recovery strategy found no safe yield; not an infeasibility proof')
+
+class ReservationWaitTracker:
+    """Track one currently blocked reservation request per vehicle.
+
+    Observations must come from actual reservation conflicts at the shared
+    table clock. A changed request, holder version or blocked cell restarts the
+    wait; expired and stale edges are removed before cycle detection.
+    """
+    def __init__(self,table,*,threshold=10.0):
+        from gridfleet.reservations import ReservationTable
+        if not isinstance(table,ReservationTable) or isinstance(threshold,bool) or not isinstance(threshold,(int,float)) or not isfinite(threshold) or threshold<0:
+            raise ValueError('invalid reservation wait tracker')
+        self.table=table;self.threshold=threshold;self._waits={}
+    def observe(self,waiter,conflict,*,at):
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at!=self.table.now:
+            raise ValueError('observation must use the reservation clock')
+        edge=edge_from_reservation_conflict(waiter,conflict,since=at)
+        if not current_reservation_edges((edge,),self.table):raise ValueError('reservation conflict is stale or already released')
+        previous=self._waits.get(waiter)
+        if (previous is not None and previous[1]==conflict.cell and previous[0].holder==edge.holder
+                and previous[0].holder_version==edge.holder_version and previous[0].waiter_version==edge.waiter_version):
+            edge=WaitEdge(waiter,edge.holder,previous[0].since,edge.expected_release,edge.holder_version,edge.waiter_version)
+        self._waits[waiter]=(edge,conflict.cell)
+        return edge
+    def clear(self,waiter):
+        self._waits.pop(waiter,None)
+    def edges(self):
+        for waiter,(edge,_) in tuple(self._waits.items()):
+            if not current_reservation_edges((edge,),self.table):del self._waits[waiter]
+        return tuple(self._waits[r][0] for r in sorted(self._waits))
+    def cycles(self):
+        return find_cycles(self.edges(),now=self.table.now,threshold=self.threshold)
