@@ -222,3 +222,15 @@ class DirectDispatcherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'charging is required'):
             DirectCrossdockDispatcher(clock,work)
         self.assertEqual(clock.flow.time,0);self.assertEqual(flow.records['a'].state,'NOT_ARRIVED')
+    def test_robot_drives_to_inbound_before_autonomous_crossdock(self):
+        from gridfleet.direct_dispatch import DirectCrossdockDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',0,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        dispatcher=DirectCrossdockDispatcher(clock,work)
+        self.assertEqual(dispatcher.run(),'COMPLETED');self.assertEqual(flow.records['a'].state,'DEPARTED')
+        processed=dispatcher.runner.engine.processed
+        self.assertLess(next(e.time for e in processed if e.kind=='MOVE'),next(e.time for e in processed if e.kind=='CROSSDOCK_LIFT'))
