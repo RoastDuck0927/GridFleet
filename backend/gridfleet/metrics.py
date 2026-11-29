@@ -79,3 +79,44 @@ class TimeWeightedMetric:
         total=self.integral+self.value*(at-self.last_time)
         if not isfinite(total):raise ValueError('metric integral overflow')
         return total/elapsed
+
+@dataclass(frozen=True)
+class UnfinishedCargo:
+    cargo_id: str
+    state: str
+    arrival_time: float | None
+    release_time: float
+    cell: tuple[int,int] | None
+    reserved_cell: tuple[int,int] | None
+    robot: str | None
+    pending_robot: str | None
+    pending_inbound_robot: str | None
+    pending_outbound_robot: str | None
+    claimed_outbound_robot: str | None
+    pending_drop_until: float | None
+    pending_delivery_until: float | None
+    reason: str | None
+
+@dataclass(frozen=True)
+class RunStatusReport:
+    """A synchronized snapshot of real engine and unfinished cargo state."""
+    status: str
+    logical_seconds: float
+    next_event_at: float | None
+    engine_reason: str | None
+    cargo: CargoReport
+    unfinished: tuple[UnfinishedCargo,...]
+
+
+def run_status_report(runner) -> RunStatusReport:
+    from gridfleet.shared_execution import SharedExecution
+    if not isinstance(runner,SharedExecution):raise ValueError('shared execution required')
+    world=runner.clock;engine=runner.engine
+    world._check_clocks(engine.time);world._check_inventory(engine.time)
+    report=cargo_report(world.flow)
+    unfinished=tuple(UnfinishedCargo(x.cargo_id,x.state,x.arrival_time,x.release_time,x.cell,x.reserved_cell,x.robot,
+                                     x.pending_robot,x.pending_inbound_robot,x.pending_outbound_robot,x.claimed_outbound_robot,
+                                     x.pending_drop_until,x.pending_delivery_until,x.reason)
+                     for x in sorted(world.flow.records.values(),key=lambda x:x.cargo_id)
+                     if x.state not in ('REJECTED','DEPARTED'))
+    return RunStatusReport(engine.status,engine.time,engine.next_time,engine.failure,report,unfinished)

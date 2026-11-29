@@ -1370,3 +1370,32 @@ class PauseResumeRunnerTests(unittest.TestCase):
         self.assertEqual(dispatcher.run(),'PAUSED');self.assertEqual(initial.flow.time,1)
         dispatcher.runner.engine.resume();self.assertEqual(dispatcher.run(),'COMPLETED')
         self.assertTrue(all(item.state=='DEPARTED' and item.outbound_started>=item.release_time for item in initial.flow.records.values()))
+
+class RealRunStatusReportTests(unittest.TestCase):
+    def test_stalled_fleet_reports_actual_unfinished_states_and_engine_reason(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.metrics import run_status_report
+        initial=RuntimeIdleBlockerRecoveryTests().make(1);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual(dispatcher.run(),'STALLED');report=run_status_report(dispatcher.runner)
+        self.assertEqual(report.status,'STALLED');self.assertEqual(report.engine_reason,dispatcher.runner.engine.failure)
+        self.assertEqual(report.logical_seconds,initial.flow.time);self.assertIsNone(report.next_event_at)
+        self.assertEqual(report.cargo.planned_outbound,4);self.assertEqual(report.cargo.unfinished_outbound,len(report.unfinished))
+        expected={x.cargo_id:(x.state,x.cell,x.reserved_cell,x.robot,x.reason) for x in initial.flow.records.values() if x.state not in ('DEPARTED','REJECTED')}
+        actual={x.cargo_id:(x.state,x.cell,x.reserved_cell,x.robot,x.reason) for x in report.unfinished}
+        self.assertEqual(actual,expected);self.assertTrue(actual)
+    def test_paused_report_shows_actual_future_event_without_fabricated_reason(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.metrics import run_status_report
+        initial=RuntimeIdleBlockerRecoveryTests().make(0);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        dispatcher.runner.schedule_action(1,20,lambda world,at,runner:runner.engine.pause())
+        self.assertEqual(dispatcher.run(),'PAUSED');report=run_status_report(dispatcher.runner)
+        self.assertEqual(report.status,'PAUSED');self.assertEqual(report.logical_seconds,1)
+        self.assertIsNone(report.engine_reason);self.assertGreater(report.next_event_at,1)
+        self.assertEqual(len(report.unfinished),4)
+        for item in report.unfinished:
+            cargo=initial.flow.records[item.cargo_id]
+            self.assertEqual((item.claimed_outbound_robot,item.pending_outbound_robot,item.pending_drop_until),
+                             (cargo.claimed_outbound_robot,cargo.pending_outbound_robot,cargo.pending_drop_until))
+        dispatcher.runner.engine.resume();self.assertEqual(dispatcher.run(),'COMPLETED')
+        finished=run_status_report(dispatcher.runner);self.assertEqual(finished.unfinished,())
+        self.assertEqual(finished.cargo.completed_outbound,4);self.assertIsNone(finished.engine_reason)
