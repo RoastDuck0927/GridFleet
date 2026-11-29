@@ -84,3 +84,29 @@ class ChargingCoordinator:
             self.table._plans[robot]=old
             meter.battery,meter.time,meter.state,meter.state_since,meter._station,meter._charge_table=previous
             raise
+
+    def schedule_charge(self,runner,robot,station_id,at,*,target_soc,exit_budget):
+        """Start physical charging and schedule its real target-time event."""
+        from gridfleet.shared_execution import SharedExecution
+        if not isinstance(runner,SharedExecution) or runner.clock.flow is not self.flow or runner.clock.table is not self.table or runner.clock.meters.get(robot) is not self.meters.get(robot) or runner.engine.status not in ('CREATED','RUNNING','PAUSED') or runner.engine.time!=at or robot in runner.members:
+            raise ValueError('charging requires the synchronized shared runner')
+        meter=self._check(robot,at);station=self.stations[station_id]
+        duration=meter.battery.charge_time_to(target_soc,station.power_w)
+        if not isinstance(exit_budget,dict) or set(exit_budget)!={'task_wh','to_charger_wh','waiting_wh','reserve_fraction','charger_reachable'}:
+            raise ValueError('complete exit energy budget required')
+        # Validate against the target battery before occupying the station,
+        # and recheck the actual battery at the completion event.
+        from gridfleet.energy import Battery
+        if exit_budget['reserve_fraction']<meter.config.energy_reserve or not Battery(meter.battery.capacity_wh,target_soc*meter.battery.capacity_wh).can_accept(**exit_budget):
+            raise ValueError('target charge cannot satisfy the exit budget')
+        old=(meter.battery,meter.time,meter.state,meter.state_since,meter._station,meter._charge_table)
+        entered=False
+        try:
+            self.enter(robot,station_id,at);entered=True;self.start(robot,station_id,at)
+            def finish(world,when,shared):self.stop(robot,when,exit_budget=exit_budget)
+            return runner.schedule_action(at+duration,0,finish)
+        except Exception:
+            if entered:
+                station.occupant=None;self.flow.charging_robots.pop(robot,None)
+            meter.battery,meter.time,meter.state,meter.state_since,meter._station,meter._charge_table=old
+            raise

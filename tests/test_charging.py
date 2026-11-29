@@ -102,3 +102,17 @@ class ChargingExitEventTests(unittest.TestCase):
         budget=dict(task_wh=1000,to_charger_wh=0,waiting_wh=0,reserve_fraction=.05,charger_reachable=True)
         with self.assertRaises(ValueError):coordinator.plan_exit('r','charge',(1,1),0,exit_budget=budget)
         self.assertEqual(table.get('r'),old);self.assertEqual(meter.state,'CHARGING');self.assertEqual(station.occupant,'r')
+
+class ScheduledChargingTests(unittest.TestCase):
+    def test_real_20_to_90_percent_charge_uses_logical_events(self):
+        from gridfleet.shared_execution import SharedExecution
+        flow,table,meter,station,trajectory=ChargingIntegrationTests().build(Workload((),(),()))
+        coordinator=ChargingCoordinator(flow,table,{'r':meter},{'charge':station})
+        world=WorldClock(flow,table,{'r':meter},InventoryTimeline(MAP));runner=SharedExecution(world,[],minimums={'r':25})
+        budget=dict(task_wh=20,to_charger_wh=10,waiting_wh=1,reserve_fraction=.05,charger_reachable=True)
+        event=coordinator.schedule_charge(runner,'r','charge',0,target_soc=.9,exit_budget=budget)
+        samples=[];runner.schedule_action(1000,1,lambda world,at,shared:samples.append(world.meters['r'].battery.remaining_wh))
+        self.assertEqual(event.time,2520);runner.run()
+        self.assertAlmostEqual(samples[0],100+500*1000/3600)
+        self.assertAlmostEqual(meter.battery.remaining_wh,450);self.assertEqual(meter.state,'IDLE')
+        self.assertEqual(station.occupant,'r');self.assertEqual(flow.charging_robots,{'r':'charge'})
