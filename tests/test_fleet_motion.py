@@ -1041,6 +1041,7 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
         at,robot,cid=dispatcher.cancelled_claims[0]
         self.assertEqual((at,robot,cid),(requested[0][2],requested[0][1],'a'))
         self.assertGreater(at,requested[0][0]);self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        self.assertGreaterEqual(next(x for x in initial.inventory_timeline.intervals if x.cargo_id=='a').end,at+initial.scenario.config.lift_time)
         self.assertEqual(initial.flow.outbound_claims,{})
         paths=dispatcher.paths[robot]
         for a,b in zip(paths,paths[1:]):self.assertEqual(a.position_at(a.end_time),b.initial)
@@ -1077,6 +1078,11 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
             segments=tuple(s for path in dispatcher.paths[robot] for s in path.segments)
             histories.append(Trajectory(segments,dispatcher.initial_positions[robot],0))
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        by_robot=dict(zip(dispatcher.robots,histories))
+        for cid,robot,_,_,pickup,end in dispatcher.task_intervals:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(by_robot[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
         self.assertTrue(any(robot==observed[0][1] for _,robot,_ in dispatcher.assignments))
 
     def test_claim_preemption_is_rejected_during_atomic_lift(self):
