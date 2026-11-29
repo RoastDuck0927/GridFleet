@@ -6,10 +6,11 @@ from gridfleet.world_clock import WorldClock
 
 class SharedExecution:
     def __init__(self,clock: WorldClock,executions,*,minimums: dict[str,float],continue_after_lift=False):
-        if not isinstance(clock,WorldClock) or not isinstance(executions,(tuple,list)) or not executions:
+        if not isinstance(clock,WorldClock) or not isinstance(executions,(tuple,list)):
             raise ValueError('world clock and execution list required')
         if type(continue_after_lift) is not bool or not isinstance(minimums,dict) or set(minimums)!=set(clock.meters):
             raise ValueError('invalid continuation or energy floors')
+        clock._check_clocks(clock.flow.time);clock._check_inventory(clock.flow.time);clock.flow.validate()
         self.clock=clock;self.minimums=dict(minimums);self.continue_after_lift=continue_after_lift
         self.members={};self.engine=EventEngine(self._handle,advance=self._advance);self.engine.time=clock.flow.time
         for member in executions:self._add(member)
@@ -24,6 +25,10 @@ class SharedExecution:
             if isinstance(member,MotionExecution):member._current()
         self.clock.advance(before,after,minimums=self.minimums)
     def _handle(self,event,engine):
+        if event.kind=='WORLD_ACTION':
+            event.payload(self.clock,event.time,self)
+            self.clock._check_clocks(event.time);self.clock.flow.validate();self.clock._check_inventory(event.time)
+            return
         member=self.members[event.entity];member._handle(event,engine)
         if isinstance(member,OperationExecution):
             del self.members[event.entity]
@@ -31,6 +36,9 @@ class SharedExecution:
                 self._add(MotionExecution(self.clock,event.entity,minimums=self.minimums))
         elif event.kind=='FINISH':
             del self.members[event.entity]
+    def schedule_action(self,at,priority,action):
+        if not callable(action):raise ValueError('world action must be callable')
+        return self.engine.schedule(at,priority,'WORLD_ACTION',payload=action)
     def add(self,member):
         if self.engine.status not in ('CREATED','RUNNING','PAUSED'):
             raise ValueError('cannot add work to a terminated execution')

@@ -108,3 +108,23 @@ class DynamicSharedExecutionTests(unittest.TestCase):
         end=shared.run()
         self.assertEqual(end,new_plan.trajectory.end_time);self.assertEqual(clock.meters['r1'].state,'IDLE')
         self.assertEqual(new_plan.trajectory.position_at(end),(2.5,1.5))
+
+class ExternalEventsTests(unittest.TestCase):
+    def test_future_arrival_and_release_are_processed_without_busy_wait(self):
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',5,'in'),),(Outbound('a',10,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        observed=[];shared=SharedExecution(clock,[],minimums={'r':25})
+        def arrival(world,at,runner):
+            world.flow.arrive('a',at);world.flow.admit('in',at)
+            observed.append((at,world.flow.records['a'].state))
+        def release(world,at,runner):
+            observed.append((at,at>=world.flow.records['a'].release_time))
+        shared.schedule_action(5,0,arrival);shared.schedule_action(10,0,release)
+        end=shared.run()
+        self.assertEqual(end,10);self.assertEqual(observed,[(5.0,'AT_INBOUND'),(10.0,True)])
+        self.assertEqual(len(shared.engine.processed),2)
