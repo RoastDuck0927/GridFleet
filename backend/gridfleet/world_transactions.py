@@ -449,11 +449,12 @@ class WorldTransactions:
                 raise
         finally:table._pending.pop(id(proposal),None)
 
-    def search_and_retarget_inbound(self,cargo_id,robot,at,*,waiting_wh):
+    def search_and_retarget_inbound(self,cargo_id,robot,at,*,waiting_wh,estimated_waits=None):
         """Search ranked storage candidates and atomically commit one safe route.
 
         Waiting energy is an explicit conservative budget supplied by the
-        caller; inability to find a candidate is not proof of infeasibility.
+        caller. Station wait estimates, when supplied, cover every charger;
+        inability to find a candidate is not proof of infeasibility.
         """
         from gridfleet.storage import InitialCargo,Stock,ProtectedInbound,allocate_storage
         from gridfleet.dstar import for_task
@@ -468,6 +469,12 @@ class WorldTransactions:
             raise ValueError('carrier is not available for storage retargeting')
         if any(item.state in ('CARRIED_OUTBOUND','AT_OUTBOUND') or item.pending_robot is not None or item.pending_outbound_robot is not None for item in flow.records.values()):
             raise ValueError('outbound occupancy is unresolved; retry when traffic is known')
+        from math import isfinite
+        stations={f.id:f for f in flow.map.facilities if f.type=='CHARGING'}
+        waits={sid:0.0 for sid in stations} if estimated_waits is None else estimated_waits
+        if (not isinstance(waits,dict) or set(waits)!=set(stations) or any(isinstance(value,bool) or not isinstance(value,(int,float)) or not isfinite(value) or value<0 for value in waits.values())
+                or isinstance(waiting_wh,bool) or not isinstance(waiting_wh,(int,float)) or not isfinite(waiting_wh) or waiting_wh<0):
+            raise ValueError('invalid charger waiting estimates or energy budget')
         size=flow.map.cell_size_meters;p=old.trajectory.position_at(at);start=(int(p[0]//size),int(p[1]//size))
         if p!=((start[0]+.5)*size,(start[1]+.5)*size) or abs(old.trajectory.velocity_at(at))>1e-10:
             raise ValueError('carrier must be stopped at a cell center')
@@ -507,9 +514,16 @@ class WorldTransactions:
                 except ValueError:continue
                 if any(x.cell in blocked_robots for x in envelope):continue
                 wh=trajectory_energy(charge,move_power_w=config.empty_power,idle_power_w=config.idle_power)
-                chargers.append((wh,station.id))
-            if not chargers:last_reason='no protected charger route';continue
-            wh,station=min(chargers)
+                if energy_for(config.idle_power,waits[station.id])>waiting_wh:continue
+                inbound_wh=trajectory_energy(trajectory,move_power_w=config.loaded_power,idle_power_w=config.idle_power,
+                    operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+                remaining=meter.battery.remaining_wh-inbound_wh-wh-waiting_wh
+                if remaining<config.energy_reserve*meter.battery.capacity_wh:continue
+                charging=max(0,config.charge_target*meter.battery.capacity_wh-remaining)/config.charging_power*3600
+                total=(charge.end_time-charge.start_time)+waits[station.id]+charging
+                chargers.append((total,station.id,wh))
+            if not chargers:last_reason='no protected charger route with sufficient waiting energy';continue
+            _,station,wh=min(chargers)
             try:
                 plan=self.retarget_carried_inbound(cargo_id,robot,at,cell=choice.cell,trajectory=trajectory,
                     to_charger_wh=wh,waiting_wh=waiting_wh,charger_reachable=True)

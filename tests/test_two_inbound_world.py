@@ -101,3 +101,31 @@ class InboundRetargetSearchTests(unittest.TestCase):
         OperationExecution(tx,'a','r1',minimums={'r1':25+charge,'r2':25},to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
         self.assertEqual(flow.inventory,{choice.cell:'a'});self.assertEqual(flow.carriers,{})
         self.assertFalse(analytic_collision(plan.trajectory,table.get('r2').trajectory,.475,.475))
+
+class RetargetChargerChoiceTests(unittest.TestCase):
+    def make(self):
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','CAAAAAC'],
+            'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'left','row':4,'col':0,'type':'CHARGING'},
+                          {'id':'right','row':4,'col':6,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',100,'out'),),())
+        flow=CargoFlow(warehouse,work,(),validate_temporal(warehouse,()));c=ScenarioConfig()
+        flow.arrive('a',0);flow.admit('in',0);old=flow.reserve('a',0).cell;flow.lift_inbound('a','r',0)
+        table=ReservationTable(5,7,cell_size=1,half_row=.475,half_col=.475,time_buffer=.01,warehouse_map=warehouse)
+        table.commit('r',build_trajectory([old],cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed))
+        meter=EnergyMeter(Battery(500,250),c,robot_id='r');world=WorldClock(flow,table,{'r':meter},InventoryTimeline(warehouse))
+        return world,WorldTransactions(world)
+    def test_station_selection_accounts_for_estimated_queue_and_charge_time(self):
+        world,tx=self.make();_,_,first,_=tx.search_and_retarget_inbound('a','r',0,waiting_wh=10,estimated_waits={'left':0,'right':0})
+        world2,tx2=self.make();waits={'left':0,'right':0};waits[first]=2000
+        _,_,second,_=tx2.search_and_retarget_inbound('a','r',0,waiting_wh=10,estimated_waits=waits)
+        self.assertNotEqual(first,second)
+        self.assertEqual(world.flow.records['a'].state,'CARRIED_INBOUND')
+        self.assertEqual(world2.flow.records['a'].state,'CARRIED_INBOUND')
+    def test_wait_estimates_must_be_covered_by_waiting_budget(self):
+        world,tx=self.make();old=world.table.get('r');slot=world.flow.records['a'].reserved_cell
+        with self.assertRaisesRegex(ValueError,'no safe candidate'):
+            tx.search_and_retarget_inbound('a','r',0,waiting_wh=0,estimated_waits={'left':1000,'right':1000})
+        self.assertEqual(world.table.get('r'),old);self.assertEqual(world.flow.reservations,{slot:'a'})
