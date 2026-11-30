@@ -99,10 +99,11 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 return True
         return False
     def request_claim_preemption(self,robot,at):
-        """Cancel an empty approach at its already reserved pickup stop.
+        """Request cancellation at the next safe full stop.
 
-        This bounded request keeps the existing trajectory and reservation
-        until the robot stops; no cargo operation or loaded task is interrupted.
+        The current segment remains reserved until its full stop. If parking
+        or charging cannot be secured there, retain the original pickup route.
+        No cargo operation or loaded task is interrupted.
         """
         if (at!=self.clock.flow.time or at!=self.runner.engine.time or self.runner.engine.status not in ('RUNNING','PAUSED')
                 or robot not in self.claims or robot not in self.runner.members or robot in self.preempt_pending):
@@ -110,6 +111,46 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if self.clock.flow.outbound_claims.get(robot)!=self.claims[robot][0]:
             raise ValueError('outbound claim no longer matches the approach')
         self.preempt_pending.add(robot)
+        plan=self.clock.table.get(robot);arrival=self.claims[robot][1]
+        active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
+        if active and active[0].end_time<arrival:
+            # WAIT at the segment end has priority 0 and was scheduled before
+            # this action; the following MOVE has priority 1.
+            self.runner.schedule_action(active[0].end_time,0,
+                lambda world,when,runner,r=robot,v=plan.version:self._preempt_at_intermediate_stop(r,when,v,runner))
+    def _preempt_at_intermediate_stop(self,robot,at,version,runner):
+        """Cancel only after proving a stationary reservation and charger safety."""
+        from copy import deepcopy
+        from gridfleet.reservations import ReservationConflict
+        if robot not in self.preempt_pending or robot not in self.claims or robot not in runner.members:return
+        old=self.clock.table.get(robot)
+        if old is None or old.version!=version:return
+        cid,arrival,_,_=self.claims[robot]
+        if at>=arrival:return
+        old_flow=deepcopy(self.clock.flow.__dict__);claim=self.claims[robot]
+        protected=self.protected.pop(robot,None);member=runner.members.pop(robot)
+        try:
+            plan=self.tx.cancel_outbound_claim(cid,robot,at,expected_version=version)
+            del self.claims[robot]
+            self._refresh_idle_energy(self.clock,at,runner)
+        except (ValueError,ReservationConflict):
+            self.clock.table._plans[robot]=old
+            self.clock.flow.__dict__.clear();self.clock.flow.__dict__.update(old_flow)
+            self.claims[robot]=claim;runner.members[robot]=member
+            if protected is not None:self.protected[robot]=protected
+            return
+        except Exception:
+            self.clock.table._plans[robot]=old
+            self.clock.flow.__dict__.clear();self.clock.flow.__dict__.update(old_flow)
+            self.claims[robot]=claim;runner.members[robot]=member
+            if protected is not None:self.protected[robot]=protected
+            raise
+        runner.engine.set_version(robot,plan.version)
+        self.preempt_pending.remove(robot)
+        original=self.paths[robot][-1]
+        self.paths[robot][-1]=Trajectory(tuple(segment for segment in original.segments if segment.end_time<=at),original.initial,original.start_time)
+        self.task_intervals=[entry for entry in self.task_intervals if not (entry[0]==cid and entry[1]==robot and entry[3]==arrival)]
+        self.cancelled_claims.append((at,robot,cid))
     def _position_cell(self,robot,at):
         p=self.clock.table.get(robot).trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
         return (int(p[0]//size),int(p[1]//size))

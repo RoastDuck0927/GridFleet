@@ -1037,14 +1037,17 @@ class ConcurrentFleetInitialChargingTests(unittest.TestCase):
             robot=next(iter(dispatcher.claims));plan=world.table.get(robot)
             self.assertGreater(abs(plan.trajectory.velocity_at(at)),0)
             self.assertEqual(world.flow.records['a'].state,'STORED')
-            requested.append((at,robot,dispatcher.claims[robot][1]))
+            stop=next(segment.end_time for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time)
+            requested.append((at,robot,dispatcher.claims[robot][1],stop,plan.version))
             dispatcher.request_claim_preemption(robot,at)
             self.assertEqual(world.flow.outbound_claims[robot],'a')
         dispatcher.runner.schedule_action(.1,20,request)
         self.assertEqual(dispatcher.run(),'COMPLETED')
         at,robot,cid=dispatcher.cancelled_claims[0]
-        self.assertEqual((at,robot,cid),(requested[0][2],requested[0][1],'a'))
-        self.assertGreater(at,requested[0][0]);self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        self.assertEqual((at,robot,cid),(requested[0][3],requested[0][1],'a'))
+        self.assertLess(at,requested[0][2]);self.assertGreater(at,requested[0][0])
+        self.assertFalse(any(event.entity==robot and event.version==requested[0][4] and event.time>at for event in dispatcher.runner.engine.processed))
+        self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
         self.assertGreaterEqual(next(x for x in initial.inventory_timeline.intervals if x.cargo_id=='a').end,at+initial.scenario.config.lift_time)
         self.assertEqual(initial.flow.outbound_claims,{})
         paths=dispatcher.paths[robot]
@@ -1569,3 +1572,45 @@ class NearestAgingIntegrationTests(unittest.TestCase):
         ready=world.flow.ready_outbound(301)
         self.assertEqual({cid for cid,_ in ready},{'z-old','a-new'})
         self.assertEqual(dispatcher._select(world,301,ready)[0],'z-old')
+
+class IntermediateStopPreemptionTests(unittest.TestCase):
+    def test_energy_guard_failure_restores_original_approach(self):
+        from unittest.mock import patch
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);state={};original=dispatcher._refresh_idle_energy
+        def guarded(world,at,runner):
+            if state and at==state['stop'] and state['robot'] not in dispatcher.claims:
+                state['guard_called']=True
+                raise ValueError('injected unavailable charger route')
+            return original(world,at,runner)
+        def request(world,at,runner):
+            robot=next(iter(dispatcher.claims));plan=world.table.get(robot)
+            state.update(robot=robot,version=plan.version,arrival=dispatcher.claims[robot][1],
+                         stop=next(s.end_time for s in plan.trajectory.segments if s.start_time<=at<s.end_time))
+            self.assertLess(state['stop'],state['arrival'])
+            dispatcher.request_claim_preemption(robot,at)
+            def inspect(current,when,shared):
+                self.assertTrue(state.get('guard_called'))
+                self.assertEqual(current.table.get(robot).version,state['version'])
+                self.assertEqual(current.flow.outbound_claims[robot],'a')
+                self.assertIn(robot,shared.members);self.assertIn(robot,dispatcher.preempt_pending)
+                self.assertEqual(dispatcher.cancelled_claims,[]);state['inspected']=True
+            runner.schedule_action(state['stop'],2,inspect)
+        dispatcher.runner.schedule_action(.1,20,request)
+        with patch.object(dispatcher,'_refresh_idle_energy',side_effect=guarded):
+            self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(state.get('inspected'))
+        self.assertEqual(dispatcher.cancelled_claims[0][0],state['arrival'])
+        self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
