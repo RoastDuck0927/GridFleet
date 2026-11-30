@@ -120,6 +120,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         from copy import deepcopy
         self.conversion_pending.pop(robot,None)
         old=self.clock.table.get(robot);flow=self.clock.flow;member=runner.members.get(robot)
+        if robot in self.loaded_wait_pending or robot in self.loaded_waiting or robot in self.loaded_holds:return False
         if old is None or old.version!=version or cid not in flow.records:return False
         cargo=flow.records[cid];key=(cid,version,at)
         if key in self.conversion_attempted:return False
@@ -175,6 +176,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
 
     def _schedule_carried_conversion(self,world,at,runner,cargo):
         robot=cargo.robot;plan=world.table.get(robot);member=runner.members.get(robot)
+        if robot in self.loaded_waiting or robot in self.loaded_holds:return
         if plan is None or not isinstance(member,MotionExecution) or not member.loaded:return
         active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
         if active:stop=active[0].end_time
@@ -209,7 +211,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             self.inbound_jobs.pop(robot)
             runner.add(OperationExecution(self.tx,cid,robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
         for cargo in sorted(flow.records.values(),key=lambda item:item.cargo_id):
-            if cargo.state!='CARRIED_INBOUND':continue
+            if cargo.state!='CARRIED_INBOUND' or cargo.robot in self.loaded_holds:continue
             if cargo.robot in runner.members:
                 if at>=cargo.release_time:self._schedule_carried_conversion(world,at,runner,cargo)
                 continue

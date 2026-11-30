@@ -258,3 +258,104 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         report=cargo_report(initial.flow)
         self.assertEqual((report.planned_outbound,report.completed_outbound,report.failed_outbound,report.completed_crossdock),(3,2,1,1))
         self.assertGreaterEqual(initial.flow.records['i'].departed_time,100)
+
+class MixedInboundPreemptionTests(unittest.TestCase):
+    def run_case(self,phase):
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',1000,'out1'),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);seen={}
+        def observe(world,at,shared):
+            if seen:return
+            cargo=world.flow.records['a'];robot=None;request_at=None;stop=None
+            if phase=='lift' and cargo.pending_inbound_robot is not None:
+                robot=cargo.pending_inbound_robot;request_at=at+.1;stop=cargo.pending_inbound_until
+            elif phase=='drop' and cargo.pending_drop_until is not None:
+                robot=cargo.robot;request_at=at+.1;stop=cargo.pending_drop_until
+            elif phase=='destination' and cargo.state=='CARRIED_INBOUND' and cargo.robot in shared.members:
+                robot=cargo.robot;plan=world.table.get(robot);segment=plan.trajectory.segments[-1]
+                if segment.start_time<at: return
+                request_at=segment.start_time+.1;stop=segment.end_time
+            if robot is None:return
+            seen.update(robot=robot,stop=stop,phase=phase)
+            def request(current,when,execution):runner.request_carried_wait(robot,when,3)
+            def inspect(current,when,execution):
+                item=current.flow.records['a'];self.assertEqual(current.meters[robot].state,'WAIT')
+                if phase=='drop':
+                    self.assertEqual(item.state,'STORED');self.assertNotIn(robot,current.flow.carriers)
+                    self.assertEqual(current.flow.inventory[item.cell],'a')
+                else:
+                    self.assertEqual(item.state,'CARRIED_INBOUND');self.assertEqual(current.flow.carriers[robot],'a')
+                    self.assertEqual(current.flow.reservations[item.reserved_cell],'a')
+                seen['inspected']=True
+            shared.schedule_action(request_at,20,request);shared.schedule_action(stop+1,20,inspect)
+        runner.runner.add_after_batch(observe);self.assertEqual(runner.run(),'COMPLETED')
+        self.assertTrue(seen.get('inspected'));self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+        self.assertGreaterEqual(initial.flow.records['a'].departed_time,1000)
+        histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        return runner,seen
+    def test_inbound_lift_request_waits_until_atomic_completion(self):
+        runner,seen=self.run_case('lift')
+        self.assertEqual(runner.loaded_waits,[(seen['stop'],seen['robot'],3)])
+    def test_inbound_destination_wait_preserves_carrier_and_slot(self):
+        runner,seen=self.run_case('destination')
+        self.assertEqual(runner.loaded_waits,[(seen['stop'],seen['robot'],3)])
+    def test_storage_drop_request_waits_for_atomic_completion(self):
+        runner,seen=self.run_case('drop')
+        self.assertEqual(runner.post_drop_waits,[(seen['stop'],seen['robot'],3)])
+    def test_release_during_requested_wait_does_not_interrupt_hold(self):
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',12,'out1'),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);seen={}
+        def observe(world,at,shared):
+            cargo=world.flow.records['a']
+            if seen or cargo.pending_inbound_robot is None:return
+            robot=cargo.pending_inbound_robot;finish=cargo.pending_inbound_until
+            seen.update(robot=robot,finish=finish)
+            shared.schedule_action(at+.1,20,lambda current,when,execution:runner.request_carried_wait(robot,when,3))
+            def inspect(current,when,execution):
+                item=current.flow.records['a'];self.assertGreaterEqual(when,item.release_time)
+                self.assertEqual(item.state,'CARRIED_INBOUND');self.assertIn(robot,runner.loaded_waiting)
+                self.assertEqual(current.flow.reservations[item.reserved_cell],'a');seen['held']=True
+            shared.schedule_action(13,20,inspect)
+        runner.runner.add_after_batch(observe);self.assertEqual(runner.run(),'COMPLETED')
+        self.assertTrue(seen.get('held'));self.assertEqual(len(runner.crossdock_conversions),1)
+        self.assertGreaterEqual(runner.crossdock_conversions[0][0],seen['finish']+3)
+        self.assertIsNone(initial.flow.records['a'].stored_at)
+    def test_crossdock_lift_request_waits_after_atomic_pickup(self):
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',0,'out1'),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);seen={}
+        def observe(world,at,shared):
+            cargo=world.flow.records['a']
+            if seen or cargo.pending_robot is None:return
+            robot=cargo.pending_robot;finish=cargo.pending_until;seen.update(robot=robot,finish=finish)
+            shared.schedule_action(at+.1,20,lambda current,when,execution:runner.request_carried_wait(robot,when,3))
+            def inspect(current,when,execution):
+                self.assertEqual(current.flow.records['a'].state,'CARRIED_OUTBOUND')
+                self.assertEqual(current.flow.carriers[robot],'a');self.assertEqual(current.meters[robot].state,'WAIT')
+                self.assertEqual(current.flow.reservations,{});seen['held']=True
+            shared.schedule_action(finish+1,20,inspect)
+        runner.runner.add_after_batch(observe);self.assertEqual(runner.run(),'COMPLETED')
+        self.assertTrue(seen.get('held'));self.assertEqual(runner.loaded_waits,[(seen['finish'],seen['robot'],3)])
+        self.assertIsNone(initial.flow.records['a'].stored_at)
+    def test_wait_request_takes_precedence_over_earlier_scheduled_conversion(self):
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',12,'out1'),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);seen={}
+        def request(world,at,shared):
+            robot=next(iter(world.flow.carriers));plan=world.table.get(robot)
+            self.assertEqual(world.flow.records['a'].state,'CARRIED_INBOUND')
+            self.assertIn(robot,runner.conversion_pending)
+            segment=next(s for s in plan.trajectory.segments if s.start_time<=at<s.end_time)
+            seen.update(robot=robot,stop=segment.end_time)
+            runner.request_carried_wait(robot,at,3)
+            def inspect(current,when,execution):
+                cargo=current.flow.records['a'];self.assertEqual(cargo.state,'CARRIED_INBOUND')
+                self.assertEqual(current.flow.carriers[robot],'a');self.assertEqual(current.flow.reservations[cargo.reserved_cell],'a')
+                self.assertEqual(current.meters[robot].state,'WAIT');seen['held']=True
+            shared.schedule_action(segment.end_time+1,20,inspect)
+        runner.runner.schedule_action(13,20,request)
+        self.assertEqual(runner.run(),'COMPLETED');self.assertTrue(seen.get('held'))
+        self.assertGreaterEqual(runner.crossdock_conversions[0][0],seen['stop']+3)
+        self.assertIsNone(initial.flow.records['a'].stored_at)
