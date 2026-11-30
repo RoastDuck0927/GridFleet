@@ -31,6 +31,21 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         if not targets:return self.robots
         return tuple(sorted(self.robots,key=lambda r:(min(abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),r)))
 
+    def _recovery_target_order(self,robot,start,candidates,positions,at):
+        flow=self.clock.flow;routes=set()
+        for cid in flow.inbound_active.values():
+            if cid is None:continue
+            cargo=flow.records[cid]
+            if at<cargo.release_time:continue
+            source=next(f for f in flow.map.facilities if f.id==cargo.inbound_port)
+            outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
+            planner=for_task(flow.map,(source.row,source.col),(outlet.row,outlet.col),loaded=True,
+                inventory=set(flow.inventory),allowed_facilities=frozenset({source.id,outlet.id}))
+            path=planner.path()
+            if path is not None:routes.update(path)
+        if not routes:return candidates
+        return sorted(candidates,key=lambda cell:(cell in routes,abs(cell[0]-start[0])+abs(cell[1]-start[1]),cell))
+
     def _refresh_carrier_energy(self,world,at,runner):
         floors={};c=self.config
         for cargo in world.flow.records.values():

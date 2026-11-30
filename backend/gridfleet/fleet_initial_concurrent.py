@@ -55,6 +55,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def _recovery_robot_order(self,positions,at):
         return self.robots
 
+    def _recovery_target_order(self,robot,start,candidates,positions,at):
+        return candidates
+
     def _clear_idle_blocker(self):
         """Bounded empty-vehicle reposition from a fully idle fleet.
 
@@ -73,6 +76,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             candidates=sorted(((r,col) for r,row in enumerate(world.flow.map.grid) for col,k in enumerate(row)
                 if k in 'AS' and (r,col)!=start and (r,col) not in others and abs(r-start[0])+abs(col-start[1])<=c.initial_avoid_radius),
                 key=lambda cell:(abs(cell[0]-start[0])+abs(cell[1]-start[1]),cell))
+            candidates=self._recovery_target_order(robot,start,candidates,positions,at)
             for target in candidates[:c.max_local_recovery_attempts]:
                 next_state=tuple(target if r==robot else positions[r] for r in self.robots)
                 if next_state in self._reposition_states:continue

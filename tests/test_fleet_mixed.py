@@ -209,3 +209,16 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         for i in range(len(histories)):
             for j in range(i+1,len(histories)):self.assertFalse(analytic_collision(histories[i],histories[j],.475,.475))
         self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))
+    def test_blocking_recovery_clears_actual_crossdock_route(self):
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',5,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',30,'out2'),Outbound('a',80,'out1'),Outbound('b',90,'out2')),('i','j'))
+        for count,seed in ((3,2),(4,1),(4,2)):
+            with self.subTest(count=count,seed=seed):
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=count,seed=seed)))
+                runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),'COMPLETED')
+                self.assertTrue(runner.repositions);self.assertTrue(all(c.state=='DEPARTED' and c.departed_time>=c.release_time for c in initial.flow.records.values()))
+                histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+                for i in range(len(histories)):
+                    for j in range(i+1,len(histories)):self.assertFalse(analytic_collision(histories[i],histories[j],.475,.475))
+                self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))
+                initial.flow.validate()
