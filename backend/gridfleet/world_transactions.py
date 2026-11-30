@@ -561,6 +561,54 @@ class WorldTransactions:
             flow.__dict__.clear();flow.__dict__.update(old_flow)
             raise
 
+    def delay_carried_route_at_stop(self,robot,at,delay,*,to_charger_wh,waiting_wh,charger_reachable):
+        """Atomically reserve a bounded wait and continuation for carried cargo.
+
+        The cargo remains on the same robot and keeps its existing destination.
+        Callers must replace stale execution events using the returned version.
+        """
+        from dataclasses import replace
+        from math import isfinite
+        from gridfleet.motion import Trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if (flow.time!=at or robot not in clock.meters or robot not in flow.carriers
+                or robot in flow.busy_robots or robot in flow.charging_robots
+                or isinstance(delay,bool) or not isinstance(delay,(int,float)) or not isfinite(delay) or delay<=0):
+            raise ValueError("bounded wait requires an available carrier and positive duration")
+        cargo=flow.records[flow.carriers[robot]];meter=clock.meters[robot];config=meter.config;old=table.get(robot)
+        if old is None or old.effective_time>at or old.locked_until>at or meter.state not in ("IDLE","WAIT") or abs(old.trajectory.velocity_at(at))>1e-10:
+            raise ValueError("loaded wait requires an unlocked full stop")
+        if any(segment.start_time<at<segment.end_time for segment in old.trajectory.segments):
+            raise ValueError("cannot replace an active motion segment")
+        if old.half_row<max(config.robot_length,config.pallet_length)/2+config.safety_margin or old.half_col<max(config.robot_width,config.pallet_width)/2+config.safety_margin:
+            raise ValueError("carrier reservation has an inadequate loaded envelope")
+        remaining=tuple(segment for segment in old.trajectory.segments if segment.end_time>at)
+        if not remaining or any(segment.start_time<at for segment in remaining):
+            raise ValueError("no remaining loaded route to delay")
+        point=old.trajectory.position_at(at);size=flow.map.cell_size_meters
+        start=(int(point[0]//size),int(point[1]//size))
+        if cargo.state=="CARRIED_INBOUND" and cargo.reserved_cell is not None:
+            target=cargo.reserved_cell
+        elif cargo.state=="CARRIED_OUTBOUND":
+            outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);target=(outlet.row,outlet.col)
+        else:raise ValueError("carrier has no preserved destination")
+        if old.trajectory.position_at(old.trajectory.end_time)!=((target[0]+.5)*size,(target[1]+.5)*size):
+            raise ValueError("existing route does not reach the cargo destination")
+        delayed=Trajectory(tuple(replace(segment,start_time=segment.start_time+delay) for segment in remaining),point,at)
+        validate_kinematics(delayed,config)
+        required=trajectory_energy(delayed,move_power_w=config.loaded_power,idle_power_w=config.idle_power,
+                                   operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not meter.battery.can_accept(required,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError("energy budget does not permit loaded waiting and delivery")
+        blocked=set(flow.inventory)|{cell for cell,owner in flow.reservations.items() if owner!=cargo.cargo_id}
+        blocked.update((r,c) for r,row in enumerate(flow.map.grid) for c,kind in enumerate(row)
+                       if kind=="X" or (kind in "IOC" and (r,c) not in (start,target)))
+        proposal=table.propose_at_stop(robot,delayed,at,blocked_cells=blocked,half_row=old.half_row,half_col=old.half_col)
+        future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in proposal.intervals if x.end>at)
+        if timeline.conflicts(future,loaded=True):raise ValueError("delayed loaded route intersects projected inventory")
+        return table.commit_proposal(proposal,blocked_cells=blocked)
+
     def stop_after_current_segment(self,robot,at,*,minimums):
         """Conservatively preempt at the next existing full stop.
 

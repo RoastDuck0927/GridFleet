@@ -75,6 +75,33 @@ class SharedExecution:
         if self.engine.status not in ('CREATED','RUNNING','PAUSED'):
             raise ValueError('cannot add work to a terminated execution')
         self._add(member)
+    def delay_loaded_at_stop(self,tx,robot,at,delay,*,to_charger_wh,waiting_wh,charger_reachable):
+        """Replace a carrier execution with a checked bounded wait and route."""
+        from gridfleet.world_transactions import WorldTransactions
+        if (not isinstance(tx,WorldTransactions) or tx.clock is not self.clock
+                or at!=self.engine.time or self.engine.status not in ("RUNNING","PAUSED")):
+            raise ValueError("invalid shared carrier delay request")
+        member=self.members.get(robot)
+        if not isinstance(member,MotionExecution) or not member.loaded:
+            raise ValueError("carrier motion execution required")
+        member._current()
+        old=self.clock.table.get(robot)
+        finish=next(event.time for event in member.engine._queue if event.kind=="FINISH")
+        if finish<old.trajectory.end_time:
+            raise ValueError("partial motion execution cannot be delayed")
+        saved_queue=list(self.engine._queue);saved_versions=dict(self.engine.versions)
+        try:
+            plan=tx.delay_carried_route_at_stop(robot,at,delay,to_charger_wh=to_charger_wh,
+                waiting_wh=waiting_wh,charger_reachable=charger_reachable)
+            replacement=MotionExecution(self.clock,robot,minimums=self.minimums)
+            del self.members[robot];self._add(replacement)
+            return plan
+        except Exception:
+            if old is not None:self.clock.table._plans[robot]=old
+            self.engine._queue[:]=saved_queue;self.engine.versions.clear();self.engine.versions.update(saved_versions)
+            self.members[robot]=member
+            raise
+
     def start(self):
         self.engine.start()
     def step(self):

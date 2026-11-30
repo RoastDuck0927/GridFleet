@@ -561,3 +561,63 @@ class InboundRetargetTests(unittest.TestCase):
             tx.search_and_retarget_inbound('a','r',0,waiting_wh=1000)
         self.assertEqual(clock.table.get('r'),previous);self.assertEqual(clock.flow.reservations,{old:'a'})
         self.assertEqual(clock.flow.carriers,{'r':'a'});self.assertEqual(clock.flow.inventory,{})
+
+class LoadedWaitTransactionTests(unittest.TestCase):
+    def prepare(self):
+        from gridfleet.operation_execution import OperationExecution
+        clock,plan,move,charge=OutboundLiftTransactionTests().prepare();tx=WorldTransactions(clock)
+        tx.complete_outbound_lift('a','r',2,expected_version=plan.version,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        clock.meters['r'].transition('IDLE',2)
+        return clock,tx,plan,move,charge
+    def test_wait_and_resume_preserves_carrier_and_completes_real_delivery(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        clock,tx,old,move,charge=self.prepare();meter=clock.meters['r'];before=meter.battery.remaining_wh
+        delayed=tx.delay_carried_route_at_stop('r',2,5,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(delayed.version,old.version+1);self.assertEqual(clock.flow.carriers,{'r':'a'})
+        self.assertEqual(delayed.trajectory.position_at(7),old.trajectory.position_at(2))
+        self.assertAlmostEqual(delayed.trajectory.end_time,old.trajectory.end_time+5)
+        MotionExecution(clock,'r',minimums={'r':25+charge}).run()
+        self.assertEqual(clock.flow.records['a'].state,'CARRIED_OUTBOUND')
+        self.assertLess(meter.battery.remaining_wh,before)
+        tx.begin_delivery_drop('a','r',clock.flow.time,to_charger_wh=charge,waiting_wh=0,charger_reachable=True)
+        OperationExecution(tx,'a','r',minimums={'r':25+charge},to_charger_wh=charge,waiting_wh=0,charger_reachable=True).run()
+        self.assertEqual(clock.flow.records['a'].state,'AT_OUTBOUND');self.assertEqual(clock.flow.carriers,{})
+    def test_unsafe_wait_keeps_original_reservation_and_carrier(self):
+        clock,tx,old,move,charge=self.prepare()
+        with self.assertRaisesRegex(ValueError,'energy budget'):
+            tx.delay_carried_route_at_stop('r',2,10,to_charger_wh=charge,waiting_wh=0,charger_reachable=False)
+        self.assertIs(clock.table.get('r'),old);self.assertEqual(clock.flow.carriers,{'r':'a'})
+    def test_shared_clock_executes_delayed_route_and_invalidates_old_events(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.shared_execution import SharedExecution
+        clock,tx,old,move,charge=self.prepare()
+        shared=SharedExecution(clock,[MotionExecution(clock,'r',minimums={'r':25+charge})],minimums={'r':25+charge})
+        updated=[]
+        def delay(world,at,runner):
+            updated.append(runner.delay_loaded_at_stop(tx,'r',at,5,to_charger_wh=charge,waiting_wh=0,charger_reachable=True))
+            self.assertEqual(world.flow.carriers,{'r':'a'})
+        shared.schedule_action(2,-1,delay);shared.run()
+        self.assertEqual(len(updated),1);self.assertAlmostEqual(clock.flow.time,old.trajectory.end_time+5)
+        self.assertFalse(any(event.entity=='r' and event.version==old.version for event in shared.engine.processed))
+        self.assertEqual(clock.flow.records['a'].state,'CARRIED_OUTBOUND')
+        self.assertEqual(clock.table.get('r').trajectory.position_at(clock.flow.time),move.position_at(move.end_time))
+    def test_loaded_wait_conflicting_with_another_real_reservation_is_rejected(self):
+        from gridfleet.reservations import ReservationConflict
+        conf=ScenarioConfig();stock=(Stock('a',(1,4),0,'out'),)
+        flow=CargoFlow(MAP,Workload((),(Outbound('a',0,'out'),),('a',)),stock,validate_temporal(MAP,stock))
+        timeline=InventoryTimeline(MAP);timeline.add(PalletInterval('a',(1,4),0))
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        def build(path,start):return build_trajectory(path,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,start_time=start)
+        table.commit('r',build([(1,4)],0));table.commit('other',build([(0,4)],0))
+        clock=WorldClock(flow,table,{r:EnergyMeter(Battery(500,500),conf,robot_id=r) for r in ('r','other')},timeline)
+        tx=WorldTransactions(clock);move=build([(1,4),(1,5)],2)
+        plan=tx.begin_outbound_lift('a','r',0,trajectory=Trajectory(move.segments,move.initial,0),to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        other=build([(0,4),(1,4)],6)
+        table.replace_at_stop('other',Trajectory(other.segments,other.initial,0),0)
+        clock.advance(0,2,minimums={'r':30,'other':30})
+        tx.complete_outbound_lift('a','r',2,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        clock.meters['r'].transition('IDLE',2)
+        with self.assertRaises(ReservationConflict):
+            tx.delay_carried_route_at_stop('r',2,10,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertIs(table.get('r'),plan);self.assertEqual(flow.carriers,{'r':'a'})
