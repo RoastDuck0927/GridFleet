@@ -71,7 +71,7 @@ class FleetInitialSerialDispatcher:
         if charger is None:return None
         empty_wh=trajectory_energy(approach,move_power_w=c.empty_power,idle_power_w=c.idle_power)
         loaded_wh=trajectory_energy(move,move_power_w=c.loaded_power,idle_power_w=c.idle_power)
-        task_wh=empty_wh+loaded_wh+energy_for(c.lift_drop_power,c.lift_time+c.drop_time)+energy_for(c.idle_power,flow.processing_time)
+        task_wh=empty_wh+loaded_wh+energy_for(c.lift_drop_power,c.lift_time+c.drop_time)+energy_for(c.idle_power,flow.processing_time+c.lift_time)
         reserve=max(c.energy_reserve,c.charge_low)
         if not self.clock.meters[robot].battery.can_accept(task_wh,charger,0,reserve,charger_reachable=True):return None
         # While this task executes, every other robot remains stationary. It

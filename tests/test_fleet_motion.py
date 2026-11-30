@@ -1508,3 +1508,41 @@ class MixedInboundFutureReleaseTests(unittest.TestCase):
             dispatcher.run()
         cargo=initial.flow.records["a"];self.assertEqual(cargo.state,"AT_INBOUND")
         self.assertIsNone(cargo.pending_robot);self.assertEqual(dispatcher.assignments,[])
+
+class CandidateEnergyBoundTests(unittest.TestCase):
+    def test_outbound_candidate_covers_lift_window_conservative_idle_energy(self):
+        from gridfleet.energy import energy_for,trajectory_energy
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        from test_storage import MAP as LINE_MAP
+        config=ScenarioConfig(robot_count=1,idle_power=3600)
+        initial=initialize(Scenario.create(LINE_MAP,Workload((),(Outbound('a',0,'out'),),('a',)),config))
+        dispatcher=SerialInitialDispatcher(initial);world=initial.clock
+        cargo=world.flow.records['a'];approach,move,charger,_=dispatcher._candidate(world,cargo,0)
+        old_task=(trajectory_energy(approach,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+                  +trajectory_energy(move,move_power_w=config.loaded_power,idle_power_w=config.idle_power)
+                  +energy_for(config.lift_drop_power,config.lift_time+config.drop_time))
+        between=old_task+charger+config.energy_reserve*config.battery_capacity_wh+energy_for(config.idle_power,config.lift_time)/2
+        world.meters[dispatcher.robot].battery=Battery(config.battery_capacity_wh,between)
+        self.assertIsNone(dispatcher._candidate(world,cargo,0))
+    def test_inbound_candidate_covers_lift_window_conservative_idle_energy(self):
+        from gridfleet.energy import energy_for,trajectory_energy
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        from test_storage import MAP as LINE_MAP
+        config=ScenarioConfig(robot_count=1,idle_power=3600)
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',100,'out'),),())
+        initial=initialize(Scenario.create(LINE_MAP,work,config));dispatcher=SerialMixedDispatcher(initial)
+        world=initial.clock;world.flow.arrive('a',0);world.flow.admit('in',0);cargo=world.flow.records['a']
+        _,_,direct,approach,move,charger,_=dispatcher._inbound_candidate(world,cargo,0)
+        self.assertFalse(direct)
+        old_task=(trajectory_energy(approach,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+                  +trajectory_energy(move,move_power_w=config.loaded_power,idle_power_w=config.idle_power)
+                  +energy_for(config.lift_drop_power,config.lift_time+config.drop_time))
+        between=old_task+charger+config.energy_reserve*config.battery_capacity_wh+energy_for(config.idle_power,config.lift_time)/2
+        world.meters[dispatcher.robot].battery=Battery(config.battery_capacity_wh,between)
+        self.assertIsNone(dispatcher._inbound_candidate(world,cargo,0))

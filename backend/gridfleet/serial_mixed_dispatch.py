@@ -62,6 +62,9 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
         if direct:
             # Match the conservative cross-dock lift-and-travel bound.
             loaded_wh=energy_for(max(c.loaded_power,c.idle_power),move.end_time-approach.end_time)
+        else:
+            # The inbound transaction also budgets stationary time during lift.
+            loaded_wh+=energy_for(c.idle_power,c.lift_time)
         task_wh=empty_wh+loaded_wh+energy_for(c.lift_drop_power,c.lift_time+c.drop_time)
         if not world.meters[self.robot].battery.can_accept(task_wh,charger,0,c.energy_reserve,charger_reachable=True):return None
         return ('INBOUND',target,direct,approach,move,charger,task_wh)
