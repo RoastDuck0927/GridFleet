@@ -431,11 +431,17 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
         initial.flow.validate()
 
     def test_recovery_rotates_vehicles_in_real_six_car_run(self):
+        self._assert_real_recovery(6)
+
+    def test_recovery_rotates_vehicles_before_inbound_release(self):
+        self._assert_real_recovery(4)
+
+    def _assert_real_recovery(self,robot_count):
         from test_fleet_motion import independent_loaded_pallet_collision
         work=Workload((Inbound("a",0,"in1"),Inbound("b",0,"in2")),
             (Outbound("i",0,"out1"),Outbound("j",0,"out2"),Outbound("k",0,"out1"),Outbound("l",0,"out2"),
              Outbound("a",90,"out1"),Outbound("b",90,"out2")),("i","j","k","l"))
-        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=6,seed=1)))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=robot_count,seed=1)))
         runner=FleetMixedConcurrentDispatcher(initial)
         self.assertEqual(runner.run(),"COMPLETED")
         self.assertGreaterEqual(len({move[1] for move in runner.repositions}),2)
