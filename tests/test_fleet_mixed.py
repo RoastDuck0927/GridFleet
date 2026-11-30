@@ -413,3 +413,19 @@ class MixedInboundApproachPreemptionTests(unittest.TestCase):
         self.assertTrue(seen.get('inspected'))
         self.assertEqual(runner.cancelled_inbound_claims[0],(seen['arrival'],seen['robot'],'a'))
         self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+
+class NaturalMixedTrafficCycleTests(unittest.TestCase):
+    def test_real_candidate_cycle_defers_for_future_business_events(self):
+        from gridfleet.metrics import cargo_report
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',0,'out2'),Outbound('k',0,'out1'),Outbound('l',0,'out2'),
+             Outbound('a',90,'out1'),Outbound('b',90,'out2')),('i','j','k','l'))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=8,seed=6)))
+        runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),'STALLED')
+        self.assertTrue(any(reason=='deferred until future event' for _,_,reason in runner.traffic_cycles))
+        self.assertGreaterEqual(initial.flow.time,90);self.assertGreater(cargo_report(initial.flow).unfinished_outbound,0)
+        self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+        for i in range(len(histories)):
+            for j in range(i+1,len(histories)):self.assertFalse(analytic_collision(histories[i],histories[j],.475,.475))
+        initial.flow.validate()
