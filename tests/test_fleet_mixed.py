@@ -222,3 +222,22 @@ class AutomaticMixedFleetTests(unittest.TestCase):
                     for j in range(i+1,len(histories)):self.assertFalse(analytic_collision(histories[i],histories[j],.475,.475))
                 self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))
                 initial.flow.validate()
+    def test_low_energy_two_vehicle_mixed_run_charges_and_completes(self):
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('i',0,'out1'),Outbound('a',6000,'out2')),('i',))
+        config=ScenarioConfig(robot_count=2,seed=1,initial_soc=.19)
+        initial=initialize(Scenario.create(MAP,work,config));runner=FleetMixedConcurrentDispatcher(initial)
+        self.assertEqual(runner.run(),'COMPLETED');sessions=runner.charge_runner.sessions
+        self.assertEqual(len(sessions),2);self.assertEqual({x[0] for x in sessions},set(runner.robots))
+        for robot,station,start,end,before,after in sessions:
+            self.assertGreater(after,before)
+            self.assertAlmostEqual(after-before,config.charging_power*(end-start)/3600,places=7)
+        ordered=sorted(sessions,key=lambda item:item[2]);self.assertGreaterEqual(ordered[1][2],ordered[0][3])
+        histories=[]
+        for robot in runner.robots:
+            paths=runner.charge_runner.paths.get(robot,[])+runner.paths[robot]
+            segments=tuple(sorted((s for path in paths for s in path.segments),key=lambda s:s.start_time))
+            histories.append(Trajectory(segments,runner.initial_positions[robot],0))
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(m.battery.remaining_wh>=config.energy_reserve*config.battery_capacity_wh for m in initial.clock.meters.values()))
+        self.assertTrue(all(c.state=='DEPARTED' and c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        self.assertEqual(initial.flow.charging_robots,{});self.assertEqual(initial.flow.charging_requests,{})
