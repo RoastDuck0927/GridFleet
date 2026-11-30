@@ -192,5 +192,5 @@ def run_performance_report(runner):
     from gridfleet.shared_execution import SharedExecution
     if not isinstance(runner,SharedExecution):raise ValueError('shared execution required')
     status=run_status_report(runner);elapsed=status.logical_seconds;completed=status.cargo.completed_outbound
-    return RunPerformanceReport(elapsed,elapsed if status.status=='COMPLETED' else None,completed,
+    return RunPerformanceReport(elapsed,elapsed if status.status=='COMPLETED' and status.cargo.unfinished_outbound==0 else None,completed,
                                 completed*3600/elapsed if elapsed>0 else None,inventory_resource_report(runner.clock))

@@ -1443,3 +1443,16 @@ class RealInventoryPerformanceTests(unittest.TestCase):
         self.assertEqual(report.logical_seconds,1);self.assertIsNone(report.makespan_seconds)
         self.assertEqual(report.completed_outbound,0);self.assertEqual(report.completed_per_hour,0)
         self.assertEqual(report.inventory.current_count,4);self.assertEqual(report.inventory.mean_count,4)
+    def test_finished_shared_runner_with_pending_cargo_has_no_final_makespan(self):
+        from gridfleet.metrics import run_performance_report
+        from gridfleet.shared_execution import SharedExecution
+        from gridfleet.workload import Inbound,Outbound
+        work=Workload((Inbound('a',10,'in'),),(Outbound('a',20,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.475,half_col=.475,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(2,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        world=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='r')},InventoryTimeline(MAP))
+        runner=SharedExecution(world,[],minimums={'r':25});runner.run()
+        self.assertEqual(runner.engine.status,'COMPLETED');self.assertEqual(flow.records['a'].state,'NOT_ARRIVED')
+        report=run_performance_report(runner)
+        self.assertIsNone(report.makespan_seconds);self.assertEqual(report.completed_outbound,0)
