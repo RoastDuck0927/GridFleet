@@ -133,6 +133,12 @@ class RobotResourceReport:
     loaded_distance_m: float | None
     total_distance_m: float | None
     distance_complete: bool
+    observed_seconds: float
+    productive_seconds: float
+    productive_utilization: float | None
+    empty_motion_fraction: float | None
+    waiting_fraction: float | None
+    charging_fraction: float | None
 
 
 def fleet_resource_report(world):
@@ -145,8 +151,13 @@ def fleet_resource_report(world):
         empty=meter.empty_distance_m if meter.distance_complete else None
         loaded=meter.loaded_distance_m if meter.distance_complete else None
         total=empty+loaded if meter.distance_complete else None
+        seconds=meter.state_seconds;observed=sum(seconds.values())
+        productive=sum(seconds.get(state,0.0) for state in ('LOADED_MOVE','LIFT','DROP'))
+        fraction=lambda state:seconds.get(state,0.0)/observed if observed>0 else None
         result.append(RobotResourceReport(robot,meter.state,meter.battery.remaining_wh,meter.consumed_wh,meter.charged_wh,
-                                         tuple(sorted(meter.state_seconds.items())),empty,loaded,total,meter.distance_complete))
+                                         tuple(sorted(seconds.items())),empty,loaded,total,meter.distance_complete,
+                                         observed,productive,productive/observed if observed>0 else None,
+                                         fraction('EMPTY_MOVE'),fraction('WAIT'),fraction('CHARGING')))
     return tuple(result)
 
 @dataclass(frozen=True)

@@ -1414,6 +1414,13 @@ class RealFleetResourceReportTests(unittest.TestCase):
             self.assertTrue(item.distance_complete);self.assertAlmostEqual(item.total_distance_m,actual_distance)
             self.assertAlmostEqual(item.total_distance_m,item.empty_distance_m+item.loaded_distance_m)
             self.assertAlmostEqual(sum(seconds for _,seconds in item.state_seconds),initial.flow.time)
+            states=dict(item.state_seconds);productive=sum(states.get(k,0) for k in ('LOADED_MOVE','LIFT','DROP'))
+            self.assertAlmostEqual(item.observed_seconds,initial.flow.time)
+            self.assertAlmostEqual(item.productive_seconds,productive)
+            self.assertAlmostEqual(item.productive_utilization,productive/initial.flow.time)
+            self.assertAlmostEqual(item.empty_motion_fraction,states.get('EMPTY_MOVE',0)/initial.flow.time)
+            self.assertAlmostEqual(item.waiting_fraction,states.get('WAIT',0)/initial.flow.time)
+            self.assertAlmostEqual(item.charging_fraction,states.get('CHARGING',0)/initial.flow.time)
             self.assertAlmostEqual(500+item.charged_wh-item.consumed_wh,item.remaining_wh,places=7)
             self.assertEqual(item.remaining_wh,meter.battery.remaining_wh)
         self.assertGreater(sum(item.loaded_distance_m for item in reports),0)
@@ -1456,3 +1463,12 @@ class RealInventoryPerformanceTests(unittest.TestCase):
         self.assertEqual(runner.engine.status,'COMPLETED');self.assertEqual(flow.records['a'].state,'NOT_ARRIVED')
         report=run_performance_report(runner)
         self.assertIsNone(report.makespan_seconds);self.assertEqual(report.completed_outbound,0)
+
+class ZeroDurationResourceReportTests(unittest.TestCase):
+    def test_no_time_sample_produces_unknown_utilization(self):
+        from gridfleet.metrics import fleet_resource_report
+        initial=RuntimeIdleBlockerRecoveryTests().make(0)
+        for item in fleet_resource_report(initial.clock):
+            self.assertEqual(item.observed_seconds,0)
+            self.assertIsNone(item.productive_utilization);self.assertIsNone(item.empty_motion_fraction)
+            self.assertIsNone(item.waiting_fraction);self.assertIsNone(item.charging_fraction)

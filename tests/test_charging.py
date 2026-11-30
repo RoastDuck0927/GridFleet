@@ -352,4 +352,10 @@ class FleetChargingPauseTests(unittest.TestCase):
         self.assertEqual(meter.battery.remaining_wh,paused)
         fleet.runner.engine.resume();self.assertEqual(fleet.run(),'COMPLETED')
         self.assertEqual(len(fleet.sessions),1);self.assertAlmostEqual(fleet.sessions[0][5],450)
+        from gridfleet.metrics import fleet_resource_report
+        report=fleet_resource_report(world)[0];session=fleet.sessions[0]
+        self.assertAlmostEqual(dict(report.state_seconds)['CHARGING'],session[3]-session[2])
+        self.assertAlmostEqual(report.charged_wh,session[5]-session[4])
+        self.assertAlmostEqual(report.charging_fraction,(session[3]-session[2])/world.flow.time)
+        self.assertEqual(report.productive_utilization,0)
         self.assertEqual(flow.charging_robots,{})
