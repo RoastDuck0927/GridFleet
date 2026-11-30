@@ -104,3 +104,33 @@ class ClockAccountingRollbackTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):world.advance(0,10,minimums={'r1':0,'r2':0})
         self.assertEqual((world.flow.time,world.table.now,world.inventory.now),(0,0,0))
         self.assertEqual({r:m._accounting_snapshot() for r,m in world.meters.items()},before)
+
+class ExecutedDistanceTests(unittest.TestCase):
+    def test_piecewise_world_clock_integrates_actual_trajectory_distance(self):
+        world=WorldClockTests().setup_world();meter=world.meters['r1']
+        trajectory=build_trajectory([(1,1),(1,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        world.table.replace_at_stop('r1',trajectory,0);meter.transition('EMPTY_MOVE',0)
+        mid=trajectory.segments[0].profile.time_at_distance(.4)
+        world.advance(0,mid,minimums={'r1':0,'r2':0})
+        self.assertAlmostEqual(meter.empty_distance_m,.4)
+        world.advance(mid,trajectory.end_time,minimums={'r1':0,'r2':0})
+        self.assertAlmostEqual(meter.empty_distance_m,1);self.assertEqual(meter.loaded_distance_m,0)
+        self.assertTrue(meter.distance_complete)
+        self.assertAlmostEqual(meter.state_seconds['EMPTY_MOVE'],trajectory.end_time)
+    def test_independent_energy_advance_marks_missing_distance_unknown(self):
+        meter=EnergyMeter(Battery(500,100),ScenarioConfig())
+        meter.transition('EMPTY_MOVE',0);meter.advance_to(1)
+        self.assertFalse(meter.distance_complete);self.assertEqual(meter.empty_distance_m,0)
+    def test_resource_report_never_fabricates_unobserved_motion_distance(self):
+        from gridfleet.energy import advance_energy_batch
+        from gridfleet.metrics import fleet_resource_report
+        world=WorldClockTests().setup_world();meter=world.meters['r1']
+        trajectory=build_trajectory([(1,1),(1,2)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        world.table.replace_at_stop('r1',trajectory,0);meter.transition('EMPTY_MOVE',0)
+        mid=trajectory.segments[0].profile.time_at_distance(.4)
+        advance_energy_batch(world.meters,mid,minimums={'r1':0,'r2':0})
+        world.flow.advance_to(mid);world.table.advance_to(mid);world.inventory.advance_to(mid)
+        reports={item.robot_id:item for item in fleet_resource_report(world)}
+        self.assertFalse(reports['r1'].distance_complete)
+        self.assertIsNone(reports['r1'].empty_distance_m);self.assertIsNone(reports['r1'].total_distance_m)
+        self.assertTrue(reports['r2'].distance_complete);self.assertEqual(reports['r2'].total_distance_m,0)

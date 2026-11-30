@@ -120,3 +120,31 @@ def run_status_report(runner) -> RunStatusReport:
                      for x in sorted(world.flow.records.values(),key=lambda x:x.cargo_id)
                      if x.state not in ('REJECTED','DEPARTED'))
     return RunStatusReport(engine.status,engine.time,engine.next_time,engine.failure,report,unfinished)
+
+@dataclass(frozen=True)
+class RobotResourceReport:
+    robot_id: str
+    current_state: str
+    remaining_wh: float
+    consumed_wh: float
+    charged_wh: float
+    state_seconds: tuple[tuple[str,float], ...]
+    empty_distance_m: float | None
+    loaded_distance_m: float | None
+    total_distance_m: float | None
+    distance_complete: bool
+
+
+def fleet_resource_report(world):
+    """Report recorded energy, durations and verified executed distances."""
+    from gridfleet.world_clock import WorldClock
+    if not isinstance(world,WorldClock):raise ValueError('world clock required')
+    world._check_clocks(world.flow.time);world._check_inventory(world.flow.time);world.flow.validate()
+    result=[]
+    for robot,meter in sorted(world.meters.items()):
+        empty=meter.empty_distance_m if meter.distance_complete else None
+        loaded=meter.loaded_distance_m if meter.distance_complete else None
+        total=empty+loaded if meter.distance_complete else None
+        result.append(RobotResourceReport(robot,meter.state,meter.battery.remaining_wh,meter.consumed_wh,meter.charged_wh,
+                                         tuple(sorted(meter.state_seconds.items())),empty,loaded,total,meter.distance_complete))
+    return tuple(result)

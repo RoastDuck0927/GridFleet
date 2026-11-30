@@ -1399,3 +1399,21 @@ class RealRunStatusReportTests(unittest.TestCase):
         dispatcher.runner.engine.resume();self.assertEqual(dispatcher.run(),'COMPLETED')
         finished=run_status_report(dispatcher.runner);self.assertEqual(finished.unfinished,())
         self.assertEqual(finished.cargo.completed_outbound,4);self.assertIsNone(finished.engine_reason)
+
+class RealFleetResourceReportTests(unittest.TestCase):
+    def test_report_matches_executed_trajectory_and_energy(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.metrics import fleet_resource_report
+        initial=RuntimeIdleBlockerRecoveryTests().make(0);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        self.assertEqual(dispatcher.run(),'COMPLETED');reports=fleet_resource_report(initial.clock)
+        self.assertEqual(len(reports),4)
+        for item in reports:
+            meter=initial.meters[item.robot_id];paths=dispatcher.paths[item.robot_id]
+            if dispatcher.charge_runner is not None:paths=paths+dispatcher.charge_runner.paths.get(item.robot_id,[])
+            actual_distance=sum(segment.profile.distance for trajectory in paths for segment in trajectory.segments)
+            self.assertTrue(item.distance_complete);self.assertAlmostEqual(item.total_distance_m,actual_distance)
+            self.assertAlmostEqual(item.total_distance_m,item.empty_distance_m+item.loaded_distance_m)
+            self.assertAlmostEqual(sum(seconds for _,seconds in item.state_seconds),initial.flow.time)
+            self.assertAlmostEqual(500+item.charged_wh-item.consumed_wh,item.remaining_wh,places=7)
+            self.assertEqual(item.remaining_wh,meter.battery.remaining_wh)
+        self.assertGreater(sum(item.loaded_distance_m for item in reports),0)

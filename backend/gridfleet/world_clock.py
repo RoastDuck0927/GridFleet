@@ -44,6 +44,7 @@ class WorldClock:
         pending_crossdock={item.pending_robot:item for item in self.flow.records.values() if item.pending_robot is not None}
         pending_drops={item.robot:item for item in self.flow.records.values() if item.pending_drop_until is not None}
         pending_deliveries={item.robot:item for item in self.flow.records.values() if item.pending_delivery_until is not None}
+        distances={robot:0.0 for robot in self.meters}
         for robot,meter in self.meters.items():
             plan=self.table.get(robot)
             if plan is None or plan.effective_time>before:
@@ -96,6 +97,8 @@ class WorldClock:
                         raise ValueError('motion load or atomic operation state mismatch')
                     if len(active)!=1 or active[0].start_time>before or active[0].end_time<after:
                         raise ValueError('motion energy state does not cover the whole trajectory segment')
+                    p0=plan.trajectory.position_at(before);p1=plan.trajectory.position_at(after)
+                    distances[robot]=sum(abs(a-b) for a,b in zip(p0,p1))
                 elif active:
                     raise ValueError('stationary energy state conflicts with planned motion')
         # Preflight every energy ledger before any component clock moves.
@@ -104,7 +107,7 @@ class WorldClock:
         try:
             self.flow.advance_to(after);self.table.advance_to(after)
             if self.inventory is not None:self.inventory.advance_to(after)
-            for robot,meter in self.meters.items():meter._commit_preview(prepared[robot],after)
+            for robot,meter in self.meters.items():meter._commit_preview(prepared[robot],after,distance_m=distances[robot])
         except Exception:
             # A clock advance is the only mutation in this block. Restore every
             # component if an unexpected failure occurs before completion.

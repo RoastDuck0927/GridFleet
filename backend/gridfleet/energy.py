@@ -208,19 +208,30 @@ class EnergyMeter:
         if robot_id is not None and (not isinstance(robot_id,str) or not robot_id):raise ValueError('invalid robot ID')
         self.battery=battery;self.config=config;self.time=at;self.state='IDLE';self.state_since=at;self.robot_id=robot_id;self._station=None;self._charge_table=None
         self.state_seconds={};self.consumed_wh=0.0;self.charged_wh=0.0
+        self.empty_distance_m=0.0;self.loaded_distance_m=0.0;self.distance_complete=True
 
     def _accounting_snapshot(self):
-        return self.battery,self.time,dict(self.state_seconds),self.consumed_wh,self.charged_wh
+        return (self.battery,self.time,dict(self.state_seconds),self.consumed_wh,self.charged_wh,
+                self.empty_distance_m,self.loaded_distance_m,self.distance_complete)
     def _restore_accounting(self,snapshot):
-        self.battery,self.time,seconds,self.consumed_wh,self.charged_wh=snapshot
+        (self.battery,self.time,seconds,self.consumed_wh,self.charged_wh,
+         self.empty_distance_m,self.loaded_distance_m,self.distance_complete)=snapshot
         self.state_seconds.clear();self.state_seconds.update(seconds)
-    def _commit_preview(self,result,at):
+    def _commit_preview(self,result,at,*,distance_m=None):
         duration=at-self.time;seconds=self.state_seconds.get(self.state,0.0)+duration
         delta=result.remaining_wh-self.battery.remaining_wh
         used=self.consumed_wh+max(0.0,-delta);charged=self.charged_wh+max(0.0,delta)
-        if duration<0 or not all(isfinite(x) for x in (seconds,used,charged)):
+        if distance_m is not None and (isinstance(distance_m,bool) or not isinstance(distance_m,(int,float)) or not isfinite(distance_m) or distance_m<0):
+            raise ValueError('invalid executed distance')
+        moving=self.state in ('EMPTY_MOVE','LOADED_MOVE')
+        if not moving and distance_m not in (None,0):raise ValueError('stationary state cannot accumulate distance')
+        empty=self.empty_distance_m+((distance_m or 0.0) if self.state=='EMPTY_MOVE' else 0.0)
+        loaded=self.loaded_distance_m+((distance_m or 0.0) if self.state=='LOADED_MOVE' else 0.0)
+        complete=self.distance_complete and not (moving and duration>0 and distance_m is None)
+        if duration<0 or not all(isfinite(x) for x in (seconds,used,charged,empty,loaded)):
             raise ValueError('energy accounting overflow or nonmonotonic time')
         self.state_seconds[self.state]=seconds;self.consumed_wh=used;self.charged_wh=charged
+        self.empty_distance_m=empty;self.loaded_distance_m=loaded;self.distance_complete=complete
         self.battery=result;self.time=float(at)
 
     def preview_at(self,at: float,*,minimum_remaining_wh: float = 0):
