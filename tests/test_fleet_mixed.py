@@ -429,3 +429,25 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
         for i in range(len(histories)):
             for j in range(i+1,len(histories)):self.assertFalse(analytic_collision(histories[i],histories[j],.475,.475))
         initial.flow.validate()
+
+    def test_recovery_rotates_vehicles_in_real_six_car_run(self):
+        from test_fleet_motion import independent_loaded_pallet_collision
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",0,"in2")),
+            (Outbound("i",0,"out1"),Outbound("j",0,"out2"),Outbound("k",0,"out1"),Outbound("l",0,"out2"),
+             Outbound("a",90,"out1"),Outbound("b",90,"out2")),("i","j","k","l"))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=6,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial)
+        self.assertEqual(runner.run(),"COMPLETED")
+        self.assertGreaterEqual(len({move[1] for move in runner.repositions}),2)
+        histories={r:Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots}
+        for i,r in enumerate(runner.robots):
+            for other in runner.robots[i+1:]:self.assertFalse(analytic_collision(histories[r],histories[other],.475,.475))
+        loaded=[(cid,robot,pickup,end) for cid,robot,_,_,pickup,end in runner.inbound_intervals+runner.task_intervals]
+        loaded.extend((cid,robot,at,end) for at,robot,cid,end in runner.crossdock_conversions)
+        for cid,robot,start,end in loaded:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(start,pallet.start),min(end,pallet.end)))
+        self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+        initial.flow.validate()

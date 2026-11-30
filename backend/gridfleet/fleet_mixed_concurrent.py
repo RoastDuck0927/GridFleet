@@ -31,7 +31,11 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             if at<cargo.release_time:continue
             targets.extend((f.row,f.col) for f in flow.map.facilities if f.id in (cargo.inbound_port,cargo.outbound_port))
         if not targets:return self.robots
-        return tuple(sorted(self.robots,key=lambda r:(min(abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),r)))
+        # Prefer vehicles that have moved less in the current bounded recovery
+        # epoch, then retain the facility proximity heuristic as a tie-breaker.
+        recent=self.repositions[-self._reposition_attempts:] if self._reposition_attempts else ()
+        counts={robot:sum(item[1]==robot for item in recent) for robot in self.robots}
+        return tuple(sorted(self.robots,key=lambda r:(counts[r],min(abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),r)))
 
     def _recovery_target_order(self,robot,start,candidates,positions,at):
         flow=self.clock.flow;routes=set();heads=[]
