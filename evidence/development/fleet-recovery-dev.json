@@ -1,0 +1,1001 @@
+{
+  "scope": "four initial-stock tasks with bounded idle blocker recovery",
+  "scenario_hash": "80e89ff3588aae436d95cdc83a24de5716d39a1bb03fd234856e9140fce51064",
+  "git_revision": "0e96bb7e3c24c17a9504ed90c48f88a23328ebce",
+  "git_revision_end": "0e96bb7e3c24c17a9504ed90c48f88a23328ebce",
+  "git_dirty_before": true,
+  "git_dirty_after": true,
+  "clean_source_snapshot": false,
+  "input": {
+    "map": {
+      "schemaVersion": 1,
+      "rows": 5,
+      "cols": 7,
+      "cellSizeMeters": 1.0,
+      "grid": [
+        "IAAAAAO",
+        "ASSSSSA",
+        "AAAAAAA",
+        "ASSSSSA",
+        "IAACAAO"
+      ],
+      "facilities": [
+        {
+          "id": "in1",
+          "row": 0,
+          "col": 0,
+          "type": "INBOUND"
+        },
+        {
+          "id": "in2",
+          "row": 4,
+          "col": 0,
+          "type": "INBOUND"
+        },
+        {
+          "id": "out1",
+          "row": 0,
+          "col": 6,
+          "type": "OUTBOUND"
+        },
+        {
+          "id": "out2",
+          "row": 4,
+          "col": 6,
+          "type": "OUTBOUND"
+        },
+        {
+          "id": "ch",
+          "row": 4,
+          "col": 3,
+          "type": "CHARGING"
+        }
+      ]
+    },
+    "workload": {
+      "inbound": [],
+      "outbound": [
+        {
+          "cargo_id": "a",
+          "release_time": 0,
+          "outbound_port": "out1"
+        },
+        {
+          "cargo_id": "b",
+          "release_time": 0,
+          "outbound_port": "out2"
+        },
+        {
+          "cargo_id": "c",
+          "release_time": 0,
+          "outbound_port": "out1"
+        },
+        {
+          "cargo_id": "d",
+          "release_time": 0,
+          "outbound_port": "out2"
+        }
+      ],
+      "initial": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    "config": {
+      "seed": 0,
+      "robot_count": 4,
+      "assignment": "hungarian",
+      "max_speed": 2.0,
+      "acceleration": 0.5,
+      "deceleration": 0.5,
+      "direction_change_time": 1.0,
+      "lift_time": 2.0,
+      "drop_time": 2.0,
+      "robot_length": 0.7,
+      "robot_width": 0.7,
+      "robot_height": 0.18,
+      "pallet_length": 0.85,
+      "pallet_width": 0.85,
+      "pallet_clearance": 0.25,
+      "cargo_total_height": 1.2,
+      "lift_height": 0.08,
+      "safety_margin": 0.05,
+      "battery_capacity_wh": 500.0,
+      "initial_soc": 1.0,
+      "empty_power": 100.0,
+      "loaded_power": 150.0,
+      "idle_power": 10.0,
+      "lift_drop_power": 200.0,
+      "charging_power": 500.0,
+      "charge_low": 0.2,
+      "charge_target": 0.9,
+      "energy_reserve": 0.05,
+      "storage_candidate_batch": 20,
+      "deadlock_wait": 10.0,
+      "max_local_recovery_attempts": 5,
+      "initial_avoid_radius": 5,
+      "outbound_processing_time": 2.0,
+      "inbound_queue_capacity": null,
+      "inbound_queue_capacities": [],
+      "time_safety_buffer": 0.01
+    }
+  },
+  "environment": {
+    "platform": "Linux-6.8.0-100-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "execution": {
+    "status": "COMPLETED",
+    "logical_seconds": 69.1126983722081,
+    "wall_seconds": 0.6139965541660786
+  },
+  "initial_layout": {
+    "stocks": [
+      {
+        "cargo_id": "a",
+        "cell": [
+          1,
+          4
+        ],
+        "release_time": 0.0,
+        "outbound_port": "out1"
+      },
+      {
+        "cargo_id": "b",
+        "cell": [
+          3,
+          4
+        ],
+        "release_time": 0.0,
+        "outbound_port": "out2"
+      },
+      {
+        "cargo_id": "c",
+        "cell": [
+          1,
+          5
+        ],
+        "release_time": 0.0,
+        "outbound_port": "out1"
+      },
+      {
+        "cargo_id": "d",
+        "cell": [
+          3,
+          5
+        ],
+        "release_time": 0.0,
+        "outbound_port": "out2"
+      }
+    ],
+    "score": 0.29523809523809524,
+    "candidates": 202,
+    "evidence": [
+      {
+        "cargo_id": "d",
+        "release_time": 0.0,
+        "path": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            4,
+            6
+          ]
+        ]
+      },
+      {
+        "cargo_id": "c",
+        "release_time": 0.0,
+        "path": [
+          [
+            1,
+            5
+          ],
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            6
+          ]
+        ]
+      },
+      {
+        "cargo_id": "b",
+        "release_time": 0.0,
+        "path": [
+          [
+            3,
+            4
+          ],
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            4,
+            6
+          ]
+        ]
+      },
+      {
+        "cargo_id": "a",
+        "release_time": 0.0,
+        "path": [
+          [
+            1,
+            4
+          ],
+          [
+            0,
+            4
+          ],
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            6
+          ]
+        ]
+      }
+    ]
+  },
+  "robot_starts": {
+    "R-0001": [
+      0.5,
+      4.5
+    ],
+    "R-0002": [
+      1.5,
+      5.5
+    ],
+    "R-0003": [
+      2.5,
+      6.5
+    ],
+    "R-0004": [
+      2.5,
+      5.5
+    ]
+  },
+  "robot_paths": {
+    "R-0001": [
+      {
+        "segments": [
+          {
+            "start": [
+              0.5,
+              4.5
+            ],
+            "end": [
+              0.5,
+              3.5
+            ],
+            "start_time": 44.627416997969526,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          }
+        ],
+        "initial": [
+          0.5,
+          4.5
+        ],
+        "start_time": 44.627416997969526
+      }
+    ],
+    "R-0002": [
+      {
+        "segments": [
+          {
+            "start": [
+              1.5,
+              5.5
+            ],
+            "end": [
+              0.5,
+              5.5
+            ],
+            "start_time": 2.0,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              0.5,
+              5.5
+            ],
+            "end": [
+              0.5,
+              6.5
+            ],
+            "start_time": 5.82842712474619,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          }
+        ],
+        "initial": [
+          1.5,
+          5.5
+        ],
+        "start_time": 0.0
+      },
+      {
+        "segments": [
+          {
+            "start": [
+              0.5,
+              6.5
+            ],
+            "end": [
+              0.5,
+              4.5
+            ],
+            "start_time": 47.45584412271572,
+            "profile": {
+              "distance": 2.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 1.0,
+              "acceleration_time": 2.0,
+              "cruise_time": 0.0,
+              "deceleration_time": 2.0
+            }
+          },
+          {
+            "start": [
+              0.5,
+              4.5
+            ],
+            "end": [
+              1.5,
+              4.5
+            ],
+            "start_time": 52.45584412271572,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              1.5,
+              4.5
+            ],
+            "end": [
+              0.5,
+              4.5
+            ],
+            "start_time": 57.28427124746191,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              0.5,
+              4.5
+            ],
+            "end": [
+              0.5,
+              6.5
+            ],
+            "start_time": 61.1126983722081,
+            "profile": {
+              "distance": 2.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 1.0,
+              "acceleration_time": 2.0,
+              "cruise_time": 0.0,
+              "deceleration_time": 2.0
+            }
+          }
+        ],
+        "initial": [
+          0.5,
+          6.5
+        ],
+        "start_time": 47.45584412271572
+      }
+    ],
+    "R-0003": [],
+    "R-0004": [
+      {
+        "segments": [
+          {
+            "start": [
+              2.5,
+              5.5
+            ],
+            "end": [
+              2.5,
+              4.5
+            ],
+            "start_time": 4.82842712474619,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              2.5,
+              4.5
+            ],
+            "end": [
+              3.5,
+              4.5
+            ],
+            "start_time": 8.65685424949238,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              3.5,
+              4.5
+            ],
+            "end": [
+              4.5,
+              4.5
+            ],
+            "start_time": 13.48528137423857,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              4.5,
+              4.5
+            ],
+            "end": [
+              4.5,
+              6.5
+            ],
+            "start_time": 17.31370849898476,
+            "profile": {
+              "distance": 2.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 1.0,
+              "acceleration_time": 2.0,
+              "cruise_time": 0.0,
+              "deceleration_time": 2.0
+            }
+          }
+        ],
+        "initial": [
+          2.5,
+          5.5
+        ],
+        "start_time": 4.82842712474619
+      },
+      {
+        "segments": [
+          {
+            "start": [
+              4.5,
+              6.5
+            ],
+            "end": [
+              3.5,
+              6.5
+            ],
+            "start_time": 25.31370849898476,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              3.5,
+              6.5
+            ],
+            "end": [
+              3.5,
+              5.5
+            ],
+            "start_time": 29.14213562373095,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              3.5,
+              5.5
+            ],
+            "end": [
+              3.5,
+              6.5
+            ],
+            "start_time": 33.97056274847714,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          },
+          {
+            "start": [
+              3.5,
+              6.5
+            ],
+            "end": [
+              4.5,
+              6.5
+            ],
+            "start_time": 37.798989873223334,
+            "profile": {
+              "distance": 1.0,
+              "acceleration": 0.5,
+              "deceleration": 0.5,
+              "max_speed": 2.0,
+              "peak_speed": 0.7071067811865476,
+              "acceleration_time": 1.4142135623730951,
+              "cruise_time": 0.0,
+              "deceleration_time": 1.4142135623730951
+            }
+          }
+        ],
+        "initial": [
+          4.5,
+          6.5
+        ],
+        "start_time": 25.31370849898476
+      }
+    ]
+  },
+  "assignments": [
+    [
+      0.0,
+      "R-0002",
+      "c"
+    ],
+    [
+      4.82842712474619,
+      "R-0004",
+      "b"
+    ],
+    [
+      25.31370849898476,
+      "R-0004",
+      "d"
+    ],
+    [
+      47.45584412271572,
+      "R-0002",
+      "a"
+    ]
+  ],
+  "task_intervals": [
+    [
+      "c",
+      "R-0002",
+      0.0,
+      0.0,
+      2.0,
+      8.65685424949238
+    ],
+    [
+      "b",
+      "R-0004",
+      4.82842712474619,
+      11.48528137423857,
+      13.48528137423857,
+      21.31370849898476
+    ],
+    [
+      "d",
+      "R-0004",
+      25.31370849898476,
+      31.970562748477143,
+      33.97056274847714,
+      40.627416997969526
+    ],
+    [
+      "a",
+      "R-0002",
+      47.45584412271572,
+      55.28427124746191,
+      57.28427124746191,
+      65.1126983722081
+    ]
+  ],
+  "repositions": [
+    [
+      44.627416997969526,
+      "R-0001",
+      [
+        0,
+        4
+      ],
+      [
+        0,
+        3
+      ]
+    ]
+  ],
+  "protected_charger_paths": {
+    "R-0002": {
+      "cells": [
+        [
+          0,
+          4
+        ],
+        [
+          0,
+          5
+        ],
+        [
+          0,
+          6
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          3
+        ],
+        [
+          4,
+          3
+        ]
+      ],
+      "budget_wh": 102.4126620481961
+    },
+    "R-0004": {
+      "cells": [
+        [
+          4,
+          3
+        ],
+        [
+          4,
+          4
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          6
+        ]
+      ],
+      "budget_wh": 102.13608276348796
+    }
+  },
+  "events": [
+    [
+      0.0,
+      "RELEASE",
+      "a"
+    ],
+    [
+      0.0,
+      "RELEASE",
+      "b"
+    ],
+    [
+      0.0,
+      "RELEASE",
+      "c"
+    ],
+    [
+      0.0,
+      "RELEASE",
+      "d"
+    ],
+    [
+      12.65685424949238,
+      "DEPART",
+      "c"
+    ],
+    [
+      25.31370849898476,
+      "DEPART",
+      "b"
+    ],
+    [
+      44.627416997969526,
+      "DEPART",
+      "d"
+    ],
+    [
+      69.1126983722081,
+      "DEPART",
+      "a"
+    ]
+  ],
+  "report": {
+    "planned_inbound": 0,
+    "rejected_inbound": 0,
+    "inbound_rejection_rate": null,
+    "planned_outbound": 4,
+    "completed_outbound": 4,
+    "outbound_completion_rate": 1.0,
+    "failed_outbound": 0,
+    "unfinished_outbound": 0,
+    "completed_crossdock": 0,
+    "inbound_response_samples": 0,
+    "mean_inbound_response_s": null,
+    "outbound_response_samples": 4,
+    "mean_outbound_response_s": 37.92766952966369,
+    "failure_reasons": [],
+    "p95_inbound_response_s": null,
+    "p95_outbound_response_s": 65.4399061660723
+  },
+  "cargo": [
+    {
+      "cargo_id": "a",
+      "arrival_time": null,
+      "inbound_port": null,
+      "release_time": 0.0,
+      "outbound_port": "out1",
+      "state": "DEPARTED",
+      "cell": null,
+      "robot": null,
+      "reserved_cell": null,
+      "pending_robot": null,
+      "pending_until": null,
+      "pending_plan_version": null,
+      "pending_inbound_robot": null,
+      "pending_inbound_until": null,
+      "pending_inbound_version": null,
+      "claimed_outbound_robot": null,
+      "claimed_outbound_version": null,
+      "pending_outbound_robot": null,
+      "pending_outbound_until": null,
+      "pending_outbound_version": null,
+      "pending_delivery_until": null,
+      "pending_delivery_version": null,
+      "pending_drop_until": null,
+      "pending_drop_version": null,
+      "stored_at": null,
+      "outbound_started": 67.1126983722081,
+      "departed_time": 69.1126983722081,
+      "reason": null
+    },
+    {
+      "cargo_id": "b",
+      "arrival_time": null,
+      "inbound_port": null,
+      "release_time": 0.0,
+      "outbound_port": "out2",
+      "state": "DEPARTED",
+      "cell": null,
+      "robot": null,
+      "reserved_cell": null,
+      "pending_robot": null,
+      "pending_until": null,
+      "pending_plan_version": null,
+      "pending_inbound_robot": null,
+      "pending_inbound_until": null,
+      "pending_inbound_version": null,
+      "claimed_outbound_robot": null,
+      "claimed_outbound_version": null,
+      "pending_outbound_robot": null,
+      "pending_outbound_until": null,
+      "pending_outbound_version": null,
+      "pending_delivery_until": null,
+      "pending_delivery_version": null,
+      "pending_drop_until": null,
+      "pending_drop_version": null,
+      "stored_at": null,
+      "outbound_started": 23.31370849898476,
+      "departed_time": 25.31370849898476,
+      "reason": null
+    },
+    {
+      "cargo_id": "c",
+      "arrival_time": null,
+      "inbound_port": null,
+      "release_time": 0.0,
+      "outbound_port": "out1",
+      "state": "DEPARTED",
+      "cell": null,
+      "robot": null,
+      "reserved_cell": null,
+      "pending_robot": null,
+      "pending_until": null,
+      "pending_plan_version": null,
+      "pending_inbound_robot": null,
+      "pending_inbound_until": null,
+      "pending_inbound_version": null,
+      "claimed_outbound_robot": null,
+      "claimed_outbound_version": null,
+      "pending_outbound_robot": null,
+      "pending_outbound_until": null,
+      "pending_outbound_version": null,
+      "pending_delivery_until": null,
+      "pending_delivery_version": null,
+      "pending_drop_until": null,
+      "pending_drop_version": null,
+      "stored_at": null,
+      "outbound_started": 10.65685424949238,
+      "departed_time": 12.65685424949238,
+      "reason": null
+    },
+    {
+      "cargo_id": "d",
+      "arrival_time": null,
+      "inbound_port": null,
+      "release_time": 0.0,
+      "outbound_port": "out2",
+      "state": "DEPARTED",
+      "cell": null,
+      "robot": null,
+      "reserved_cell": null,
+      "pending_robot": null,
+      "pending_until": null,
+      "pending_plan_version": null,
+      "pending_inbound_robot": null,
+      "pending_inbound_until": null,
+      "pending_inbound_version": null,
+      "claimed_outbound_robot": null,
+      "claimed_outbound_version": null,
+      "pending_outbound_robot": null,
+      "pending_outbound_until": null,
+      "pending_outbound_version": null,
+      "pending_delivery_until": null,
+      "pending_delivery_version": null,
+      "pending_drop_until": null,
+      "pending_drop_version": null,
+      "stored_at": null,
+      "outbound_started": 42.627416997969526,
+      "departed_time": 44.627416997969526,
+      "reason": null
+    }
+  ],
+  "inventory_history": [
+    {
+      "cargo_id": "a",
+      "cell": [
+        1,
+        4
+      ],
+      "start": 0,
+      "end": 57.28427124746191
+    },
+    {
+      "cargo_id": "b",
+      "cell": [
+        3,
+        4
+      ],
+      "start": 0,
+      "end": 13.48528137423857
+    },
+    {
+      "cargo_id": "c",
+      "cell": [
+        1,
+        5
+      ],
+      "start": 0,
+      "end": 2.0
+    },
+    {
+      "cargo_id": "d",
+      "cell": [
+        3,
+        5
+      ],
+      "start": 0,
+      "end": 33.97056274847714
+    }
+  ],
+  "final_energy_wh": {
+    "R-0001": 499.7373096041809,
+    "R-0002": 498.7295486618494,
+    "R-0003": 499.80802028229954,
+    "R-0004": 498.6174166274933
+  }
+}
