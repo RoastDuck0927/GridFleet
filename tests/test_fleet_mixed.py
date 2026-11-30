@@ -154,3 +154,22 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         self.assertEqual(cargo_report(initial.flow).completed_crossdock,0)
         slot=next(x for x in initial.inventory_timeline.intervals if x.cargo_id=='a')
         self.assertEqual(slot.cell,attempts[0][1]);self.assertEqual(slot.start,cargo.stored_at)
+    def test_pause_resume_keeps_mixed_conversion_deterministic(self):
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',12,'out1'),),())
+        runs=[]
+        for pause in (False,True):
+            initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+            runner=FleetMixedConcurrentDispatcher(initial)
+            runner.runner.schedule_action(13,20,(lambda world,at,shared:shared.engine.pause()) if pause else (lambda world,at,shared:None))
+            if pause:
+                self.assertEqual(runner.run(),'PAUSED');self.assertEqual(initial.clock.flow.time,13)
+                snapshot=tuple((r,m.battery.remaining_wh,m.state) for r,m in sorted(initial.clock.meters.items()))
+                with self.assertRaises(ValueError):runner.run()
+                self.assertEqual(initial.clock.flow.time,13)
+                self.assertEqual(snapshot,tuple((r,m.battery.remaining_wh,m.state) for r,m in sorted(initial.clock.meters.items())))
+                runner.runner.engine.resume()
+            self.assertEqual(runner.run(),'COMPLETED');self.assertEqual(len(runner.crossdock_conversions),1)
+            events=tuple((e.time,e.kind,e.entity,e.version) for e in runner.runner.engine.processed if e.kind!='WORLD_ACTION')
+            energy=tuple((r,m.battery.remaining_wh,m.state_seconds,m.empty_distance_m,m.loaded_distance_m) for r,m in sorted(initial.clock.meters.items()))
+            runs.append((initial.flow.records['a'],tuple(initial.inventory_timeline.intervals),runner.paths,events,energy))
+        self.assertEqual(runs[0],runs[1])
