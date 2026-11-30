@@ -118,3 +118,39 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
         self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))
+    def test_release_during_lift_or_motion_converts_at_safe_stop(self):
+        from gridfleet.metrics import cargo_report
+        for release,expected in ((10,'AT_INBOUND'),(12,'CARRIED_INBOUND')):
+            with self.subTest(release=release):
+                work=Workload((Inbound('a',0,'in1'),),(Outbound('a',release,'out1'),),())
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+                runner=FleetMixedConcurrentDispatcher(initial);seen=[]
+                def observe(world,at,shared):
+                    if at==release:
+                        cargo=world.flow.records['a'];seen.append((cargo.state,cargo.reserved_cell,cargo.pending_inbound_robot))
+                runner.runner.add_after_batch(observe);self.assertEqual(runner.run(),'COMPLETED')
+                self.assertEqual(seen[0][0],expected);self.assertIsNotNone(seen[0][1])
+                if release==10:self.assertIsNotNone(seen[0][2])
+                cargo=initial.flow.records['a'];self.assertIsNone(cargo.stored_at)
+                self.assertEqual(len(runner.crossdock_conversions),1);self.assertGreaterEqual(runner.crossdock_conversions[0][0],release)
+                self.assertGreaterEqual(cargo.outbound_started,release);self.assertEqual(cargo_report(initial.flow).completed_crossdock,1)
+                self.assertEqual(initial.flow.reservations,{})
+                histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+                self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+    def test_failed_carried_conversion_keeps_slot_and_completes_normal_storage(self):
+        from unittest.mock import patch
+        from gridfleet.metrics import cargo_report
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',12,'out1'),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);attempts=[]
+        def deny(cid,robot,at,**kwargs):
+            cargo=initial.flow.records[cid];self.assertEqual(cargo.state,'CARRIED_INBOUND')
+            self.assertEqual(initial.flow.reservations.get(cargo.reserved_cell),cid)
+            attempts.append((at,cargo.reserved_cell));raise ValueError('injected unsafe conversion')
+        with patch.object(runner.tx,'convert_carried_to_crossdock',side_effect=deny):
+            self.assertEqual(runner.run(),'COMPLETED')
+        self.assertTrue(attempts);self.assertEqual(runner.crossdock_conversions,[])
+        cargo=initial.flow.records['a'];self.assertIsNotNone(cargo.stored_at)
+        self.assertEqual(cargo_report(initial.flow).completed_crossdock,0)
+        slot=next(x for x in initial.inventory_timeline.intervals if x.cargo_id=='a')
+        self.assertEqual(slot.cell,attempts[0][1]);self.assertEqual(slot.start,cargo.stored_at)

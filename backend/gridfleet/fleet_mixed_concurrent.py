@@ -1,11 +1,12 @@
 """Restricted automatic fleet integration for optimized inbound and outbound.
 
 Storage and released cross-dock tasks use real atomic claims. General mixed
-traffic recovery and all in-transit conversions remain incomplete; this is not
+traffic recovery and general in-transit replanning remain incomplete; this is not
 complete M4 dispatch.
 """
 from gridfleet.assignment import FeasibleEdge,WaitingTask
 from gridfleet.energy import energy_for
+from gridfleet.dstar import for_task
 from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
 from gridfleet.motion import Trajectory
 from gridfleet.motion_execution import MotionExecution
@@ -16,6 +17,7 @@ from gridfleet.priority import task_priority
 class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
     def __init__(self,initialized):
         self.inbound_jobs={};self.inbound_assignments=[];self.crossdock_assignments=[];self.inbound_intervals=[]
+        self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
         super().__init__(initialized,allow_inbound=True)
 
     def _offer_inbound(self,robot,cargo,at):
@@ -48,6 +50,77 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         except ValueError:
             return None
 
+    def _attempt_carried_conversion(self,robot,cid,at,version,runner):
+        from copy import deepcopy
+        self.conversion_pending.pop(robot,None)
+        old=self.clock.table.get(robot);flow=self.clock.flow;member=runner.members.get(robot)
+        if old is None or old.version!=version or cid not in flow.records:return False
+        cargo=flow.records[cid];key=(cid,version,at)
+        if key in self.conversion_attempted:return False
+        self.conversion_attempted.add(key);count_key=(cid,version)
+        if self.conversion_counts.get(count_key,0)>=self.config.max_local_recovery_attempts:return False
+        self.conversion_counts[count_key]=self.conversion_counts.get(count_key,0)+1
+        if cargo.state!='CARRIED_INBOUND' or cargo.robot!=robot or at<cargo.release_time:return False
+        if self.clock.meters[robot].state not in ('IDLE','WAIT'):return False
+        size=flow.map.cell_size_meters;point=old.trajectory.position_at(at);start=(int(point[0]//size),int(point[1]//size))
+        if point!=((start[0]+.5)*size,(start[1]+.5)*size):return False
+        outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);goal=(outlet.row,outlet.col)
+        blocked=self._other_occupied(robot,at)
+        charge=self._charger_route(robot,goal,at,blocked)
+        if charge is None:return False
+        queue_wh=energy_for(self.config.idle_power,max(0,len(self.robots)-1)*self.config.charge_target*self.config.battery_capacity_wh/self.config.charging_power*3600)
+        budget=charge[0]+queue_wh+max(0,self.config.charge_low-self.config.energy_reserve)*self.config.battery_capacity_wh
+        avoid=set().union(*(entry[0] for other,entry in self.protected.items() if other!=robot)) if self.protected else set()
+        allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,goal))
+        planner=for_task(flow.map,start,goal,loaded=True,inventory=set(flow.inventory),allowed_facilities=allowed)
+        planner.update_blocked(add=blocked|avoid|{cell for cell,owner in flow.reservations.items() if owner!=cid})
+        path=planner.path()
+        if path is None:return False
+        trajectory=self._build(path,at);old_flow=deepcopy(flow.__dict__);old_protected=self.protected.get(robot)
+        queue=list(runner.engine._queue);versions=dict(runner.engine.versions)
+        try:
+            plan=self.tx.convert_carried_to_crossdock(cid,robot,at,trajectory=trajectory,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
+            replacement=MotionExecution(self.clock,robot,minimums=runner.minimums)
+            if member is not None:del runner.members[robot]
+            runner.add(replacement);self.protected[robot]=(set(charge[3]),budget)
+            self._refresh_idle_energy(self.clock,at,runner)
+        except ValueError:
+            self.clock.table._plans[robot]=old;flow.__dict__.clear();flow.__dict__.update(old_flow)
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            if member is None:runner.members.pop(robot,None)
+            else:runner.members[robot]=member
+            if old_protected is None:self.protected.pop(robot,None)
+            else:self.protected[robot]=old_protected
+            return False
+        except Exception:
+            self.clock.table._plans[robot]=old;flow.__dict__.clear();flow.__dict__.update(old_flow)
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            if member is None:runner.members.pop(robot,None)
+            else:runner.members[robot]=member
+            if old_protected is None:self.protected.pop(robot,None)
+            else:self.protected[robot]=old_protected
+            raise
+        original=self.paths[robot][-1]
+        self.paths[robot][-1]=Trajectory(tuple(segment for segment in original.segments if segment.end_time<=at),original.initial,original.start_time)
+        self.paths[robot].append(plan.trajectory)
+        self.inbound_intervals=[entry[:-1]+(at,) if entry[0]==cid and entry[1]==robot and entry[-1]==old.trajectory.end_time else entry for entry in self.inbound_intervals]
+        self.crossdock_conversions.append((at,robot,cid,plan.trajectory.end_time))
+        return True
+
+    def _schedule_carried_conversion(self,world,at,runner,cargo):
+        robot=cargo.robot;plan=world.table.get(robot);member=runner.members.get(robot)
+        if plan is None or not isinstance(member,MotionExecution) or not member.loaded:return
+        active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
+        if active:stop=active[0].end_time
+        elif world.meters[robot].state in ('IDLE','WAIT'):stop=at
+        else:return
+        key=(cargo.cargo_id,plan.version,stop)
+        if key in self.conversion_attempted or self.conversion_pending.get(robot)==(plan.version,stop):return
+        if self.conversion_counts.get((cargo.cargo_id,plan.version),0)>=self.config.max_local_recovery_attempts:return
+        self.conversion_pending[robot]=(plan.version,stop)
+        runner.schedule_action(stop,20 if stop==at else 0,
+            lambda current,when,shared,r=robot,cid=cargo.cargo_id,v=plan.version:self._attempt_carried_conversion(r,cid,when,v,shared),entity=robot,version=plan.version)
+
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
         for robot in tuple(sorted(self.inbound_jobs)):
@@ -70,7 +143,12 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             self.inbound_jobs.pop(robot)
             runner.add(OperationExecution(self.tx,cid,robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
         for cargo in sorted(flow.records.values(),key=lambda item:item.cargo_id):
-            if cargo.state!='CARRIED_INBOUND' or cargo.robot in runner.members:continue
+            if cargo.state!='CARRIED_INBOUND':continue
+            if cargo.robot in runner.members:
+                if at>=cargo.release_time:self._schedule_carried_conversion(world,at,runner,cargo)
+                continue
+            plan=world.table.get(cargo.robot)
+            if at>=cargo.release_time and plan is not None and self._attempt_carried_conversion(cargo.robot,cargo.cargo_id,at,plan.version,runner):continue
             budget=self.protected[cargo.robot][1]
             self.tx.begin_storage_drop(cargo.cargo_id,cargo.robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,cargo.cargo_id,cargo.robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
