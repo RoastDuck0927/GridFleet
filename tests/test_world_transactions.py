@@ -794,3 +794,58 @@ class MultiInboundClaimTests(unittest.TestCase):
         self.assertEqual({c.state for c in clock.flow.records.values()},{'STORED'})
         self.assertEqual(set(clock.flow.inventory.values()),{'a','b'});self.assertEqual(clock.flow.inbound_claims,{})
         self.assertEqual(len(clock.flow.inventory),2);self.assertTrue(all(m.battery.remaining_wh>=30 for m in clock.meters.values()))
+
+class CrossDockClaimTests(unittest.TestCase):
+    def test_released_head_crossdocks_with_full_storage_and_no_slot_claim(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.map import WarehouseMap
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Inbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':2,'cols':4,'cellSizeMeters':1,
+            'grid':['IAAO','CSXX'],
+            'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':3,'type':'OUTBOUND'},
+                          {'id':'charge','row':1,'col':0,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'in'),),(Outbound('i',100,'out'),Outbound('a',0,'out')),('i',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        clock=initial.clock;flow=clock.flow;flow.arrive('a',0);flow.admit('in',0);robot=next(iter(clock.meters));tx=WorldTransactions(clock)
+        proposal,allocation,target,arrival,pickup,bound=tx.propose_inbound_trip('a',robot,0,to_charger_wh=5,waiting_wh=0,charger_reachable=True,crossdock=True)
+        self.assertIsNone(allocation);self.assertEqual(target,(0,3));self.assertEqual(len(flow.inventory),1)
+        plan=tx.commit_inbound_trip(proposal,0);self.assertTrue(flow.records['a'].claimed_inbound_direct)
+        self.assertEqual(flow.reservations,{})
+        MotionExecution(clock,robot,minimums={robot:30},end_at=arrival).run()
+        rest=tuple(segment for segment in plan.trajectory.segments if segment.start_time>=pickup)
+        future=Trajectory(rest,plan.trajectory.position_at(arrival),arrival)
+        tx.begin_crossdock_lift('a',robot,arrival,trajectory=future,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(flow.inbound_claims,{});self.assertFalse(flow.records['a'].claimed_inbound_direct)
+        OperationExecution(tx,'a',robot,minimums={robot:30},to_charger_wh=5,waiting_wh=0,charger_reachable=True).run()
+        self.assertEqual(flow.carriers,{robot:'a'})
+        MotionExecution(clock,robot,minimums={robot:30}).run()
+        tx.begin_delivery_drop('a',robot,clock.flow.time,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        OperationExecution(tx,'a',robot,minimums={robot:30},to_charger_wh=5,waiting_wh=0,charger_reachable=True).run()
+        cargo=flow.records['a'];self.assertEqual(cargo.state,'AT_OUTBOUND');self.assertIsNone(cargo.stored_at)
+        self.assertEqual(set(flow.inventory.values()),{'i'});self.assertGreaterEqual(cargo.outbound_started,cargo.release_time)
+    def test_crossdock_offer_refuses_early_release_and_unsafe_energy(self):
+        clock,tx=InboundTripProposalTests().prepare(release=5)
+        with self.assertRaisesRegex(ValueError,'released'):
+            tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True,crossdock=True)
+        clock,tx=InboundTripProposalTests().prepare(release=0)
+        with self.assertRaisesRegex(ValueError,'energy budget'):
+            tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=False,crossdock=True)
+        self.assertEqual(clock.flow.inbound_claims,{});self.assertEqual(clock.flow.reservations,{})
+    def test_reserved_head_retains_slot_until_safe_crossdock_lift(self):
+        clock,tx=InboundTripProposalTests().prepare(release=5);flow=clock.flow
+        slot=flow.reserve('a',0).cell;clock.advance(0,5,minimums={'r':30})
+        offer=tx.propose_inbound_trip('a','r',5,to_charger_wh=5,waiting_wh=0,charger_reachable=True,crossdock=True)
+        plan=tx.commit_inbound_trip(offer[0],5)
+        self.assertEqual(flow.reservations,{slot:'a'});self.assertEqual(flow.records['a'].claimed_inbound_robot,'r')
+        route=Trajectory(tuple(s for s in plan.trajectory.segments if s.start_time>=offer[4]),plan.trajectory.position_at(offer[3]),offer[3])
+        with self.assertRaises(ValueError):
+            tx.begin_crossdock_lift('a','r',5,trajectory=route,to_charger_wh=5,waiting_wh=0,charger_reachable=False)
+        self.assertEqual(flow.reservations,{slot:'a'});self.assertEqual(flow.inbound_claims,{'r':'a'})
+        self.assertIs(clock.table.get('r'),plan)
+        tx.begin_crossdock_lift('a','r',5,trajectory=route,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(flow.reservations,{});self.assertEqual(flow.inbound_claims,{})
+        self.assertEqual(flow.records['a'].pending_robot,'r')

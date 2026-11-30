@@ -41,6 +41,7 @@ class CargoRecord:
     pending_inbound_version: int | None = None
     claimed_inbound_robot: str | None = None
     claimed_inbound_version: int | None = None
+    claimed_inbound_direct: bool = False
     claimed_outbound_robot: str | None = None
     claimed_outbound_version: int | None = None
     pending_outbound_robot: str | None = None
@@ -188,12 +189,16 @@ class CargoFlow:
                 expected_busy[item.pending_inbound_robot]=cid
             inbound_claim=(item.claimed_inbound_robot,item.claimed_inbound_version)
             if any(v is not None for v in inbound_claim):
-                if (item.state!="AT_INBOUND" or item.reserved_cell is None or any(v is None for v in inbound_claim)
+                if (item.state!="AT_INBOUND" or type(item.claimed_inbound_direct) is not bool
+                        or (item.claimed_inbound_direct and self.time<item.release_time)
+                        or (not item.claimed_inbound_direct and item.reserved_cell is None) or any(v is None for v in inbound_claim)
                         or not isinstance(item.claimed_inbound_robot,str) or not item.claimed_inbound_robot
                         or type(item.claimed_inbound_version) is not int or item.claimed_inbound_version<=0
                         or item.claimed_inbound_robot in expected_inbound_claims or item.pending_robot is not None or item.pending_inbound_robot is not None):
                     raise ValueError("invalid inbound cargo claim")
                 expected_inbound_claims[item.claimed_inbound_robot]=cid
+            elif item.claimed_inbound_direct:
+                raise ValueError("direct inbound mode requires an active claim")
             claim=(item.claimed_outbound_robot,item.claimed_outbound_version)
             if any(v is not None for v in claim):
                 if item.state!='STORED' or any(v is None for v in claim) or item.claimed_outbound_robot in expected_claims:

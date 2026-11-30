@@ -367,7 +367,15 @@ class WorldTransactions:
         meter=clock.meters[robot]
         if meter.state not in ('IDLE','WAIT'):raise ValueError('robot is not idle')
         old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__);old_meter=deepcopy(meter.__dict__)
+        cargo=flow.records[cargo_id]
+        if cargo.claimed_inbound_robot is not None and (cargo.claimed_inbound_robot!=robot or old_plan is None or old_plan.version!=cargo.claimed_inbound_version):
+            raise ValueError("inbound claim is owned by another robot or stale")
+        if robot in flow.inbound_claims and flow.inbound_claims[robot]!=cargo_id:
+            raise ValueError("robot has another inbound claim")
         try:
+            if cargo.claimed_inbound_robot is not None:
+                if cargo.claimed_inbound_direct:allow_unreserved=True
+                del flow.inbound_claims[robot];cargo.claimed_inbound_robot=None;cargo.claimed_inbound_version=None;cargo.claimed_inbound_direct=False
             plan=flow.begin_reserved_crossdock_lift(cargo_id,robot,at,trajectory=trajectory,table=table,
                 battery=meter.battery,config=meter.config,to_charger_wh=to_charger_wh,waiting_wh=waiting_wh,charger_reachable=charger_reachable,allow_unreserved=allow_unreserved)
             finish=at+meter.config.lift_time
@@ -656,7 +664,7 @@ class WorldTransactions:
             meter.__dict__.clear();meter.__dict__.update(old_meter)
             raise
 
-    def propose_inbound_trip(self,cargo_id,robot,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset()):
+    def propose_inbound_trip(self,cargo_id,robot,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset(),crossdock=False):
         """Preflight a full optimized inbound path without assigning or reserving cargo.
 
         This is a feasibility proposal, not an inbound claim. A future dispatcher
@@ -671,14 +679,22 @@ class WorldTransactions:
         cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config;old=table.get(robot)
         if table.time_buffer<config.time_safety_buffer or table.half_row<config.robot_length/2+config.safety_margin or table.half_col<config.robot_width/2+config.safety_margin:
             raise ValueError("reservation safety envelope does not match scenario")
-        if cargo.state!="AT_INBOUND" or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or cargo.claimed_inbound_robot is not None or at>=cargo.release_time:
-            raise ValueError("cargo is unavailable or requires cross-dock consideration")
+        if type(crossdock) is not bool or cargo.state!="AT_INBOUND" or cargo.pending_robot is not None or cargo.pending_inbound_robot is not None or cargo.claimed_inbound_robot is not None:
+            raise ValueError("cargo is unavailable for inbound proposal")
+        if crossdock and at<cargo.release_time:
+            raise ValueError("direct cross-dock requires released cargo")
+        if not crossdock and at>=cargo.release_time:
+            raise ValueError("cargo requires cross-dock consideration")
+        if crossdock and (flow.outbound_active[cargo.outbound_port] is not None or any(x.pending_delivery_until is not None and x.outbound_port==cargo.outbound_port for x in flow.records.values())):
+            raise ValueError("outbound port is unavailable")
         if old is None or robot in flow.carriers or robot in flow.busy_robots or robot in flow.charging_robots or robot in flow.outbound_claims or robot in flow.inbound_claims or robot in flow.charging_requests or meter.state not in ("IDLE","WAIT"):
             raise ValueError("robot is not idle and empty")
         if not isinstance(extra_blocked,(set,frozenset)) or any(not isinstance(cell,tuple) or len(cell)!=2 or any(type(v) is not int for v in cell) or not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols) for cell in extra_blocked):
             raise ValueError("invalid additional blocked cells")
         allocation=None
-        if cargo.reserved_cell is None:
+        if crossdock:
+            outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);target=(outlet.row,outlet.col)
+        elif cargo.reserved_cell is None:
             allocation=flow._allocation(cargo)
             if allocation.cell is None:raise ValueError("storage optimization found no candidate: "+allocation.reason)
             target=allocation.cell
@@ -691,7 +707,7 @@ class WorldTransactions:
         empty=for_task(flow.map,start,origin,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed)
         empty.update_blocked(add=extra_blocked);empty_path=empty.path()
         blocked_cargo=set(flow.inventory)|{cell for cell,owner in flow.reservations.items() if owner!=cargo_id}
-        loaded=for_task(flow.map,origin,target,loaded=True,inventory=blocked_cargo,allowed_facilities=frozenset({source.id}))
+        loaded=for_task(flow.map,origin,target,loaded=True,inventory=blocked_cargo,allowed_facilities=frozenset({source.id,cargo.outbound_port}) if crossdock else frozenset({source.id}))
         loaded.update_blocked(add=extra_blocked);loaded_path=loaded.path()
         if empty_path is None or loaded_path is None:raise ValueError("empty or loaded path unavailable")
         def build(path,when):return build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=when)
@@ -699,9 +715,13 @@ class WorldTransactions:
         loaded_move=build(loaded_path,approach.end_time+max(config.lift_time,config.direction_change_time))
         trajectory=Trajectory(approach.segments+loaded_move.segments,approach.initial,at);validate_kinematics(trajectory,config)
         bound=trajectory_energy(trajectory,move_power_w=max(config.empty_power,config.loaded_power),idle_power_w=max(config.idle_power,config.lift_drop_power),operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if crossdock:
+            approach_wh=trajectory_energy(approach,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+            crossdock_wh=energy_for(max(config.loaded_power,config.idle_power),loaded_move.end_time-approach.end_time)+energy_for(config.lift_drop_power,config.lift_time+config.drop_time)
+            bound=max(bound,approach_wh+crossdock_wh)
         if not meter.battery.can_accept(bound,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
             raise ValueError("energy budget does not permit inbound trip")
-        allowed_cells={(f.row,f.col) for f in flow.map.facilities if (f.row,f.col) in (start,origin)}
+        allowed_cells={(f.row,f.col) for f in flow.map.facilities if (f.row,f.col) in (start,origin,target)}
         forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row) if k=="X" or (k in "IOC" and (r,c) not in allowed_cells)}|set(extra_blocked)
         half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
         half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
@@ -711,13 +731,13 @@ class WorldTransactions:
         if any(x.cell in {cell for cell,owner in flow.reservations.items() if owner!=cargo_id} for x in future):
             raise ValueError("loaded path intersects another reserved storage cell")
         placement=trajectory.end_time+config.drop_time
-        if any(interval.cell==target and interval.end>placement for other in table.robot_ids() if other!=robot for interval in table.get(other).intervals):
+        if not crossdock and any(interval.cell==target and interval.end>placement for other in table.robot_ids() if other!=robot for interval in table.get(other).intervals):
             raise ValueError("future storage conflicts with another vehicle reservation")
         key=id(proposal);owner=weakref.ref(self)
         def forget(ref):
             instance=owner()
             if instance is not None:instance._inbound_offers.pop(key,None)
-        self._inbound_offers[key]=(weakref.ref(proposal,forget),cargo_id,robot,at,target,pickup,bound,to_charger_wh,waiting_wh,charger_reachable)
+        self._inbound_offers[key]=(weakref.ref(proposal,forget),cargo_id,robot,at,target,pickup,bound,to_charger_wh,waiting_wh,charger_reachable,crossdock)
         return proposal,allocation,target,approach.end_time,pickup,bound
 
     def commit_inbound_trip(self,proposal,at):
@@ -726,16 +746,19 @@ class WorldTransactions:
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
         offer=self._inbound_offers.get(id(proposal))
         if offer is None or offer[0]() is not proposal:raise ValueError("unknown inbound trip proposal")
-        _,cid,robot,offered_at,target,pickup,bound,to_charger_wh,waiting_wh,reachable=offer
+        _,cid,robot,offered_at,target,pickup,bound,to_charger_wh,waiting_wh,reachable,crossdock=offer
         if at!=offered_at or flow.time!=at or robot not in clock.meters:raise ValueError("inbound trip proposal is stale")
         cargo=flow.records[cid];meter=clock.meters[robot]
         if (cargo.state!="AT_INBOUND" or cargo.claimed_inbound_robot is not None or cargo.pending_robot is not None
-                or cargo.pending_inbound_robot is not None or at>=cargo.release_time):
+                or cargo.pending_inbound_robot is not None or (crossdock and at<cargo.release_time) or (not crossdock and at>=cargo.release_time)):
             raise ValueError("inbound cargo unavailable or requires cross-dock reconsideration")
         if (robot in flow.inbound_claims or robot in flow.outbound_claims or robot in flow.busy_robots or robot in flow.carriers
                 or robot in flow.charging_robots or robot in flow.charging_requests or meter.state not in ("IDLE","WAIT")):
             raise ValueError("inbound robot is no longer available")
-        if cargo.reserved_cell is None:
+        if crossdock:
+            if (cargo.reserved_cell is not None and flow.reservations.get(cargo.reserved_cell)!=cid) or flow.outbound_active[cargo.outbound_port] is not None or any(x.pending_delivery_until is not None and x.outbound_port==cargo.outbound_port for x in flow.records.values()):
+                raise ValueError("cross-dock target or cargo reservation changed")
+        elif cargo.reserved_cell is None:
             allocation=flow._allocation(cargo)
             if allocation.cell!=target:raise ValueError("optimized storage choice changed since proposal")
         elif cargo.reserved_cell!=target or flow.reservations.get(target)!=cid:
@@ -747,16 +770,18 @@ class WorldTransactions:
         if any(x.cell in {cell for cell,owner in flow.reservations.items() if owner!=cid} for x in future):
             raise ValueError("inbound path now conflicts with another storage reservation")
         placement=proposal.trajectory.end_time+meter.config.drop_time
-        if any(interval.cell==target and interval.end>placement for other in table.robot_ids() if other!=robot for interval in table.get(other).intervals):
+        if not crossdock and any(interval.cell==target and interval.end>placement for other in table.robot_ids() if other!=robot for interval in table.get(other).intervals):
             raise ValueError("future storage now conflicts with another vehicle reservation")
         trial=deepcopy(flow);item=trial.records[cid]
-        item.reserved_cell=target;trial.reservations[target]=cid
+        if not crossdock:item.reserved_cell=target;trial.reservations[target]=cid
+        item.claimed_inbound_direct=crossdock
         item.claimed_inbound_robot=robot;item.claimed_inbound_version=proposal.expected_version+1
         trial.inbound_claims[robot]=cid;trial.validate()
         old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__)
         try:
             plan=table.commit_proposal(proposal)
-            cargo.reserved_cell=target;flow.reservations[target]=cid
+            if not crossdock:cargo.reserved_cell=target;flow.reservations[target]=cid
+            cargo.claimed_inbound_direct=crossdock
             cargo.claimed_inbound_robot=robot;cargo.claimed_inbound_version=plan.version;flow.inbound_claims[robot]=cid
             flow.validate();self._inbound_offers.pop(id(proposal),None)
             return plan
@@ -781,8 +806,9 @@ class WorldTransactions:
         old_flow=deepcopy(flow.__dict__)
         try:
             plan=table.commit_proposal(proposal)
-            del flow.inbound_claims[robot];del flow.reservations[cargo.reserved_cell]
-            cargo.claimed_inbound_robot=None;cargo.claimed_inbound_version=None;cargo.reserved_cell=None
+            del flow.inbound_claims[robot]
+            if cargo.reserved_cell is not None:del flow.reservations[cargo.reserved_cell]
+            cargo.claimed_inbound_robot=None;cargo.claimed_inbound_version=None;cargo.claimed_inbound_direct=False;cargo.reserved_cell=None
             flow.validate();return plan
         except Exception:
             table._plans[robot]=old;flow.__dict__.clear();flow.__dict__.update(old_flow)

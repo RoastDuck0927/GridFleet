@@ -77,9 +77,44 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         self.assertEqual([entry[2] for entry in admits],["a","b"])
         self.assertEqual({x.state for x in initial.flow.records.values()},{"DEPARTED"})
 
-    def test_released_inbound_reports_unsupported_crossdock_without_false_rejection(self):
+    def test_released_inbound_crossdocks_without_storage(self):
         work=Workload((Inbound("a",0,"in1"),),(Outbound("a",0,"out1"),),())
         initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=1,seed=1)))
-        runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),"STALLED")
-        self.assertIn("cross-dock is not implemented",runner.runner.engine.failure)
-        self.assertEqual(initial.flow.records["a"].state,"AT_INBOUND")
+        runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),"COMPLETED")
+        cargo=initial.flow.records["a"]
+        self.assertEqual(cargo.state,"DEPARTED");self.assertIsNone(cargo.stored_at)
+        self.assertGreaterEqual(cargo.outbound_started,cargo.release_time)
+        self.assertEqual(len(runner.crossdock_assignments),1);self.assertEqual(runner.inbound_assignments,[])
+    def test_full_storage_still_accepts_released_crossdock(self):
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':2,'cols':4,'cellSizeMeters':1,
+            'grid':['IAAO','CSXX'],
+            'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':3,'type':'OUTBOUND'},
+                          {'id':'charge','row':1,'col':0,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'in'),),(Outbound('i',100,'out'),Outbound('a',0,'out')),('i',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),'COMPLETED')
+        cargo=initial.flow.records['a'];self.assertEqual(cargo.state,'DEPARTED');self.assertIsNone(cargo.stored_at)
+        self.assertEqual(len(runner.crossdock_assignments),1);self.assertEqual(runner.inbound_assignments,[])
+        initial_interval=next(x for x in initial.inventory_timeline.intervals if x.cargo_id=='i')
+        self.assertGreaterEqual(initial_interval.end,100);self.assertGreaterEqual(cargo.outbound_started,cargo.release_time)
+    def test_arrived_head_waits_for_release_then_crossdocks(self):
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',2,'out1'),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=1,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),'COMPLETED')
+        cargo=initial.flow.records['a'];self.assertEqual(cargo.state,'DEPARTED');self.assertIsNone(cargo.stored_at)
+        self.assertGreaterEqual(cargo.outbound_started,2);self.assertGreaterEqual(runner.crossdock_assignments[0][0],2)
+
+    def test_two_robot_released_crossdocks_preserve_real_metrics_and_safety(self):
+        from gridfleet.metrics import cargo_report
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",0,"in2")),
+                      (Outbound("a",0,"out1"),Outbound("b",0,"out2")),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=5)))
+        runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),"COMPLETED")
+        report=cargo_report(initial.flow)
+        self.assertEqual((report.planned_outbound,report.completed_outbound,report.completed_crossdock),(2,2,2))
+        self.assertEqual(report.inbound_response_samples,0);self.assertEqual(len(runner.crossdock_assignments),2)
+        self.assertTrue(all(x.stored_at is None and x.departed_time>=x.release_time for x in initial.flow.records.values()))
+        histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))
