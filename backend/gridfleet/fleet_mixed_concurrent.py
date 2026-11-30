@@ -19,6 +19,19 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.inbound_jobs={};self.inbound_assignments=[];self.crossdock_assignments=[];self.inbound_intervals=[]
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
         super().__init__(initialized,allow_inbound=True)
+        self.runner.add_floor_provider(self._refresh_carrier_energy)
+
+    def _refresh_carrier_energy(self,world,at,runner):
+        floors={};c=self.config
+        for cargo in world.flow.records.values():
+            if cargo.state!="CARRIED_INBOUND":continue
+            protected=self.protected.get(cargo.robot)
+            if protected is None:raise ValueError("inbound carrier lacks a protected charger budget")
+            floor=c.energy_reserve*c.battery_capacity_wh+protected[1]+energy_for(c.lift_drop_power,c.drop_time)
+            if world.meters[cargo.robot].battery.remaining_wh<floor:
+                raise ValueError("inbound carrier cannot safely drop and reach charging")
+            floors[cargo.robot]=floor
+        return floors
 
     def _offer_inbound(self,robot,cargo,at):
         flow=self.clock.flow;c=self.config
@@ -150,6 +163,15 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             plan=world.table.get(cargo.robot)
             if at>=cargo.release_time and plan is not None and self._attempt_carried_conversion(cargo.robot,cargo.cargo_id,at,plan.version,runner):continue
             budget=self.protected[cargo.robot][1]
+            unresolved=any(item.state in ("CARRIED_OUTBOUND","AT_OUTBOUND") or item.pending_robot is not None or item.pending_outbound_robot is not None for item in flow.records.values())
+            if unresolved:
+                deadline=runner.engine.next_time
+                if deadline is None:raise ValueError("inbound carrier waits for unresolved outbound occupancy without a future event")
+                waiting=energy_for(c.idle_power,max(0,deadline-at));drop=energy_for(c.lift_drop_power,c.drop_time)
+                if not world.meters[cargo.robot].battery.can_accept(drop,budget,waiting,c.energy_reserve,charger_reachable=True):
+                    raise ValueError("inbound carrier cannot safely wait for outbound clearance")
+                world.meters[cargo.robot].transition("WAIT",at)
+                continue
             self.tx.begin_storage_drop(cargo.cargo_id,cargo.robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,cargo.cargo_id,cargo.robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
         super()._dispatch(world,at,runner)

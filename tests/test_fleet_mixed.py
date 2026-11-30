@@ -173,3 +173,20 @@ class AutomaticMixedFleetTests(unittest.TestCase):
             energy=tuple((r,m.battery.remaining_wh,m.state_seconds,m.empty_distance_m,m.loaded_distance_m) for r,m in sorted(initial.clock.meters.items()))
             runs.append((initial.flow.records['a'],tuple(initial.inventory_timeline.intervals),runner.paths,events,energy))
         self.assertEqual(runs[0],runs[1])
+    def test_inbound_carrier_waits_for_real_outbound_clearance(self):
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',5,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',30,'out2'),Outbound('a',80,'out1'),Outbound('b',90,'out2')),('i','j'))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);waits=[]
+        def observe(world,at,shared):
+            unresolved=any(c.state in ('CARRIED_OUTBOUND','AT_OUTBOUND') or c.pending_robot is not None or c.pending_outbound_robot is not None for c in world.flow.records.values())
+            for cargo in world.flow.records.values():
+                if unresolved and cargo.state=='CARRIED_INBOUND' and cargo.robot not in shared.members and world.meters[cargo.robot].state=='WAIT':
+                    self.assertEqual(world.flow.reservations.get(cargo.reserved_cell),cargo.cargo_id)
+                    waits.append((at,cargo.robot,cargo.cargo_id))
+        runner.runner.add_after_batch(observe);self.assertEqual(runner.run(),'COMPLETED')
+        self.assertTrue(waits);self.assertTrue(all(c.state=='DEPARTED' for c in initial.flow.records.values()))
+        self.assertTrue(all(c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))
