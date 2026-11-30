@@ -190,3 +190,22 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
         self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))
+    def test_four_vehicle_goal_aware_reposition_updates_charge_protection(self):
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',5,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',30,'out2'),Outbound('a',80,'out1'),Outbound('b',90,'out2')),('i','j'))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=4,seed=3)))
+        runner=FleetMixedConcurrentDispatcher(initial);checked=[]
+        def observe(world,at,shared):
+            if len(checked)==len(runner.repositions):return
+            when,robot,start,target=runner.repositions[-1];self.assertEqual(at,when)
+            others={runner._position_cell(r,at) for r in runner.robots if r!=robot}
+            route=runner._charger_route(robot,target,world.table.get(robot).trajectory.end_time,others)
+            self.assertIsNotNone(route);self.assertEqual(runner.protected[robot][0],set(route[3]))
+            checked.append((robot,target))
+        runner.runner.add_after_batch(observe);self.assertEqual(runner.run(),'COMPLETED')
+        self.assertGreaterEqual(len(checked),1);self.assertEqual(len(checked),len(runner.repositions))
+        self.assertTrue(all(c.state=='DEPARTED' and c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+        for i in range(len(histories)):
+            for j in range(i+1,len(histories)):self.assertFalse(analytic_collision(histories[i],histories[j],.475,.475))
+        self.assertTrue(all(m.battery.remaining_wh>=25 for m in initial.clock.meters.values()))

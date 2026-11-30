@@ -52,6 +52,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if low or str(exc)!='idle robot has no protected charger route' or not self._clear_idle_blocker():raise
             self.runner.add_floor_provider(self._refresh_idle_energy)
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
+    def _recovery_robot_order(self,positions,at):
+        return self.robots
+
     def _clear_idle_blocker(self):
         """Bounded empty-vehicle reposition from a fully idle fleet.
 
@@ -65,7 +68,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if self._reposition_attempts>=c.max_local_recovery_attempts:return False
         state=tuple(positions[r] for r in self.robots);self._reposition_states.add(state)
         queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
-        for robot in self.robots:
+        for robot in self._recovery_robot_order(positions,at):
             start=positions[robot];others={cell for r,cell in positions.items() if r!=robot}
             candidates=sorted(((r,col) for r,row in enumerate(world.flow.map.grid) for col,k in enumerate(row)
                 if k in 'AS' and (r,col)!=start and (r,col) not in others and abs(r-start[0])+abs(col-start[1])<=c.initial_avoid_radius),
@@ -85,13 +88,16 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 forbidden={(r,col) for r,row in enumerate(world.flow.map.grid) for col,k in enumerate(row) if k=='X' or (k in 'IOC' and (r,col)!=start)}|others
                 try:proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden)
                 except (ValueError,ReservationConflict):continue
-                old=table.get(robot)
+                old=table.get(robot);old_protected=self.protected.get(robot)
                 try:
                     plan=table.commit_proposal(proposal,blocked_cells=forbidden)
+                    self.protected[robot]=(set(charge[3]),budget)
                     from types import SimpleNamespace
                     self._refresh_idle_energy(world,at,SimpleNamespace(members={robot}))
                 except Exception as exc:
                     table._plans[robot]=old;table._pending.pop(id(proposal),None)
+                    if old_protected is None:self.protected.pop(robot,None)
+                    else:self.protected[robot]=old_protected
                     if isinstance(exc,ValueError):continue
                     raise
                 self.paths[robot].append(plan.trajectory);self.repositions.append((at,robot,start,target))

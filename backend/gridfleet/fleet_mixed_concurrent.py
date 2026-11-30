@@ -21,6 +21,16 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         super().__init__(initialized,allow_inbound=True)
         self.runner.add_floor_provider(self._refresh_carrier_energy)
 
+    def _recovery_robot_order(self,positions,at):
+        flow=self.clock.flow;targets=[]
+        for cid in flow.inbound_active.values():
+            if cid is None:continue
+            cargo=flow.records[cid]
+            if at<cargo.release_time:continue
+            targets.extend((f.row,f.col) for f in flow.map.facilities if f.id in (cargo.inbound_port,cargo.outbound_port))
+        if not targets:return self.robots
+        return tuple(sorted(self.robots,key=lambda r:(min(abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),r)))
+
     def _refresh_carrier_energy(self,world,at,runner):
         floors={};c=self.config
         for cargo in world.flow.records.values():
