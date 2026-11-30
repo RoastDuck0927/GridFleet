@@ -1490,3 +1490,21 @@ class MixedInboundFutureReleaseTests(unittest.TestCase):
         self.assertEqual(dispatcher.run(),'COMPLETED')
         cargo=initial.flow.records['a'];self.assertEqual(cargo.state,'DEPARTED')
         self.assertGreaterEqual(cargo.outbound_started,20);self.assertIsNone(cargo.stored_at)
+
+    def test_crossdock_candidate_respects_transaction_energy_bound(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        warehouse=WarehouseMap.from_dict({"schemaVersion":1,"rows":3,"cols":7,"cellSizeMeters":1,
+            "grid":["IOXXXXX","AAAAAAC","SSSSSSS"],
+            "facilities":[{"id":"in","row":0,"col":0,"type":"INBOUND"},
+                          {"id":"out","row":0,"col":1,"type":"OUTBOUND"},
+                          {"id":"ch","row":1,"col":6,"type":"CHARGING"}]})
+        work=Workload((Inbound("a",0,"in"),),(Outbound("a",0,"out"),),())
+        config=ScenarioConfig(robot_count=1,seed=1,battery_capacity_wh=100,initial_soc=.95,loaded_power=85000)
+        initial=initialize(Scenario.create(warehouse,work,config));dispatcher=SerialMixedDispatcher(initial)
+        with self.assertRaisesRegex(ValueError,"no pending mixed task has a safe route and energy budget"):
+            dispatcher.run()
+        cargo=initial.flow.records["a"];self.assertEqual(cargo.state,"AT_INBOUND")
+        self.assertIsNone(cargo.pending_robot);self.assertEqual(dispatcher.assignments,[])

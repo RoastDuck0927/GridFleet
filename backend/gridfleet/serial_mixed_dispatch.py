@@ -59,6 +59,9 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
         except ValueError:return None
         empty_wh=trajectory_energy(approach,move_power_w=c.empty_power,idle_power_w=c.idle_power)
         loaded_wh=trajectory_energy(move,move_power_w=c.loaded_power,idle_power_w=c.idle_power)
+        if direct:
+            # Match the conservative cross-dock lift-and-travel bound.
+            loaded_wh=energy_for(max(c.loaded_power,c.idle_power),move.end_time-approach.end_time)
         task_wh=empty_wh+loaded_wh+energy_for(c.lift_drop_power,c.lift_time+c.drop_time)
         if not world.meters[self.robot].battery.can_accept(task_wh,charger,0,c.energy_reserve,charger_reachable=True):return None
         return ('INBOUND',target,direct,approach,move,charger,task_wh)
