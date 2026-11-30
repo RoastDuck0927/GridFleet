@@ -457,3 +457,35 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
         self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
         self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
         initial.flow.validate()
+
+    def test_atomic_storage_drop_blocks_new_outbound_work(self):
+        from test_fleet_motion import independent_loaded_pallet_collision
+        class AlternativeRecovery(FleetMixedConcurrentDispatcher):
+            def _recovery_robot_order(self,positions,at):
+                flow=self.clock.flow
+                if any(cid is not None and at>=flow.records[cid].release_time for cid in flow.inbound_active.values()):
+                    return super()._recovery_robot_order(positions,at)
+                targets=[c.cell for c in flow.records.values() if c.state=="STORED" and at>=c.release_time]
+                if not targets:return super()._recovery_robot_order(positions,at)
+                recent=self.repositions[-self._reposition_attempts:] if self._reposition_attempts else ()
+                return tuple(sorted(self.robots,key=lambda r:(sum(x[1]==r for x in recent),min(abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),r)))
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",0,"in2")),
+            (Outbound("i",0,"out1"),Outbound("j",0,"out2"),Outbound("k",0,"out1"),Outbound("l",0,"out2"),
+             Outbound("a",90,"out1"),Outbound("b",90,"out2")),("i","j","k","l"))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=6,seed=5)))
+        runner=AlternativeRecovery(initial);self.assertIn(runner.run(),("COMPLETED","STALLED"))
+        stored=initial.flow.records["a"].stored_at
+        self.assertIsNotNone(stored)
+        self.assertTrue(any(at==stored for at,_,_ in runner.assignments))
+        histories={r:Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots}
+        for i,r in enumerate(runner.robots):
+            for other in runner.robots[i+1:]:self.assertFalse(analytic_collision(histories[r],histories[other],.475,.475))
+        loaded=[(cid,robot,pickup,end) for cid,robot,_,_,pickup,end in runner.inbound_intervals+runner.task_intervals]
+        loaded.extend((cid,robot,at,end) for at,robot,cid,end in runner.crossdock_conversions)
+        for cid,robot,start,end in loaded:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(start,pallet.start),min(end,pallet.end)))
+        self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+        initial.flow.validate()

@@ -172,6 +172,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.conversion_pending.pop(robot,None)
         old=self.clock.table.get(robot);flow=self.clock.flow;member=runner.members.get(robot)
         if robot in self.loaded_wait_pending or robot in self.loaded_waiting or robot in self.loaded_holds:return False
+        if any(item.pending_drop_until is not None for item in flow.records.values()):return False
         if old is None or old.version!=version or cid not in flow.records:return False
         cargo=flow.records[cid];key=(cid,version,at)
         if key in self.conversion_attempted:return False
@@ -272,7 +273,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             plan=world.table.get(cargo.robot)
             if at>=cargo.release_time and plan is not None and self._attempt_carried_conversion(cargo.robot,cargo.cargo_id,at,plan.version,runner):continue
             budget=self.protected[cargo.robot][1]
-            unresolved=any(item.state in ("CARRIED_OUTBOUND","AT_OUTBOUND") or item.pending_robot is not None or item.pending_outbound_robot is not None for item in flow.records.values())
+            unresolved=bool(self.claims or self.inbound_jobs) or any(item.state in ("CARRIED_OUTBOUND","AT_OUTBOUND") or item.pending_robot is not None or item.pending_outbound_robot is not None or item.pending_drop_until is not None for item in flow.records.values())
             if unresolved:
                 deadline=runner.engine.next_time
                 if deadline is None:raise ValueError("inbound carrier waits for unresolved outbound occupancy without a future event")
@@ -283,6 +284,9 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                 continue
             self.tx.begin_storage_drop(cargo.cargo_id,cargo.robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,cargo.cargo_id,cargo.robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
+        # Keep outbound starts and new assignments out of the protected drop
+        # interval; the completed inventory is revalidated before dispatch.
+        if any(item.pending_drop_until is not None for item in flow.records.values()):return
         super()._dispatch(world,at,runner)
         if runner.engine.status=="STALLED":
             released=sorted(item.cargo_id for item in flow.records.values() if item.state=="AT_INBOUND" and at>=item.release_time)
