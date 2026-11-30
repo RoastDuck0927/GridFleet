@@ -207,6 +207,21 @@ class EnergyMeter:
         if at<0:raise ValueError('initial time must be nonnegative')
         if robot_id is not None and (not isinstance(robot_id,str) or not robot_id):raise ValueError('invalid robot ID')
         self.battery=battery;self.config=config;self.time=at;self.state='IDLE';self.state_since=at;self.robot_id=robot_id;self._station=None;self._charge_table=None
+        self.state_seconds={};self.consumed_wh=0.0;self.charged_wh=0.0
+
+    def _accounting_snapshot(self):
+        return self.battery,self.time,dict(self.state_seconds),self.consumed_wh,self.charged_wh
+    def _restore_accounting(self,snapshot):
+        self.battery,self.time,seconds,self.consumed_wh,self.charged_wh=snapshot
+        self.state_seconds.clear();self.state_seconds.update(seconds)
+    def _commit_preview(self,result,at):
+        duration=at-self.time;seconds=self.state_seconds.get(self.state,0.0)+duration
+        delta=result.remaining_wh-self.battery.remaining_wh
+        used=self.consumed_wh+max(0.0,-delta);charged=self.charged_wh+max(0.0,delta)
+        if duration<0 or not all(isfinite(x) for x in (seconds,used,charged)):
+            raise ValueError('energy accounting overflow or nonmonotonic time')
+        self.state_seconds[self.state]=seconds;self.consumed_wh=used;self.charged_wh=charged
+        self.battery=result;self.time=float(at)
 
     def preview_at(self,at: float,*,minimum_remaining_wh: float = 0):
         now=_finite(at,'time');minimum=_finite(minimum_remaining_wh,'minimum_remaining_wh')
@@ -233,7 +248,7 @@ class EnergyMeter:
 
     def advance_to(self,at: float,*,minimum_remaining_wh: float = 0):
         result=self.preview_at(at,minimum_remaining_wh=minimum_remaining_wh)
-        self.battery=result;self.time=float(at)
+        self._commit_preview(result,at)
         return result
 
     def transition(self,state: str,at: float,*,minimum_remaining_wh: float = 0,
@@ -256,8 +271,10 @@ class EnergyMeter:
         result=self.preview_at(at,minimum_remaining_wh=minimum_remaining_wh)
         if leaving and not result.can_accept(**exit_budget):
             raise ValueError('unsafe energy budget for leaving charge state')
-        if state!=self.state:self.state_since=float(at)
-        self.battery=result;self.time=float(at);self.state=state
+        previous_state=self.state
+        self._commit_preview(result,at)
+        if state!=previous_state:self.state_since=float(at)
+        self.state=state
         if entering:self._station=station;self._charge_table=table
         if leaving:self._charge_table=None
         # A stopped charging session still occupies the station until the
@@ -275,5 +292,10 @@ def advance_energy_batch(meters: dict[str,EnergyMeter], at: float, *, minimums: 
     now=_finite(at,'time')
     if now<0:raise ValueError('time must be nonnegative')
     prepared={key:meter.preview_at(now,minimum_remaining_wh=floors.get(key,0)) for key,meter in meters.items()}
-    for key,meter in meters.items():meter.battery=prepared[key];meter.time=now
+    snapshots={key:meter._accounting_snapshot() for key,meter in meters.items()}
+    try:
+        for key,meter in meters.items():meter._commit_preview(prepared[key],now)
+    except Exception:
+        for key,meter in meters.items():meter._restore_accounting(snapshots[key])
+        raise
     return prepared

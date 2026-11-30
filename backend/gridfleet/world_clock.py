@@ -100,15 +100,15 @@ class WorldClock:
                     raise ValueError('stationary energy state conflicts with planned motion')
         # Preflight every energy ledger before any component clock moves.
         prepared={robot:meter.preview_at(after,minimum_remaining_wh=minimums[robot]) for robot,meter in self.meters.items()}
-        previous={robot:(meter.battery,meter.time) for robot,meter in self.meters.items()}
+        previous={robot:meter._accounting_snapshot() for robot,meter in self.meters.items()}
         try:
             self.flow.advance_to(after);self.table.advance_to(after)
             if self.inventory is not None:self.inventory.advance_to(after)
-            for robot,meter in self.meters.items():meter.battery=prepared[robot];meter.time=float(after)
+            for robot,meter in self.meters.items():meter._commit_preview(prepared[robot],after)
         except Exception:
             # A clock advance is the only mutation in this block. Restore every
             # component if an unexpected failure occurs before completion.
             self.flow.time=before;self.table.now=before
             if self.inventory is not None:self.inventory.now=before
-            for robot,meter in self.meters.items():meter.battery,meter.time=previous[robot]
+            for robot,meter in self.meters.items():meter._restore_accounting(previous[robot])
             raise

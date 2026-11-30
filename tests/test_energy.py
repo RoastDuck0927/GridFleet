@@ -198,3 +198,35 @@ class ChargingMovementTests(unittest.TestCase):
         table.replace_at_stop('r',future,0)
         with self.assertRaises(ValueError):meter.advance_to(11)
         self.assertEqual(meter.time,0);self.assertEqual(meter.battery.remaining_wh,100)
+
+class EnergyAccountingTests(unittest.TestCase):
+    def test_actual_state_durations_and_energy_survive_failed_advance(self):
+        from gridfleet.energy import EnergyMeter
+        from gridfleet.config import ScenarioConfig
+        meter=EnergyMeter(Battery(500,500),ScenarioConfig())
+        meter.transition('EMPTY_MOVE',0);meter.advance_to(36)
+        meter.transition('WAIT',36);meter.advance_to(72)
+        self.assertAlmostEqual(meter.state_seconds['EMPTY_MOVE'],36)
+        self.assertAlmostEqual(meter.state_seconds['WAIT'],36)
+        self.assertAlmostEqual(meter.consumed_wh,1.1);self.assertEqual(meter.charged_wh,0)
+        snapshot=meter._accounting_snapshot()
+        with self.assertRaises(ValueError):meter.advance_to(100,minimum_remaining_wh=meter.battery.remaining_wh)
+        self.assertEqual(meter._accounting_snapshot(),snapshot)
+    def test_real_charging_records_input_separately_from_consumption(self):
+        from gridfleet.energy import EnergyMeter
+        from gridfleet.config import ScenarioConfig
+        station,table=station_fixture();station.enter('r',loaded=False,table=table,at=0)
+        meter=EnergyMeter(Battery(500,100),ScenarioConfig(),robot_id='r')
+        meter.transition('CHARGING',0,station=station,loaded=False,table=table)
+        meter.advance_to(360);table.advance_to(360)
+        self.assertEqual(meter.state_seconds['CHARGING'],360)
+        self.assertAlmostEqual(meter.charged_wh,50);self.assertEqual(meter.consumed_wh,0)
+    def test_batch_commit_failure_rolls_back_all_accounting(self):
+        from unittest.mock import patch
+        from gridfleet.energy import EnergyMeter,advance_energy_batch
+        from gridfleet.config import ScenarioConfig
+        a=EnergyMeter(Battery(500,100),ScenarioConfig());b=EnergyMeter(Battery(500,100),ScenarioConfig())
+        before={key:meter._accounting_snapshot() for key,meter in {'a':a,'b':b}.items()}
+        with patch.object(b,'_commit_preview',side_effect=RuntimeError('injected accounting failure')):
+            with self.assertRaises(RuntimeError):advance_energy_batch({'a':a,'b':b},10)
+        self.assertEqual(a._accounting_snapshot(),before['a']);self.assertEqual(b._accounting_snapshot(),before['b'])

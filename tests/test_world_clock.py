@@ -95,3 +95,12 @@ class AtomicOperationClockTests(unittest.TestCase):
         world.table.replace_at_stop('r1',stationary,0,locked_until=2)
         world.advance(0,1,minimums={'r1':0,'r2':0})
         self.assertEqual(world.flow.time,1)
+
+class ClockAccountingRollbackTests(unittest.TestCase):
+    def test_mid_commit_failure_restores_real_energy_statistics(self):
+        from unittest.mock import patch
+        world=WorldClockTests().setup_world();before={r:m._accounting_snapshot() for r,m in world.meters.items()}
+        with patch.object(world.meters['r2'],'_commit_preview',side_effect=RuntimeError('injected accounting failure')):
+            with self.assertRaises(RuntimeError):world.advance(0,10,minimums={'r1':0,'r2':0})
+        self.assertEqual((world.flow.time,world.table.now,world.inventory.now),(0,0,0))
+        self.assertEqual({r:m._accounting_snapshot() for r,m in world.meters.items()},before)
