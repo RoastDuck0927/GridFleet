@@ -148,3 +148,49 @@ def fleet_resource_report(world):
         result.append(RobotResourceReport(robot,meter.state,meter.battery.remaining_wh,meter.consumed_wh,meter.charged_wh,
                                          tuple(sorted(meter.state_seconds.items())),empty,loaded,total,meter.distance_complete))
     return tuple(result)
+
+@dataclass(frozen=True)
+class InventoryResourceReport:
+    current_count: int
+    peak_count: int
+    pallet_seconds: float
+    mean_count: float | None
+
+
+def inventory_resource_report(world):
+    """Integrate actual stationary inventory intervals through the current time."""
+    from math import isfinite
+    from gridfleet.world_clock import WorldClock
+    if not isinstance(world,WorldClock):raise ValueError('world clock required')
+    world._check_clocks(world.flow.time);world._check_inventory(world.flow.time);world.flow.validate()
+    if world.inventory is None:return None
+    now=world.flow.time;events={};area=0.0
+    for item in world.inventory.intervals:
+        if item.start>now:continue
+        end=min(now,item.end)
+        if end>item.start:area+=end-item.start
+        events[item.start]=events.get(item.start,0)+1
+        if item.end<=now:events[item.end]=events.get(item.end,0)-1
+    if not isfinite(area):raise ValueError('inventory integral overflow')
+    count=0;peak=0
+    for at in sorted(events):
+        count+=events[at];peak=max(peak,count)
+    if count!=len(world.flow.inventory):raise ValueError('inventory interval count differs from world')
+    return InventoryResourceReport(count,peak,area,area/now if now>0 else None)
+
+@dataclass(frozen=True)
+class RunPerformanceReport:
+    logical_seconds: float
+    makespan_seconds: float | None
+    completed_outbound: int
+    completed_per_hour: float | None
+    inventory: InventoryResourceReport | None
+
+
+def run_performance_report(runner):
+    """Report throughput and inventory from real completed records and time."""
+    from gridfleet.shared_execution import SharedExecution
+    if not isinstance(runner,SharedExecution):raise ValueError('shared execution required')
+    status=run_status_report(runner);elapsed=status.logical_seconds;completed=status.cargo.completed_outbound
+    return RunPerformanceReport(elapsed,elapsed if status.status=='COMPLETED' else None,completed,
+                                completed*3600/elapsed if elapsed>0 else None,inventory_resource_report(runner.clock))

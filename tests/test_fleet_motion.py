@@ -1417,3 +1417,29 @@ class RealFleetResourceReportTests(unittest.TestCase):
             self.assertAlmostEqual(500+item.charged_wh-item.consumed_wh,item.remaining_wh,places=7)
             self.assertEqual(item.remaining_wh,meter.battery.remaining_wh)
         self.assertGreater(sum(item.loaded_distance_m for item in reports),0)
+
+class RealInventoryPerformanceTests(unittest.TestCase):
+    def test_inventory_integral_and_throughput_use_real_fleet_history(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.metrics import run_performance_report
+        initial=RuntimeIdleBlockerRecoveryTests().make(0);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        before=run_performance_report(dispatcher.runner)
+        self.assertEqual(before.inventory.current_count,4);self.assertEqual(before.inventory.peak_count,4)
+        self.assertIsNone(before.inventory.mean_count);self.assertIsNone(before.completed_per_hour)
+        self.assertIsNone(before.makespan_seconds)
+        self.assertEqual(dispatcher.run(),'COMPLETED');report=run_performance_report(dispatcher.runner)
+        horizon=initial.flow.time
+        expected=sum(min(item.end,horizon)-item.start for item in initial.inventory_timeline.intervals)
+        self.assertEqual(report.completed_outbound,4);self.assertAlmostEqual(report.completed_per_hour,4*3600/horizon)
+        self.assertEqual(report.makespan_seconds,horizon);self.assertEqual(report.inventory.current_count,0)
+        self.assertEqual(report.inventory.peak_count,4);self.assertAlmostEqual(report.inventory.pallet_seconds,expected)
+        self.assertAlmostEqual(report.inventory.mean_count,expected/horizon)
+    def test_paused_snapshot_does_not_claim_final_makespan(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.metrics import run_performance_report
+        initial=RuntimeIdleBlockerRecoveryTests().make(0);dispatcher=FleetInitialConcurrentDispatcher(initial)
+        dispatcher.runner.schedule_action(1,20,lambda world,at,runner:runner.engine.pause())
+        self.assertEqual(dispatcher.run(),'PAUSED');report=run_performance_report(dispatcher.runner)
+        self.assertEqual(report.logical_seconds,1);self.assertIsNone(report.makespan_seconds)
+        self.assertEqual(report.completed_outbound,0);self.assertEqual(report.completed_per_hour,0)
+        self.assertEqual(report.inventory.current_count,4);self.assertEqual(report.inventory.mean_count,4)
