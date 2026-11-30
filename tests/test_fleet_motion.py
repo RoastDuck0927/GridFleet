@@ -1616,7 +1616,7 @@ class IntermediateStopPreemptionTests(unittest.TestCase):
         self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
 
 class ConcurrentLoadedWaitTests(unittest.TestCase):
-    def run_scenario(self,fail_guard=False,wait_at_lift=False,at_last=False,wait_at_drop=False,drop_wait=3):
+    def run_scenario(self,fail_guard=False,wait_at_lift=False,at_last=False,wait_at_drop=False,drop_wait=3,at_turn=False):
         from contextlib import nullcontext
         from unittest.mock import patch
         from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
@@ -1680,16 +1680,18 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
                 segments=[s for s in plan.trajectory.segments if s.end_time>at]
                 if member is not None and getattr(member,'loaded',False) and len(segments)>1:
                     chosen=segments[-1] if at_last else segments[0]
-                    state.update(robot=robot,cargo=world.flow.carriers[robot],stop=chosen.end_time,
+                    request_time=chosen.end_time+.25 if at_turn else chosen.start_time+.1
+                    stop=request_time if at_turn else chosen.end_time
+                    state.update(robot=robot,cargo=world.flow.carriers[robot],stop=stop,
                                  version=plan.version,old_end=plan.trajectory.end_time)
-                    runner.schedule_action(chosen.start_time+.1,20,lambda current,when,shared:dispatcher.request_carried_wait(robot,when,3))
+                    runner.schedule_action(request_time,20,lambda current,when,shared:dispatcher.request_carried_wait(robot,when,3))
                     if not fail_guard:
                         def inspect(current,when,shared):
                             self.assertEqual(current.flow.carriers[robot],state["cargo"])
                             self.assertEqual(current.table.get(robot).trajectory.position_at(when),chosen.end)
                             self.assertEqual(current.meters[robot].state,"WAIT")
                             state["observed_wait"]=True
-                        runner.schedule_action(chosen.end_time+1,20,inspect)
+                        runner.schedule_action(stop+1,20,inspect)
                     break
         def guard(world,at,runner):
             if state and not state.get('guard_called') and at==state['stop'] and (world.table.get(state['robot']).version>state['version'] or state['robot'] in dispatcher.empty_holds):
@@ -1712,6 +1714,11 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
         histories=[Trajectory(tuple(s for path in dispatcher.paths[r] for s in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
         self.assertTrue(all(initial.clock.meters[r].battery.remaining_wh>=25 for r in dispatcher.robots))
+    def test_carrier_already_stopped_for_turn_waits_immediately(self):
+        initial,dispatcher,state=self.run_scenario(at_turn=True)
+        self.assertEqual(dispatcher.loaded_waits,[(state["stop"],state["robot"],3)])
+        self.assertTrue(state.get("observed_wait"))
+
     def test_request_during_lift_waits_for_atomic_completion(self):
         initial,dispatcher,state=self.run_scenario(wait_at_lift=True)
         self.assertEqual(dispatcher.loaded_waits,[(state["stop"],state["robot"],3)])
@@ -1763,3 +1770,35 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
         self.assertEqual(dispatcher.loaded_waits,[]);self.assertEqual(len(dispatcher.loaded_wait_rejections),1)
         self.assertIn('injected idle energy guard failure',dispatcher.loaded_wait_rejections[0][2])
         self.assertTrue(any(e.entity==state['robot'] and e.version==state['version'] and e.time>state['stop'] for e in dispatcher.runner.engine.processed))
+
+class TurningEmptyPreemptionTests(unittest.TestCase):
+    def test_empty_claim_requested_while_turning_cancels_at_current_stop(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);state={}
+        def observe(world,at,runner):
+            if state or not dispatcher.claims:return
+            robot=next(iter(dispatcher.claims));plan=world.table.get(robot);arrival=dispatcher.claims[robot][1]
+            first=next(s for s in plan.trajectory.segments if s.end_time<arrival)
+            when=first.end_time+.25;state.update(robot=robot,when=when,arrival=arrival)
+            def request(current,time,shared):
+                self.assertEqual(current.meters[robot].state,'WAIT')
+                self.assertEqual(current.table.get(robot).trajectory.velocity_at(time),0)
+                dispatcher.request_claim_preemption(robot,time)
+            runner.schedule_action(when,20,request)
+        dispatcher.runner.add_after_batch(observe)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertEqual(dispatcher.cancelled_claims[0],(state['when'],state['robot'],'a'))
+        self.assertLess(state['when'],state['arrival'])
+        self.assertEqual(initial.flow.records['a'].state,'DEPARTED')

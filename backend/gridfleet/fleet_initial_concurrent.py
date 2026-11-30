@@ -118,7 +118,10 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             # WAIT at the segment end has priority 0 and was scheduled before
             # this action; the following MOVE has priority 1.
             self.runner.schedule_action(active[0].end_time,0,
-                lambda world,when,runner,r=robot,v=plan.version:self._preempt_at_intermediate_stop(r,when,v,runner))
+                lambda world,when,runner,r=robot,v=plan.version:self._preempt_at_intermediate_stop(r,when,v,runner),entity=robot,version=plan.version)
+        elif not active and at<arrival and self.clock.meters[robot].state in ("WAIT","IDLE"):
+            self.runner.schedule_action(at,20,
+                lambda world,when,runner,r=robot,v=plan.version:self._preempt_at_intermediate_stop(r,when,v,runner),entity=robot,version=plan.version)
     def _preempt_at_intermediate_stop(self,robot,at,version,runner):
         """Cancel only after proving a stationary reservation and charger safety."""
         from copy import deepcopy
@@ -174,9 +177,10 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             else:raise ValueError("no protected outbound lift or delivery drop")
         elif isinstance(member,MotionExecution) and member.loaded and robot in flow.carriers:
             active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
-            if len(active)!=1:
-                raise ValueError("request requires a currently moving carrier")
-            stop=active[0].end_time;post_drop=False
+            if active:stop=active[0].end_time
+            elif self.clock.meters[robot].state in ("WAIT","IDLE") and at<plan.trajectory.end_time:stop=at
+            else:raise ValueError("no safe remaining stop for the carrier")
+            post_drop=False
         else:raise ValueError("active protected carrier motion or operation required")
         version=plan.version
         self.loaded_wait_pending[robot]=(version,stop,float(duration))
