@@ -1,0 +1,278 @@
+{
+  "source_commit": "bfb574dc0eca7fbda8bea7ff147088bc5c443201",
+  "clean_worktree_at_run": true,
+  "command": "OPENBLAS_NUM_THREADS=1 uv run --locked --offline python scripts/verify_mixed_recovery.py",
+  "platform": "Linux-6.8.0-100-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "results": [
+    {
+      "robots": 2,
+      "seed": 1,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 2,
+      "seed": 2,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 2,
+      "seed": 3,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 2,
+      "seed": 4,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 2,
+      "seed": 5,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 2,
+      "seed": 6,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 2,
+      "seed": 7,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 2,
+      "seed": 8,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 1,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 2,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 3,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 3,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 4,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 4,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 5,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 0,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 6,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 3,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 7,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 3,
+      "reason": null
+    },
+    {
+      "robots": 3,
+      "seed": 8,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 3,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 1,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 5,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 2,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 3,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 3,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 4,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 4,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 5,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 5,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 5,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 6,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 3,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 7,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 3,
+      "reason": null
+    },
+    {
+      "robots": 4,
+      "seed": 8,
+      "status": "COMPLETED",
+      "robot_collisions": 0,
+      "pallet_conflicts": 0,
+      "early_departures": 0,
+      "energy_violations": 0,
+      "repositions": 5,
+      "reason": null
+    }
+  ],
+  "summary": {
+    "samples": 24,
+    "completed": 24,
+    "stalled": 0
+  }
+}
