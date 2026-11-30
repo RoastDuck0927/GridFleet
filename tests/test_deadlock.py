@@ -175,6 +175,17 @@ class EventDrivenWaitTrackerTests(unittest.TestCase):
         world,shared,tracker,reports,path=self.prepare();shared.run()
         self.assertEqual(reports,[(10,(('a','b'),))]);self.assertEqual(world.flow.time,10)
         self.assertLess(world.meters['a'].battery.remaining_wh,500)
+    def test_changed_request_restarts_deadlock_timer(self):
+        from gridfleet.reservations import ReservationConflict
+        world,shared,tracker,reports,path=self.prepare()
+        def change(current,at,runner):
+            with self.assertRaises(ReservationConflict) as failure:
+                current.table.propose_at_stop("a",path([(1,1),(1,2)],at),at)
+            tracker.observe("a",failure.exception,at=at,request_id="different-task")
+        shared.schedule_action(5,0,change);shared.schedule_action(8,0,change);shared.run()
+        self.assertEqual(reports,[(15,(("a","b"),))])
+        self.assertEqual([edge.since for edge in tracker.edges()],[5,0])
+
     def test_replanning_before_deadline_cancels_stale_cycle_timer(self):
         from gridfleet.dstar import for_task
         from gridfleet.energy import trajectory_energy

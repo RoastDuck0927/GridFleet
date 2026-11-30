@@ -143,7 +143,8 @@ class ReservationWaitTracker:
 
     Observations must come from actual reservation conflicts at the shared
     table clock. A changed request, holder version or blocked cell restarts the
-    wait; expired and stale edges are removed before cycle detection.
+    wait; expired and stale edges are removed before cycle detection. Callers
+    must identify changed task intents with request_id or clear the old wait.
     """
     def __init__(self,table,*,threshold=10.0):
         from gridfleet.reservations import ReservationTable
@@ -151,7 +152,9 @@ class ReservationWaitTracker:
             raise ValueError('invalid reservation wait tracker')
         self.table=table;self.threshold=threshold;self._waits={};self._runner=None;self._callback=None
         self._timer_versions={};self._last_report=None
-    def observe(self,waiter,conflict,*,at):
+    def observe(self,waiter,conflict,*,at,request_id=None):
+        if request_id is not None and (not isinstance(request_id,str) or not request_id):
+            raise ValueError("request ID must be a nonempty string or None")
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at!=self.table.now:
             raise ValueError('observation must use the reservation clock')
         edge=edge_from_reservation_conflict(waiter,conflict,since=at)
@@ -163,10 +166,11 @@ class ReservationWaitTracker:
                 raise ValueError('deadlock timer namespace already in use')
         previous=self._waits.get(waiter)
         if (previous is not None and previous[1]==conflict.cell and previous[0].holder==edge.holder
-                and previous[0].holder_version==edge.holder_version and previous[0].waiter_version==edge.waiter_version):
+                and previous[0].holder_version==edge.holder_version and previous[0].waiter_version==edge.waiter_version
+                and previous[2]==request_id):
             edge=WaitEdge(waiter,edge.holder,previous[0].since,edge.expected_release,edge.holder_version,edge.waiter_version)
-        changed=previous is None or previous!=(edge,conflict.cell)
-        self._waits[waiter]=(edge,conflict.cell)
+        changed=previous is None or previous!=(edge,conflict.cell,request_id)
+        self._waits[waiter]=(edge,conflict.cell,request_id)
         if changed:
             self._last_report=None;self._schedule(waiter,edge)
         return edge
@@ -202,11 +206,11 @@ class ReservationWaitTracker:
             if key in runner.clock.meters or key in runner.engine.versions:raise ValueError('deadlock timer namespace already in use')
         self._runner=runner;self._callback=callback;runner._reservation_wait_tracker=self
         runner.add_batch_finalizer(lambda world,at,shared:self.edges())
-        for waiter,(edge,_) in tuple(self._waits.items()):self._schedule(waiter,edge)
+        for waiter,(edge,_,_) in tuple(self._waits.items()):self._schedule(waiter,edge)
     def clear(self,waiter):
         if self._waits.pop(waiter,None) is not None:self._invalidate(waiter);self._last_report=None
     def edges(self):
-        for waiter,(edge,_) in tuple(self._waits.items()):
+        for waiter,(edge,_,_) in tuple(self._waits.items()):
             if not current_reservation_edges((edge,),self.table):
                 del self._waits[waiter];self._invalidate(waiter);self._last_report=None
         return tuple(self._waits[r][0] for r in sorted(self._waits))
