@@ -32,7 +32,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         return tuple(sorted(self.robots,key=lambda r:(min(abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),r)))
 
     def _recovery_target_order(self,robot,start,candidates,positions,at):
-        flow=self.clock.flow;routes=set()
+        flow=self.clock.flow;routes=set();heads=[]
         for cid in flow.inbound_active.values():
             if cid is None:continue
             cargo=flow.records[cid]
@@ -42,9 +42,33 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             planner=for_task(flow.map,(source.row,source.col),(outlet.row,outlet.col),loaded=True,
                 inventory=set(flow.inventory),allowed_facilities=frozenset({source.id,outlet.id}))
             path=planner.path()
-            if path is not None:routes.update(path)
+            if path is not None:routes.update(path);heads.append((source,outlet))
         if not routes:return candidates
-        return sorted(candidates,key=lambda cell:(cell in routes,abs(cell[0]-start[0])+abs(cell[1]-start[1]),cell))
+        initial=sorted(candidates,key=lambda cell:(cell in routes,abs(cell[0]-start[0])+abs(cell[1]-start[1]),cell))
+        limit=min(len(initial),self.config.max_local_recovery_attempts*3);scored=[]
+        for target in initial[:limit]:
+            other_positions={cell for r,cell in positions.items() if r!=robot}
+            charge=self._charger_route(robot,target,at,other_positions)
+            if charge is None:continue
+            protected={r:set(value[0]) for r,value in self.protected.items()};protected[robot]=set(charge[3])
+            future_positions=dict(positions);future_positions[robot]=target;feasible=0
+            for source,outlet in heads:
+                origin=(source.row,source.col);goal=(outlet.row,outlet.col)
+                for executor in self.robots:
+                    other={cell for r,cell in future_positions.items() if r!=executor}
+                    avoid=set().union(*(cells for r,cells in protected.items() if r!=executor)) if protected else set()
+                    blocked=other|avoid
+                    loaded=for_task(flow.map,origin,goal,loaded=True,inventory=set(flow.inventory),allowed_facilities=frozenset({source.id,outlet.id}))
+                    loaded.update_blocked(add=blocked)
+                    if loaded.path() is None:continue
+                    origin_cell=future_positions[executor]
+                    allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (origin_cell,origin))
+                    empty=for_task(flow.map,origin_cell,origin,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed)
+                    empty.update_blocked(add=blocked)
+                    if empty.path() is not None:feasible+=1
+            scored.append((-feasible,target in routes,abs(target[0]-start[0])+abs(target[1]-start[1]),target))
+        chosen=[item[-1] for item in sorted(scored)]
+        return chosen+[cell for cell in initial if cell not in chosen]
 
     def _refresh_carrier_energy(self,world,at,runner):
         floors={};c=self.config
