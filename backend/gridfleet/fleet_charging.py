@@ -40,7 +40,7 @@ class FleetChargingRunner:
         for robot in robots:
             if robot in self.phase and self.phase[robot]!='DONE':raise ValueError('robot already has a charging job')
             if (robot in self.runner.members or robot in flow.carriers or robot in flow.busy_robots or
-                    robot in flow.outbound_claims or robot in flow.charging_requests or robot in flow.charging_robots):
+                    robot in flow.outbound_claims or robot in flow.inbound_claims or robot in flow.charging_requests or robot in flow.charging_robots):
                 raise ValueError('charging job requires an available empty robot')
             self._cell(robot,at)
         for robot in robots:

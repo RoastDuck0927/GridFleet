@@ -93,6 +93,7 @@ class UnfinishedCargo:
     pending_inbound_robot: str | None
     pending_outbound_robot: str | None
     claimed_outbound_robot: str | None
+    claimed_inbound_robot: str | None
     pending_drop_until: float | None
     pending_delivery_until: float | None
     reason: str | None
@@ -115,7 +116,7 @@ def run_status_report(runner) -> RunStatusReport:
     world._check_clocks(engine.time);world._check_inventory(engine.time)
     report=cargo_report(world.flow)
     unfinished=tuple(UnfinishedCargo(x.cargo_id,x.state,x.arrival_time,x.release_time,x.cell,x.reserved_cell,x.robot,
-                                     x.pending_robot,x.pending_inbound_robot,x.pending_outbound_robot,x.claimed_outbound_robot,
+                                     x.pending_robot,x.pending_inbound_robot,x.pending_outbound_robot,x.claimed_outbound_robot,x.claimed_inbound_robot,
                                      x.pending_drop_until,x.pending_delivery_until,x.reason)
                      for x in sorted(world.flow.records.values(),key=lambda x:x.cargo_id)
                      if x.state not in ('REJECTED','DEPARTED'))

@@ -335,7 +335,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 if world.meters[robot].battery.remaining_wh<floor+energy_for(c.idle_power,wait):
                     raise ValueError('charged idle robot cannot safely wait for the fleet')
                 floors[robot]=floor;continue
-            if robot in runner.members or robot in self.claims or robot in world.flow.carriers or robot in world.flow.busy_robots or robot in world.flow.outbound_claims or robot in world.flow.charging_robots or robot in world.flow.charging_requests:continue
+            if robot in runner.members or robot in self.claims or robot in world.flow.carriers or robot in world.flow.busy_robots or robot in world.flow.outbound_claims or robot in world.flow.inbound_claims or robot in world.flow.charging_robots or robot in world.flow.charging_requests:continue
             start=self._cell(robot,at);blocked=set();wait_until=self.empty_holds.get(robot,(0,at))[1]
             for other in self.robots:
                 if other==robot:continue
@@ -461,7 +461,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             return
         if not remaining:self._clear_watches(runner)
         while True:
-            free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims and r not in self.empty_holds)
+            free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims and r not in flow.inbound_claims and r not in self.empty_holds)
             ready=[x for x in flow.records.values() if x.state=='STORED' and x.claimed_outbound_robot is None and x.pending_outbound_robot is None and at>=x.release_time]
             if not free or not ready:break
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}

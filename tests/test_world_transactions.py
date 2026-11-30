@@ -660,3 +660,137 @@ class InboundTripProposalTests(unittest.TestCase):
             tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertIs(clock.table.get('r'),old);self.assertEqual(clock.flow.reservations,{})
         self.assertEqual(clock.flow.records['a'].state,'AT_INBOUND')
+
+class InboundClaimTransactionTests(unittest.TestCase):
+    def prepare(self,release=100):return InboundTripProposalTests().prepare(release)
+    def offer(self,tx):
+        return tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+    def test_claim_executes_real_lift_motion_and_storage(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        clock,tx=self.prepare();proposal,allocation,target,arrival,pickup,bound=self.offer(tx)
+        self.assertEqual(arrival,0);plan=tx.commit_inbound_trip(proposal,0)
+        cargo=clock.flow.records['a'];self.assertEqual(clock.flow.inbound_claims,{'r':'a'})
+        self.assertEqual(clock.flow.reservations,{target:'a'});self.assertEqual(cargo.claimed_inbound_version,plan.version)
+        old_motion=Trajectory(plan.trajectory.segments,plan.trajectory.initial,0)
+        lift=tx.begin_inbound_lift('a','r',0,trajectory=old_motion,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.inbound_claims,{});self.assertEqual(cargo.pending_inbound_version,lift.version)
+        operation=OperationExecution(tx,'a','r',minimums={'r':30},to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        operation.run();self.assertEqual(clock.flow.carriers,{'r':'a'})
+        MotionExecution(clock,'r',minimums={'r':30}).run()
+        tx.begin_storage_drop('a','r',clock.flow.time,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        OperationExecution(tx,'a','r',minimums={'r':30},to_charger_wh=5,waiting_wh=0,charger_reachable=True).run()
+        self.assertEqual(clock.flow.inventory,{target:'a'});self.assertEqual(cargo.state,'STORED')
+    def test_competing_offer_and_cancellation_preserve_cargo(self):
+        clock,tx=self.prepare();first=self.offer(tx)[0];second=self.offer(tx)[0]
+        plan=tx.commit_inbound_trip(first,0)
+        with self.assertRaises(ValueError):tx.commit_inbound_trip(second,0)
+        self.assertEqual(clock.flow.inbound_claims,{'r':'a'})
+        stopped=tx.cancel_inbound_claim('a','r',0,expected_version=plan.version)
+        self.assertGreater(stopped.version,plan.version);self.assertEqual(clock.flow.inbound_claims,{})
+        self.assertEqual(clock.flow.reservations,{});self.assertEqual(clock.flow.records['a'].state,'AT_INBOUND')
+    def test_commit_exception_rolls_back_both_route_and_cargo(self):
+        from unittest.mock import patch
+        clock,tx=self.prepare();proposal=self.offer(tx)[0];old=clock.table.get('r');commit=clock.table.commit_proposal
+        def fail_after_commit(*args,**kwargs):
+            commit(*args,**kwargs);raise RuntimeError('injected commit failure')
+        with patch.object(clock.table,'commit_proposal',side_effect=fail_after_commit):
+            with self.assertRaisesRegex(RuntimeError,'injected'):tx.commit_inbound_trip(proposal,0)
+        self.assertIs(clock.table.get('r'),old);self.assertEqual(clock.flow.inbound_claims,{})
+        self.assertEqual(clock.flow.reservations,{});self.assertIsNone(clock.flow.records['a'].claimed_inbound_robot)
+    def test_claim_blocks_other_carrier_and_charging_and_is_reported(self):
+        from gridfleet.charging import ChargingCoordinator
+        from gridfleet.energy import ChargingStation
+        from gridfleet.metrics import run_status_report
+        from gridfleet.shared_execution import SharedExecution
+        clock,tx=self.prepare();proposal=self.offer(tx)[0];tx.commit_inbound_trip(proposal,0)
+        with self.assertRaises(ValueError):clock.flow.lift_inbound('a','other',0)
+        stations={'charge':ChargingStation('charge',clock.meters['r'].config.charging_power,warehouse_map=MAP)}
+        coordinator=ChargingCoordinator(clock.flow,clock.table,clock.meters,stations)
+        with self.assertRaisesRegex(ValueError,'non-operating'):coordinator.enter('r','charge',0)
+        report=run_status_report(SharedExecution(clock,[],minimums={'r':30}))
+        self.assertEqual(report.unfinished[0].claimed_inbound_robot,'r')
+        self.assertEqual(clock.flow.inbound_claims,{'r':'a'})
+    def test_claim_cannot_advance_with_stale_reservation_version(self):
+        clock,tx=self.prepare();proposal=self.offer(tx)[0];plan=tx.commit_inbound_trip(proposal,0)
+        point=plan.trajectory.position_at(0)
+        clock.table.replace_at_stop('r',Trajectory((),point,0),0)
+        with self.assertRaisesRegex(ValueError,'inbound claim reservation version is stale'):
+            clock.advance(0,1,minimums={'r':30})
+        self.assertEqual(clock.flow.time,0);self.assertEqual(clock.flow.inbound_claims,{'r':'a'})
+    def test_release_after_claim_requires_reconsideration_before_lift(self):
+        clock,tx=self.prepare(release=.5);proposal=self.offer(tx)[0];plan=tx.commit_inbound_trip(proposal,0)
+        clock.advance(0,1,minimums={'r':30})
+        with self.assertRaisesRegex(ValueError,'cross-dock reconsideration'):
+            tx.begin_inbound_lift('a','r',1,trajectory=plan.trajectory,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.inbound_claims,{'r':'a'})
+        tx.cancel_inbound_claim('a','r',1,expected_version=plan.version)
+        self.assertEqual(clock.flow.records['a'].state,'AT_INBOUND');self.assertEqual(clock.flow.reservations,{})
+
+class MultiInboundClaimTests(unittest.TestCase):
+    def prepare(self,seed=2,two_cargo=True):
+        from gridfleet.initialize import initialize
+        from gridfleet.map import WarehouseMap
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Inbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        ins=(Inbound('a',0,'in1'),Inbound('b',0,'in2')) if two_cargo else (Inbound('a',0,'in1'),)
+        outs=(Outbound('a',100,'out1'),Outbound('b',101,'out2')) if two_cargo else (Outbound('a',100,'out1'),)
+        initial=initialize(Scenario.create(warehouse,Workload(ins,outs,()),ScenarioConfig(robot_count=2,seed=seed)))
+        for item in ins:initial.flow.arrive(item.cargo_id,0);initial.flow.admit(item.inbound_port,0)
+        return initial,WorldTransactions(initial.clock)
+    def test_two_vehicles_cannot_claim_same_inbound_head(self):
+        initial,tx=self.prepare(seed=1,two_cargo=False);robots=sorted(initial.clock.meters)
+        offers=[tx.propose_inbound_trip('a',r,0,to_charger_wh=5,waiting_wh=0,charger_reachable=True) for r in robots]
+        other_plan=initial.clock.table.get(robots[1]);tx.commit_inbound_trip(offers[0][0],0)
+        with self.assertRaises(ValueError):tx.commit_inbound_trip(offers[1][0],0)
+        self.assertEqual(initial.flow.inbound_claims,{robots[0]:'a'});self.assertIs(initial.clock.table.get(robots[1]),other_plan)
+    def test_conflicting_second_route_is_not_committed(self):
+        initial,tx=self.prepare(seed=1);r1,r2=sorted(initial.clock.meters)
+        a=tx.propose_inbound_trip('a',r1,0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        b=tx.propose_inbound_trip('b',r2,0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        other_plan=initial.clock.table.get(r2);tx.commit_inbound_trip(a[0],0)
+        with self.assertRaises(ValueError):tx.commit_inbound_trip(b[0],0)
+        self.assertEqual(initial.flow.inbound_claims,{r1:'a'});self.assertIs(initial.clock.table.get(r2),other_plan)
+        self.assertIsNone(initial.flow.records['b'].reserved_cell)
+    def test_two_real_inbound_tasks_execute_concurrently_and_store_distinct_cargo(self):
+        from gridfleet.motion_execution import MotionExecution
+        from gridfleet.operation_execution import OperationExecution
+        from gridfleet.shared_execution import SharedExecution
+        from test_continuous_oracle import analytic_collision
+        initial,tx=self.prepare(seed=2);clock=initial.clock;r1,r2=sorted(clock.meters)
+        offers={r1:tx.propose_inbound_trip('a',r1,0,to_charger_wh=5,waiting_wh=0,charger_reachable=True),
+                r2:tx.propose_inbound_trip('b',r2,0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)}
+        plans={robot:tx.commit_inbound_trip(item[0],0) for robot,item in offers.items()}
+        self.assertNotEqual(offers[r1][2],offers[r2][2]);self.assertFalse(analytic_collision(plans[r1].trajectory,plans[r2].trajectory,.475,.475))
+        for robot,other in ((r1,r2),(r2,r1)):
+            target=offers[robot][2];planner=for_task(clock.flow.map,target,(4,3),loaded=False,inventory=set(),allowed_facilities=frozenset({'ch'}))
+            planner.update_blocked(add={offers[other][2]});path=planner.path();self.assertIsNotNone(path)
+            c=clock.meters[robot].config
+            charge=build_trajectory(path,cell_size=1,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,direction_change_time=c.direction_change_time)
+            self.assertLess(trajectory_energy(charge,move_power_w=c.empty_power,idle_power_w=c.idle_power),5)
+        floors={r:30 for r in (r1,r2)}
+        runner=SharedExecution(clock,[MotionExecution(clock,r,minimums=floors,end_at=offers[r][3]) for r in (r1,r2)],minimums=floors,continue_after_lift=True)
+        def dispatch(world,at,shared):
+            for robot in (r1,r2):
+                if robot in shared.members:continue
+                if robot in world.flow.inbound_claims:
+                    cid=world.flow.inbound_claims[robot];plan=world.table.get(robot);pickup=offers[robot][4]
+                    remaining=tuple(s for s in plan.trajectory.segments if s.start_time>=pickup)
+                    route=Trajectory(remaining,plan.trajectory.position_at(at),at)
+                    tx.begin_inbound_lift(cid,robot,at,trajectory=route,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+                    shared.add(OperationExecution(tx,cid,robot,minimums=floors,to_charger_wh=5,waiting_wh=0,charger_reachable=True))
+                elif robot in world.flow.carriers:
+                    cid=world.flow.carriers[robot]
+                    tx.begin_storage_drop(cid,robot,at,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+                    shared.add(OperationExecution(tx,cid,robot,minimums=floors,to_charger_wh=5,waiting_wh=0,charger_reachable=True))
+        runner.add_after_batch(dispatch);runner.run()
+        self.assertEqual({c.state for c in clock.flow.records.values()},{'STORED'})
+        self.assertEqual(set(clock.flow.inventory.values()),{'a','b'});self.assertEqual(clock.flow.inbound_claims,{})
+        self.assertEqual(len(clock.flow.inventory),2);self.assertTrue(all(m.battery.remaining_wh>=30 for m in clock.meters.values()))
