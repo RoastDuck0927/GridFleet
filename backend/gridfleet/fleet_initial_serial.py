@@ -18,11 +18,11 @@ from gridfleet.workload_events import WorkloadEvents
 from gridfleet.world_transactions import WorldTransactions
 
 class FleetInitialSerialDispatcher:
-    def __init__(self,initialized: InitializedWorld,*,allow_low_soc=False):
+    def __init__(self,initialized: InitializedWorld,*,allow_low_soc=False,allow_inbound=False):
         if not isinstance(initialized,InitializedWorld):raise ValueError('optimized initialized world required')
         world=initialized.clock;scenario=initialized.scenario;work=scenario.workload
-        if work.inbound or not work.initial or not world.meters or {x.cargo_id for x in initialized.layout.stocks}!=set(work.initial):
-            raise ValueError('runner requires optimized initial inventory and no inbound orders')
+        if type(allow_inbound) is not bool or (work.inbound and not allow_inbound) or (not work.initial and not (allow_inbound and work.inbound)) or not world.meters or {x.cargo_id for x in initialized.layout.stocks}!=set(work.initial):
+            raise ValueError('runner requires optimized initial inventory or explicitly enabled inbound orders')
         if type(allow_low_soc) is not bool or world.flow.time!=0 or any(m.state!='IDLE' or (not allow_low_soc and charge_required(m.battery,m.config.charge_low)) for m in world.meters.values()):
             raise ValueError('fresh, idle, adequately charged robots required')
         self.clock=world;self.config=scenario.config;self.weights=scenario.algorithms.priority_weights

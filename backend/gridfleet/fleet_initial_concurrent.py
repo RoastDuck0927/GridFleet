@@ -18,10 +18,10 @@ from gridfleet.priority import task_priority
 from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
 
 class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
-    def __init__(self,initialized):
+    def __init__(self,initialized,*,allow_inbound=False):
         if not isinstance(initialized,InitializedWorld):raise ValueError('optimized initialized world required')
         low={r for r,m in initialized.clock.meters.items() if charge_required(m.battery,m.config.charge_low)}
-        super().__init__(initialized,allow_low_soc=bool(low))
+        super().__init__(initialized,allow_low_soc=bool(low),allow_inbound=allow_inbound)
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
         self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
         self.loaded_wait_pending={};self.loaded_holds={};self.empty_holds={};self.loaded_waits=[];self.post_drop_waits=[];self.loaded_wait_rejections=[]
@@ -405,6 +405,15 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 if r not in shared.members and r not in self.claims and r not in current.flow.carriers and r not in current.flow.busy_robots:
                     self.charge_pending.add(r)
             runner.schedule_action(deadline,20,request,entity=key,version=version)
+    def _additional_offers(self,world,at,free):
+        return (),(),{}
+
+    def _on_no_task_edges(self,world,at,runner):
+        return False
+
+    def _commit_additional_offer(self,world,at,runner,robot,cid,offer):
+        raise ValueError("unsupported additional fleet task")
+
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
         for robot,(version,_,_) in tuple(self.loaded_wait_pending.items()):
@@ -463,7 +472,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         while True:
             free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims and r not in flow.inbound_claims and r not in self.empty_holds)
             ready=[x for x in flow.records.values() if x.state=='STORED' and x.claimed_outbound_robot is None and x.pending_outbound_robot is None and at>=x.release_time]
-            if not free or not ready:break
+            if not free:break
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
             for cargo in ready:
                 score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
@@ -474,12 +483,19 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     if offer is not None:
                         offers[(robot,cargo.cargo_id)]=offer
                         edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
-            if not edges:break
+            more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
+            tasks.extend(more_tasks);edges.extend(more_edges)
+            if not edges:
+                if self._on_no_task_edges(world,at,runner):continue
+                break
             if c.assignment=='nearest':matching=fair_nearest(free,tuple(tasks),tuple(edges))
             else:matching=fair_hungarian(free,tuple(tasks),tuple(edges))
             scores={t.id:(t.wait_seconds,t.priority) for t in tasks}
             robot,cid=min(matching,key=lambda pair:(0 if scores[pair[1]][0]>=300 else 1,
                 -scores[pair[1]][0] if scores[pair[1]][0]>=300 else 0,-scores[pair[1]][1],pair[1],pair[0]))
+            if (robot,cid) in more_offers:
+                self._commit_additional_offer(world,at,runner,robot,cid,more_offers[(robot,cid)])
+                continue
             proposal,arrival,pickup,budget,protected,bound=offers[(robot,cid)]
             plan=self.tx.commit_outbound_trip(proposal,at)
             self.claims[robot]=(cid,arrival,pickup,budget);self.protected[robot]=(protected,budget)
