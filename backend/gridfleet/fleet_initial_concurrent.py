@@ -7,6 +7,8 @@ protection can still report STALLED.
 from gridfleet.assignment import FeasibleEdge,WaitingTask,fair_hungarian,fair_nearest
 from gridfleet.dstar import for_task
 from gridfleet.energy import energy_for,trajectory_energy,charge_required
+from gridfleet.reservations import ReservationConflict
+from gridfleet.deadlock import ReservationWaitTracker,edge_from_reservation_conflict,find_cycles
 from gridfleet.fleet_charging import FleetChargingRunner
 from gridfleet.fleet_initial_serial import FleetInitialSerialDispatcher
 from gridfleet.initialize import InitializedWorld
@@ -26,6 +28,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
         self.loaded_wait_pending={};self.loaded_holds={};self.empty_holds={};self.loaded_waits=[];self.post_drop_waits=[];self.loaded_wait_rejections=[]
         self._reposition_states=set();self._reposition_attempts=0
+        self._candidate_conflicts={};self._traffic_tasks=();self._traffic_signature=None;self._traffic_failed_signature=None;self._traffic_defer_until=None;self.traffic_cycles=[]
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
         if low:
@@ -52,6 +55,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if low or str(exc)!='idle robot has no protected charger route' or not self._clear_idle_blocker():raise
             self.runner.add_floor_provider(self._refresh_idle_energy)
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
+        self.traffic_waits=ReservationWaitTracker(self.clock.table,threshold=self.config.deadlock_wait)
+        self.traffic_waits.bind_runner(self.runner,self._recover_traffic_cycle)
     def _recovery_robot_order(self,positions,at):
         return self.robots
 
@@ -306,6 +311,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         budget=charge_wh+queue_wh+extra_reserve
         avoid=set().union(*(entry[0] for other,entry in self.protected.items() if other!=robot)) if self.protected else set()
         try:proposal,arrival,pickup,bound=self.tx.propose_outbound_trip(cargo.cargo_id,robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True,extra_blocked=avoid)
+        except ReservationConflict as exc:
+            if exc.holder is not None:self._candidate_conflicts[(robot,cargo.cargo_id)]=exc
+            return None
         except ValueError:return None
         # Other currently idle robots must be able to wait through this task
         # and still reach a charger while avoiding this entire reserved route.
@@ -418,7 +426,54 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def _additional_offers(self,world,at,free):
         return (),(),{}
 
+    def _clear_traffic_waits(self):
+        for edge in self.traffic_waits.edges():self.traffic_waits.clear(edge.waiter)
+        self._traffic_signature=None
+
+    def _track_traffic_intents(self,at,tasks):
+        ranks={task.id:(0 if task.wait_seconds>=300 else 1,
+            -task.wait_seconds if task.wait_seconds>=300 else 0,-task.priority,task.id) for task in tasks}
+        chosen=[];used_robots=set();used_tasks=set()
+        entries=sorted(self._candidate_conflicts.items(),key=lambda item:(ranks.get(item[0][1],(2,0,0,item[0][1])),item[0][0]))
+        for (robot,cid),conflict in entries:
+            if robot in used_robots or cid in used_tasks or cid not in ranks:continue
+            try:edge=edge_from_reservation_conflict(robot,conflict,since=at)
+            except ValueError:continue
+            chosen.append((robot,cid,conflict,edge));used_robots.add(robot);used_tasks.add(cid)
+        cycles=find_cycles(tuple(item[3] for item in chosen),now=at,threshold=0)
+        if not cycles:
+            self._clear_traffic_waits();self._traffic_failed_signature=None;self._traffic_defer_until=None;return
+        members={robot for cycle in cycles for robot in cycle}
+        selected=[item for item in chosen if item[0] in members and item[3].holder in members]
+        signature=tuple((r,cid,e.holder,e.holder_version,e.requester_version,e.cell) for r,cid,e,_ in selected)
+        if signature==self._traffic_failed_signature:
+            if self._traffic_defer_until is None or at<self._traffic_defer_until:return
+            self._traffic_failed_signature=None;self._traffic_defer_until=None
+        current={edge.waiter for edge in self.traffic_waits.edges()}
+        for robot in current-{item[0] for item in selected}:self.traffic_waits.clear(robot)
+        self._traffic_signature=signature
+        for robot,cid,conflict,_ in selected:self.traffic_waits.observe(robot,conflict,at=at,request_id=cid)
+
+    def _recover_traffic_cycle(self,world,at,runner,cycles):
+        flow=world.flow;signature=self._traffic_signature
+        future=[event.time for event in runner.engine._queue if event.time>at
+                and (event.version is None or runner.engine.versions.get(event.entity)==event.version)
+                and not (event.kind=="WORLD_ACTION" and isinstance(event.entity,str)
+                         and (event.entity.startswith("deadlock-wait:") or event.entity.startswith("fleet-energy:")))]
+        if future:
+            self._traffic_failed_signature=signature;self._traffic_defer_until=min(future)
+            self.traffic_cycles.append((at,cycles,"deferred until future event"));self._clear_traffic_waits();return
+        busy=runner.members or self.claims or flow.inbound_claims or flow.carriers or flow.busy_robots or self.charging_active or self.empty_holds or any(c.state=='AT_OUTBOUND' for c in flow.records.values())
+        if busy:
+            self.traffic_cycles.append((at,cycles,'deferred'));self._clear_traffic_waits();return
+        if self._clear_idle_blocker():
+            self.traffic_cycles.append((at,cycles,'safe yield scheduled'));self._traffic_failed_signature=None
+        else:
+            self.traffic_cycles.append((at,cycles,'bounded yield unavailable'));self._traffic_failed_signature=signature;self._traffic_defer_until=None
+        self._clear_traffic_waits()
+
     def _on_no_task_edges(self,world,at,runner):
+        self._track_traffic_intents(at,self._traffic_tasks)
         return False
 
     def _commit_additional_offer(self,world,at,runner,robot,cid,offer):
@@ -482,7 +537,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         while True:
             free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims and r not in flow.inbound_claims and r not in self.empty_holds)
             ready=[x for x in flow.records.values() if x.state=='STORED' and x.claimed_outbound_robot is None and x.pending_outbound_robot is None and at>=x.release_time]
-            if not free:break
+            if not free:
+                self._clear_traffic_waits();break
+            self._candidate_conflicts={}
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
             for cargo in ready:
                 score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
@@ -494,10 +551,11 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                         offers[(robot,cargo.cargo_id)]=offer
                         edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
             more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
-            tasks.extend(more_tasks);edges.extend(more_edges)
+            tasks.extend(more_tasks);edges.extend(more_edges);self._traffic_tasks=tuple(tasks)
             if not edges:
                 if self._on_no_task_edges(world,at,runner):continue
                 break
+            self._clear_traffic_waits();self._traffic_failed_signature=None;self._traffic_defer_until=None
             if c.assignment=='nearest':matching=fair_nearest(free,tuple(tasks),tuple(edges))
             else:matching=fair_hungarian(free,tuple(tasks),tuple(edges))
             scores={t.id:(t.wait_seconds,t.priority) for t in tasks}

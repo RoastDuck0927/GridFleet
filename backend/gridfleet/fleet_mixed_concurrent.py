@@ -7,6 +7,7 @@ complete M4 dispatch.
 from gridfleet.assignment import FeasibleEdge,WaitingTask
 from gridfleet.energy import energy_for
 from gridfleet.dstar import for_task
+from gridfleet.reservations import ReservationConflict
 from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
 from gridfleet.motion import Trajectory
 from gridfleet.motion_execution import MotionExecution
@@ -109,6 +110,9 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                 required=max(self.floors[other],c.energy_reserve*c.battery_capacity_wh+safe[0]+queue_wh)
                 if self.clock.meters[other].battery.remaining_wh<required+energy_for(c.idle_power,finish-at):return None
             return proposal,target,arrival,pickup,budget,set(protected),bound,direct
+        except ReservationConflict as exc:
+            if exc.holder is not None:self._candidate_conflicts[(robot,cargo.cargo_id)]=exc
+            return None
         except ValueError:
             return None
 
@@ -264,4 +268,4 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                 flow.reject_if_no_storage(cid,at)
                 runner.schedule_action(at,20,lambda current,when,shared:None)
                 return True
-        return False
+        return super()._on_no_task_edges(world,at,runner)

@@ -233,3 +233,58 @@ class EventDrivenWaitTrackerTests(unittest.TestCase):
         self.assertEqual(tracker.edges(),());self.assertEqual(world.table.get('b').trajectory.position_at(world.flow.time),(2.5,2.5))
         self.assertFalse(analytic_collision(world.table.get('a').trajectory,moves[0].trajectory,.475,.475))
         self.assertGreater(world.meters['a'].battery.remaining_wh,25);self.assertGreater(world.meters['b'].battery.remaining_wh,25)
+
+class AutomaticFleetTrafficCycleTests(unittest.TestCase):
+    def prepare(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.reservations import ReservationConflict
+        fixture=EventDrivenWaitTrackerTests();world,shared,tracker,reports,path=fixture.prepare()
+        tracker.clear('a');tracker.clear('b')
+        dispatcher=object.__new__(FleetInitialConcurrentDispatcher)
+        dispatcher.clock=world;dispatcher.runner=shared;dispatcher.config=world.meters['a'].config
+        dispatcher.robots=('a','b');dispatcher.floors={'a':25,'b':25};dispatcher.claims={};dispatcher.protected={}
+        dispatcher.charge_pending=set();dispatcher.charging_active=False;dispatcher.charge_runner=None
+        dispatcher.empty_holds={};dispatcher.loaded_holds={};dispatcher.recovery_active=False;dispatcher.paths={'a':[],'b':[]}
+        dispatcher.repositions=[];dispatcher._reposition_states=set();dispatcher._reposition_attempts=0
+        dispatcher.traffic_waits=tracker;dispatcher.traffic_cycles=[];dispatcher._traffic_signature=None;dispatcher._traffic_failed_signature=None;dispatcher._traffic_defer_until=None
+        tracker._callback=dispatcher._recover_traffic_cycle
+        with self.assertRaises(ReservationConflict) as a:world.table.propose_at_stop('a',path([(1,1),(1,2)]),0)
+        with self.assertRaises(ReservationConflict) as b:world.table.propose_at_stop('b',path([(1,2),(1,1)]),0)
+        dispatcher._candidate_conflicts={('a','ta'):a.exception,('b','tb'):b.exception}
+        return world,shared,tracker,dispatcher,path
+    def test_real_persistent_cycle_schedules_safe_fleet_yield(self):
+        from gridfleet.assignment import WaitingTask
+        from test_continuous_oracle import analytic_collision
+        world,shared,tracker,dispatcher,path=self.prepare()
+        dispatcher._track_traffic_intents(0,(WaitingTask('ta',1,0),WaitingTask('tb',1,0)))
+        shared.run()
+        self.assertEqual(dispatcher.traffic_cycles,[(10,(('a','b'),),'safe yield scheduled')])
+        self.assertEqual(len(dispatcher.repositions),1);self.assertEqual(tracker.edges(),())
+        robot=dispatcher.repositions[0][1];other='a' if robot=='b' else 'b'
+        self.assertFalse(analytic_collision(dispatcher.paths[robot][0],world.table.get(other).trajectory,.475,.475))
+        self.assertTrue(all(m.battery.remaining_wh>=25 for m in world.meters.values()))
+    def test_acyclic_real_conflict_does_not_create_deadlock_timer(self):
+        from gridfleet.assignment import WaitingTask
+        world,shared,tracker,dispatcher,path=self.prepare()
+        dispatcher._candidate_conflicts={key:value for key,value in dispatcher._candidate_conflicts.items() if key[0]=='a'}
+        dispatcher._track_traffic_intents(0,(WaitingTask('ta',1,0),))
+        self.assertEqual(tracker.edges(),());self.assertIsNone(shared.engine.next_time)
+
+    def test_future_event_defers_potential_cycle_recovery(self):
+        from gridfleet.assignment import WaitingTask
+        world,shared,tracker,dispatcher,path=self.prepare();seen=[]
+        dispatcher._track_traffic_intents(0,(WaitingTask("ta",1,0),WaitingTask("tb",1,0)))
+        shared.schedule_action(20,20,lambda current,at,runner:seen.append(at))
+        shared.run()
+        self.assertEqual(seen,[20]);self.assertEqual(dispatcher.repositions,[])
+        self.assertEqual(dispatcher.traffic_cycles,[(10,(("a","b"),),"deferred until future event")])
+    def test_unavailable_recovery_is_reported_once_without_forcing_motion(self):
+        from unittest.mock import patch
+        from gridfleet.assignment import WaitingTask
+        world,shared,tracker,dispatcher,path=self.prepare()
+        dispatcher._track_traffic_intents(0,(WaitingTask('ta',1,0),WaitingTask('tb',1,0)))
+        before={r:world.table.get(r) for r in ('a','b')}
+        with patch.object(dispatcher,'_clear_idle_blocker',return_value=False):shared.run()
+        self.assertEqual(dispatcher.traffic_cycles,[(10,(('a','b'),),'bounded yield unavailable')])
+        self.assertEqual(dispatcher.repositions,[]);self.assertEqual(tracker.edges(),())
+        self.assertEqual({r:world.table.get(r) for r in before},before)
