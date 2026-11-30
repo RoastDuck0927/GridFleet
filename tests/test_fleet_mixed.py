@@ -359,3 +359,57 @@ class MixedInboundPreemptionTests(unittest.TestCase):
         self.assertEqual(runner.run(),'COMPLETED');self.assertTrue(seen.get('held'))
         self.assertGreaterEqual(runner.crossdock_conversions[0][0],seen['stop']+3)
         self.assertIsNone(initial.flow.records['a'].stored_at)
+
+class MixedInboundApproachPreemptionTests(unittest.TestCase):
+    def test_empty_approach_cancel_preserves_fifo_head_and_reassigns(self):
+        for release in (0,1000):
+            with self.subTest(release=release):
+                work=Workload((Inbound('a',0,'in1'),),(Outbound('a',release,'out1'),),())
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+                runner=FleetMixedConcurrentDispatcher(initial);seen={}
+                def request(world,at,shared):
+                    robot=next(iter(runner.inbound_jobs));plan=world.table.get(robot);arrival=runner.inbound_jobs[robot][1]
+                    segment=next(s for s in plan.trajectory.segments if s.start_time<=at<s.end_time)
+                    self.assertLess(segment.end_time,arrival);self.assertGreater(abs(plan.trajectory.velocity_at(at)),0)
+                    seen.update(robot=robot,stop=segment.end_time,old_version=plan.version)
+                    runner.request_claim_preemption(robot,at)
+                    def inspect(current,when,execution):
+                        cargo=current.flow.records['a'];self.assertEqual(cargo.state,'AT_INBOUND')
+                        self.assertEqual(current.flow.inbound_active['in1'],'a');self.assertIsNone(cargo.reserved_cell)
+                        self.assertNotIn(robot,current.flow.inbound_claims);self.assertGreater(current.table.get(robot).version,seen['old_version'])
+                        seen['inspected']=True
+                    shared.schedule_action(segment.end_time,2,inspect)
+                runner.runner.schedule_action(.1,20,request);self.assertEqual(runner.run(),'COMPLETED')
+                self.assertTrue(seen.get('inspected'))
+                self.assertEqual(runner.cancelled_inbound_claims,[(seen['stop'],seen['robot'],'a')])
+                self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+                self.assertGreaterEqual(initial.flow.records['a'].departed_time,release)
+                self.assertEqual(initial.flow.records['a'].stored_at is None,release==0)
+                histories=[Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots]
+                self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+    def test_failed_inbound_cancel_keeps_claim_and_retries_at_pickup(self):
+        from unittest.mock import patch
+        from gridfleet.reservations import ReservationConflict
+        work=Workload((Inbound('a',0,'in1'),),(Outbound('a',1000,'out1'),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);seen={};original=runner.tx.cancel_inbound_claim
+        def guarded(cid,robot,at,**kwargs):
+            if at==seen['stop']:
+                seen['blocked']=True;raise ReservationConflict('injected unsafe stop')
+            return original(cid,robot,at,**kwargs)
+        def request(world,at,shared):
+            robot=next(iter(runner.inbound_jobs));plan=world.table.get(robot);arrival=runner.inbound_jobs[robot][1]
+            stop=next(s.end_time for s in plan.trajectory.segments if s.start_time<=at<s.end_time)
+            seen.update(robot=robot,stop=stop,arrival=arrival,version=plan.version,slot=world.flow.records['a'].reserved_cell)
+            runner.request_claim_preemption(robot,at)
+            def inspect(current,when,execution):
+                self.assertTrue(seen.get('blocked'));self.assertEqual(current.table.get(robot).version,seen['version'])
+                self.assertEqual(current.flow.inbound_claims[robot],'a');self.assertEqual(current.flow.reservations[seen['slot']],'a')
+                seen['inspected']=True
+            shared.schedule_action(stop,2,inspect)
+        runner.runner.schedule_action(.1,20,request)
+        with patch.object(runner.tx,'cancel_inbound_claim',side_effect=guarded):
+            self.assertEqual(runner.run(),'COMPLETED')
+        self.assertTrue(seen.get('inspected'))
+        self.assertEqual(runner.cancelled_inbound_claims[0],(seen['arrival'],seen['robot'],'a'))
+        self.assertEqual(initial.flow.records['a'].state,'DEPARTED')

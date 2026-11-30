@@ -18,6 +18,7 @@ from gridfleet.priority import task_priority
 class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
     def __init__(self,initialized):
         self.inbound_jobs={};self.inbound_assignments=[];self.crossdock_assignments=[];self.inbound_intervals=[]
+        self.inbound_preempt_pending=set();self.cancelled_inbound_claims=[]
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
         super().__init__(initialized,allow_inbound=True)
         self.runner.add_floor_provider(self._refresh_carrier_energy)
@@ -116,6 +117,53 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         except ValueError:
             return None
 
+    def request_claim_preemption(self,robot,at):
+        if robot not in self.inbound_jobs:
+            return super().request_claim_preemption(robot,at)
+        if (at!=self.clock.flow.time or at!=self.runner.engine.time or self.runner.engine.status not in ("RUNNING","PAUSED")
+                or robot not in self.runner.members or robot in self.inbound_preempt_pending):
+            raise ValueError("no interruptible inbound approach at this time")
+        cid,arrival,_,_,_=self.inbound_jobs[robot];plan=self.clock.table.get(robot)
+        if plan is None or self.clock.flow.inbound_claims.get(robot)!=cid:raise ValueError("inbound claim no longer matches approach")
+        self.inbound_preempt_pending.add(robot)
+        active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
+        stops=[segment.end_time for segment in plan.trajectory.segments if at<segment.end_time<arrival]
+        if not active and at<arrival and self.clock.meters[robot].state in ("WAIT","IDLE"):stops.insert(0,at)
+        for stop in stops:
+            self.runner.schedule_action(stop,20 if stop==at else 0,
+                lambda world,when,runner,r=robot,v=plan.version:self._cancel_inbound_approach(r,when,v,runner),entity=robot,version=plan.version)
+
+    def _cancel_inbound_approach(self,robot,at,version,runner):
+        from copy import deepcopy
+        if robot not in self.inbound_preempt_pending or robot not in self.inbound_jobs:return False
+        old=self.clock.table.get(robot)
+        if old is None or old.version!=version:return False
+        cid,arrival,_,_,_=self.inbound_jobs[robot];flow=self.clock.flow
+        original=deepcopy(flow.__dict__);job=self.inbound_jobs[robot];member=runner.members.pop(robot,None)
+        protected=self.protected.pop(robot,None)
+        try:
+            plan=self.tx.cancel_inbound_claim(cid,robot,at,expected_version=version)
+            del self.inbound_jobs[robot]
+            self._refresh_idle_energy(self.clock,at,runner)
+        except ValueError:
+            self.clock.table._plans[robot]=old;flow.__dict__.clear();flow.__dict__.update(original)
+            self.inbound_jobs[robot]=job
+            if member is not None:runner.members[robot]=member
+            if protected is not None:self.protected[robot]=protected
+            return False
+        except Exception:
+            self.clock.table._plans[robot]=old;flow.__dict__.clear();flow.__dict__.update(original)
+            self.inbound_jobs[robot]=job
+            if member is not None:runner.members[robot]=member
+            if protected is not None:self.protected[robot]=protected
+            raise
+        runner.engine.set_version(robot,plan.version);self.inbound_preempt_pending.remove(robot)
+        history=self.paths[robot][-1]
+        self.paths[robot][-1]=Trajectory(tuple(segment for segment in history.segments if segment.end_time<=at),history.initial,history.start_time)
+        self.inbound_intervals=[entry for entry in self.inbound_intervals if not (entry[0]==cid and entry[1]==robot and entry[3]==arrival)]
+        self.cancelled_inbound_claims.append((at,robot,cid))
+        return True
+
     def _attempt_carried_conversion(self,robot,cid,at,version,runner):
         from copy import deepcopy
         self.conversion_pending.pop(robot,None)
@@ -196,6 +244,9 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             cid,arrival,pickup,budget,direct=self.inbound_jobs[robot];cargo=flow.records[cid];plan=world.table.get(robot)
             if cargo.claimed_inbound_robot!=robot or plan is None:raise ValueError('inbound task lost its claim or reservation')
             if at<arrival:continue
+            if robot in self.inbound_preempt_pending:
+                if self._cancel_inbound_approach(robot,at,plan.version,runner):continue
+                self.inbound_preempt_pending.discard(robot)
             if not direct and at>=cargo.release_time:
                 self.tx.cancel_inbound_claim(cid,robot,at,expected_version=plan.version)
                 self.inbound_jobs.pop(robot);self.protected.pop(robot,None)
