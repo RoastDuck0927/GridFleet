@@ -241,3 +241,20 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         self.assertTrue(all(m.battery.remaining_wh>=config.energy_reserve*config.battery_capacity_wh for m in initial.clock.meters.values()))
         self.assertTrue(all(c.state=='DEPARTED' and c.departed_time>=c.release_time for c in initial.flow.records.values()))
         self.assertEqual(initial.flow.charging_robots,{});self.assertEqual(initial.flow.charging_requests,{})
+    def test_rejected_fifo_head_allows_next_released_cargo_to_crossdock(self):
+        from gridfleet.metrics import cargo_report
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':2,'cols':4,'cellSizeMeters':1,
+            'grid':['IAAO','CSXX'],
+            'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':3,'type':'OUTBOUND'},
+                          {'id':'charge','row':1,'col':0,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'in'),Inbound('b',0,'in')),
+                      (Outbound('i',100,'out'),Outbound('a',200,'out'),Outbound('b',0,'out')),('i',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),'COMPLETED')
+        self.assertEqual(initial.flow.records['a'].state,'REJECTED')
+        self.assertEqual(initial.flow.records['b'].state,'DEPARTED');self.assertIsNone(initial.flow.records['b'].stored_at)
+        admits=[event[2] for event in runner.workload_events.events if event[1]=='ADMIT'];self.assertEqual(admits,['a','b'])
+        report=cargo_report(initial.flow)
+        self.assertEqual((report.planned_outbound,report.completed_outbound,report.failed_outbound,report.completed_crossdock),(3,2,1,1))
+        self.assertGreaterEqual(initial.flow.records['i'].departed_time,100)
