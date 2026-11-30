@@ -1,5 +1,5 @@
 """Restricted single-robot dispatcher for mixed real inbound and initial stock."""
-from gridfleet.assignment import FeasibleEdge,Task,WaitingTask,fair_hungarian,nearest
+from gridfleet.assignment import FeasibleEdge,WaitingTask,fair_hungarian,fair_nearest
 from gridfleet.charging import ChargingCoordinator
 from gridfleet.dstar import for_task
 from gridfleet.energy import ChargingStation,charge_required,energy_for,trajectory_energy
@@ -99,7 +99,7 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
                 flow.reject_if_no_storage(no_storage[0],at)
                 self.runner.schedule_action(at,20,lambda world,time,runner:None)
             return None
-        if c.assignment=='nearest':selected=nearest((self.robot,),tuple(Task(t.id,t.priority) for t in tasks),tuple(edges))
+        if c.assignment=='nearest':selected=fair_nearest((self.robot,),tuple(tasks),tuple(edges))
         else:selected=fair_hungarian((self.robot,),tuple(tasks),tuple(edges))
         return None if not selected else (selected[0][1],candidates[selected[0][1]])
     def _dispatch(self,world,at,runner):

@@ -78,6 +78,24 @@ class WaitingTask:
     wait_seconds: float
 
 
+def fair_nearest(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
+                 edges: tuple[FeasibleEdge,...], *, aging_seconds: float = 300.0):
+    """Serve aged feasible tasks first, choosing their nearest available vehicle."""
+    if isinstance(aging_seconds,bool) or not isinstance(aging_seconds,(int,float)) or not isfinite(aging_seconds) or aging_seconds<=0:
+        raise ValueError("invalid aging threshold")
+    if any(isinstance(t.wait_seconds,bool) or not isinstance(t.wait_seconds,(int,float)) or not isfinite(t.wait_seconds) or t.wait_seconds<0 for t in tasks):
+        raise ValueError("invalid task wait")
+    costs=_validate(robots,tuple(Task(t.id,t.priority) for t in tasks),edges)
+    free=set(robots);assigned=[]
+    ordered=sorted(tasks,key=lambda t:(0 if t.wait_seconds>=aging_seconds else 1,
+        -t.wait_seconds if t.wait_seconds>=aging_seconds else 0,-t.priority,t.id))
+    for task in ordered:
+        choices=sorted((costs[(r,task.id)],r) for r in free if (r,task.id) in costs)
+        if choices:
+            _,robot=choices[0];free.remove(robot);assigned.append((robot,task.id))
+    return tuple(sorted(assigned))
+
+
 def fair_hungarian(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
                    edges: tuple[FeasibleEdge,...], *, aging_seconds: float = 300.0):
     """Maximum cardinality, then lexicographic task rank, then travel cost.

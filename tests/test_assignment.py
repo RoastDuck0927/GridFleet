@@ -88,3 +88,14 @@ class ReservationRetryTests(unittest.TestCase):
         from gridfleet.assignment import WaitingTask,dispatch_with_commit
         result=dispatch_with_commit(('r1','r2'),(WaitingTask('a',10,1),),(E('r1','a',1),),lambda r,t:False)
         self.assertEqual(result.assigned,());self.assertEqual(result.rejected_edges,(('r1','a'),))
+
+class FairNearestTests(unittest.TestCase):
+    def test_aged_task_precedes_new_high_priority_and_uses_nearest_feasible_robot(self):
+        from gridfleet.assignment import WaitingTask,fair_nearest
+        tasks=(WaitingTask('old',0,301),WaitingTask('new',10000,1))
+        edges=(E('r1','old',9),E('r2','old',3),E('r2','new',1))
+        self.assertEqual(fair_nearest(('r1','r2'),tasks,edges),(('r2','old'),))
+    def test_infeasible_aged_task_does_not_block_a_feasible_task(self):
+        from gridfleet.assignment import WaitingTask,fair_nearest
+        tasks=(WaitingTask('old',0,301),WaitingTask('new',100,1))
+        self.assertEqual(fair_nearest(('r',),tasks,(E('r','new',1),)),(('r','new'),))

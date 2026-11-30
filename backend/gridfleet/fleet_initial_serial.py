@@ -4,7 +4,7 @@ This is a safety-first integration step, not concurrent fleet dispatch. Idle
 vehicles are stationary obstacles. Automatic charging and relocation of idle
 blockers are deliberately not provided by this runner.
 """
-from gridfleet.assignment import FeasibleEdge,WaitingTask,Task,fair_hungarian,nearest
+from gridfleet.assignment import FeasibleEdge,WaitingTask,fair_hungarian,fair_nearest
 from gridfleet.dstar import for_task
 from gridfleet.energy import charge_required,energy_for,trajectory_energy
 from gridfleet.initialize import InitializedWorld
@@ -100,7 +100,7 @@ class FleetInitialSerialDispatcher:
                 if candidate is not None:
                     candidates[(robot,cid)]=candidate;edges.append(FeasibleEdge(robot,cid,candidate[1].end_time-at+self.config.drop_time))
         if not edges:return None
-        if self.config.assignment=='nearest':matching=nearest(self.robots,tuple(Task(t.id,t.priority) for t in tasks),tuple(edges))
+        if self.config.assignment=='nearest':matching=fair_nearest(self.robots,tuple(tasks),tuple(edges))
         else:matching=fair_hungarian(self.robots,tuple(tasks),tuple(edges))
         if not matching:return None
         scores={t.id:(t.wait_seconds,t.priority) for t in tasks}

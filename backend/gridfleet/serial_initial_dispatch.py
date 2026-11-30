@@ -1,5 +1,5 @@
 """Restricted one-robot dispatcher for multiple optimized initial pallets."""
-from gridfleet.assignment import FeasibleEdge,Task,WaitingTask,fair_hungarian,nearest
+from gridfleet.assignment import FeasibleEdge,WaitingTask,fair_hungarian,fair_nearest
 from gridfleet.charging import ChargingCoordinator
 from gridfleet.dstar import for_task
 from gridfleet.energy import ChargingStation,charge_required,energy_for,trajectory_energy
@@ -78,7 +78,7 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
             edges.append(FeasibleEdge(self.robot,cargo_id,move.end_time-at+self.config.drop_time))
         if not edges:return None
         if self.config.assignment=='nearest':
-            selected=nearest((self.robot,),tuple(Task(t.id,t.priority) for t in tasks),tuple(edges))
+            selected=fair_nearest((self.robot,),tuple(tasks),tuple(edges))
         else:selected=fair_hungarian((self.robot,),tuple(tasks),tuple(edges))
         return None if not selected else (selected[0][1],candidates[selected[0][1]])
 

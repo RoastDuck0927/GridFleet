@@ -4,7 +4,7 @@ Only initial inventory is supported. Charging runs between cargo batches.
 Bounded idle-vehicle repositioning can clear some blockers; conservative static
 protection can still report STALLED.
 """
-from gridfleet.assignment import FeasibleEdge,WaitingTask,Task,fair_hungarian,nearest
+from gridfleet.assignment import FeasibleEdge,WaitingTask,fair_hungarian,fair_nearest
 from gridfleet.dstar import for_task
 from gridfleet.energy import energy_for,trajectory_energy,charge_required
 from gridfleet.fleet_charging import FleetChargingRunner
@@ -318,7 +318,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                         offers[(robot,cargo.cargo_id)]=offer
                         edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
             if not edges:break
-            if c.assignment=='nearest':matching=nearest(free,tuple(Task(t.id,t.priority) for t in tasks),tuple(edges))
+            if c.assignment=='nearest':matching=fair_nearest(free,tuple(tasks),tuple(edges))
             else:matching=fair_hungarian(free,tuple(tasks),tuple(edges))
             scores={t.id:(t.wait_seconds,t.priority) for t in tasks}
             robot,cid=min(matching,key=lambda pair:(0 if scores[pair[1]][0]>=300 else 1,

@@ -1546,3 +1546,26 @@ class CandidateEnergyBoundTests(unittest.TestCase):
         between=old_task+charger+config.energy_reserve*config.battery_capacity_wh+energy_for(config.idle_power,config.lift_time)/2
         world.meters[dispatcher.robot].battery=Battery(config.battery_capacity_wh,between)
         self.assertIsNone(dispatcher._inbound_candidate(world,cargo,0))
+
+class NearestAgingIntegrationTests(unittest.TestCase):
+    def test_real_initial_tasks_apply_aging_before_nearest_assignment(self):
+        from gridfleet.priority import PriorityWeights
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import AlgorithmSettings,Scenario
+        from gridfleet.serial_initial_dispatch import SerialInitialDispatcher
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('z-old',0,'out1'),Outbound('a-new',300,'out2')),('z-old','a-new'))
+        weights=PriorityWeights(type=1,wait=0,queue=0,storage=0,unblock=0)
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,assignment='nearest'),AlgorithmSettings(priority_weights=weights)))
+        dispatcher=SerialInitialDispatcher(initial);world=initial.clock
+        world.advance(0,301,minimums=dispatcher.floors)
+        ready=world.flow.ready_outbound(301)
+        self.assertEqual({cid for cid,_ in ready},{'z-old','a-new'})
+        self.assertEqual(dispatcher._select(world,301,ready)[0],'z-old')
