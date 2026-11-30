@@ -621,3 +621,42 @@ class LoadedWaitTransactionTests(unittest.TestCase):
         with self.assertRaises(ReservationConflict):
             tx.delay_carried_route_at_stop('r',2,10,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertIs(table.get('r'),plan);self.assertEqual(flow.carriers,{'r':'a'})
+
+class InboundTripProposalTests(unittest.TestCase):
+    def prepare(self,release=100):
+        from gridfleet.workload import Inbound
+        conf=ScenarioConfig();work=Workload((Inbound('a',0,'in'),),(Outbound('a',release,'out'),),())
+        flow=CargoFlow(MAP,work,(),validate_temporal(MAP,()));flow.arrive('a',0);flow.admit('in',0)
+        table=ReservationTable(3,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=MAP)
+        table.commit('r',build_trajectory([(0,0)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock=WorldClock(flow,table,{'r':EnergyMeter(Battery(500,500),conf,robot_id='r')},InventoryTimeline(MAP))
+        return clock,WorldTransactions(clock)
+    def test_proposal_uses_optimizer_and_does_not_claim_or_reserve(self):
+        clock,tx=self.prepare();old=clock.table.get('r');expected=clock.flow._allocation(clock.flow.records['a'])
+        proposal,allocation,target,arrival,pickup,bound=tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(target,expected.cell);self.assertEqual(allocation,expected)
+        self.assertEqual(proposal.trajectory.position_at(proposal.trajectory.end_time),((target[0]+.5),(target[1]+.5)))
+        self.assertGreaterEqual(pickup,arrival+clock.meters['r'].config.lift_time);self.assertGreater(bound,0)
+        self.assertIs(clock.table.get('r'),old);self.assertEqual(clock.flow.reservations,{})
+        self.assertEqual(clock.flow.records['a'].state,'AT_INBOUND');self.assertEqual(clock.flow.carriers,{})
+    def test_unreachable_charger_or_blocked_route_cannot_create_claim(self):
+        clock,tx=self.prepare();old=clock.table.get('r');cell=clock.flow._allocation(clock.flow.records['a']).cell
+        with self.assertRaisesRegex(ValueError,'energy budget'):
+            tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=False)
+        with self.assertRaises(ValueError):
+            tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True,extra_blocked={cell})
+        self.assertIs(clock.table.get('r'),old);self.assertEqual(clock.flow.reservations,{})
+    def test_released_cargo_requires_crossdock_consideration(self):
+        clock,tx=self.prepare(release=0)
+        with self.assertRaisesRegex(ValueError,'cross-dock'):
+            tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.records['a'].state,'AT_INBOUND')
+    def test_other_vehicle_blocks_real_continuous_route_without_claim(self):
+        from gridfleet.reservations import ReservationConflict
+        clock,tx=self.prepare();old=clock.table.get('r')
+        clock.table.commit('other',build_trajectory([(1,1)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2))
+        clock.meters['other']=EnergyMeter(Battery(500,500),ScenarioConfig(),robot_id='other')
+        with self.assertRaises(ReservationConflict):
+            tx.propose_inbound_trip('a','r',0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertIs(clock.table.get('r'),old);self.assertEqual(clock.flow.reservations,{})
+        self.assertEqual(clock.flow.records['a'].state,'AT_INBOUND')
