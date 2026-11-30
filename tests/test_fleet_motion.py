@@ -1616,7 +1616,7 @@ class IntermediateStopPreemptionTests(unittest.TestCase):
         self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
 
 class ConcurrentLoadedWaitTests(unittest.TestCase):
-    def run_scenario(self,fail_guard=False,wait_at_lift=False,at_last=False):
+    def run_scenario(self,fail_guard=False,wait_at_lift=False,at_last=False,wait_at_drop=False,drop_wait=3):
         from contextlib import nullcontext
         from unittest.mock import patch
         from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
@@ -1635,6 +1635,26 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
         dispatcher=FleetInitialConcurrentDispatcher(initial);state={};original=dispatcher._refresh_idle_energy
         def observe(world,at,runner):
             if state:return
+            if wait_at_drop:
+                for cargo in world.flow.records.values():
+                    if cargo.pending_delivery_until is None:continue
+                    robot=cargo.robot;cid=cargo.cargo_id;plan=world.table.get(robot)
+                    state.update(robot=robot,cargo=cid,stop=cargo.pending_delivery_until,
+                                 version=plan.version,drop_start=at)
+                    def request(current,when,shared):
+                        self.assertEqual(current.flow.carriers[robot],cid)
+                        self.assertEqual(current.flow.records[cid].state,"CARRIED_OUTBOUND")
+                        self.assertEqual(current.meters[robot].state,"DROP")
+                        dispatcher.request_carried_wait(robot,when,drop_wait)
+                    def inspect(current,when,shared):
+                        self.assertNotIn(robot,current.flow.carriers)
+                        self.assertEqual(current.flow.records[cid].state,"AT_OUTBOUND")
+                        self.assertEqual(current.meters[robot].state,"WAIT")
+                        self.assertIn(robot,dispatcher.empty_holds);state["observed_wait"]=True
+                    runner.schedule_action(at+.1,20,request)
+                    if not fail_guard:runner.schedule_action(state["stop"]+1,20,inspect)
+                    return
+                return
             if wait_at_lift:
                 for robot,cid in sorted(world.flow.busy_robots.items()):
                     cargo=world.flow.records[cid];plan=world.table.get(robot)
@@ -1672,7 +1692,7 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
                         runner.schedule_action(chosen.end_time+1,20,inspect)
                     break
         def guard(world,at,runner):
-            if state and not state.get('guard_called') and at==state['stop'] and world.table.get(state['robot']).version>state['version']:
+            if state and not state.get('guard_called') and at==state['stop'] and (world.table.get(state['robot']).version>state['version'] or state['robot'] in dispatcher.empty_holds):
                 state['guard_called']=True
                 raise ValueError('injected idle energy guard failure')
             return original(world,at,runner)
@@ -1713,6 +1733,25 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
         initial,dispatcher,state=self.run_scenario(fail_guard=True,at_last=True)
         self.assertEqual(dispatcher.loaded_waits,[]);self.assertEqual(len(dispatcher.loaded_wait_rejections),1)
         self.assertEqual(dispatcher.loaded_holds,{})
+
+    def test_request_during_drop_waits_until_atomic_delivery_finishes(self):
+        initial,dispatcher,state=self.run_scenario(wait_at_drop=True)
+        self.assertEqual(dispatcher.post_drop_waits,[(state["stop"],state["robot"],3)])
+        self.assertTrue(state.get("observed_wait"));self.assertEqual(dispatcher.empty_holds,{})
+        self.assertAlmostEqual(state["stop"]-state["drop_start"],initial.scenario.config.drop_time)
+
+    def test_post_drop_wait_can_outlast_cargo_departure(self):
+        initial,dispatcher,state=self.run_scenario(wait_at_drop=True,drop_wait=60)
+        cargo=initial.flow.records[state["cargo"]]
+        self.assertLess(cargo.departed_time,state["stop"]+60)
+        self.assertGreaterEqual(initial.clock.flow.time,state["stop"]+60)
+        self.assertEqual(dispatcher.post_drop_waits,[(state["stop"],state["robot"],60)])
+        self.assertEqual(dispatcher.empty_holds,{})
+
+    def test_post_drop_guard_failure_keeps_delivery_and_releases_vehicle(self):
+        initial,dispatcher,state=self.run_scenario(wait_at_drop=True,fail_guard=True)
+        self.assertEqual(dispatcher.post_drop_waits,[]);self.assertEqual(dispatcher.empty_holds,{})
+        self.assertEqual(len(dispatcher.loaded_wait_rejections),1)
 
     def test_lift_wait_guard_failure_preserves_post_lift_execution(self):
         initial,dispatcher,state=self.run_scenario(fail_guard=True,wait_at_lift=True)

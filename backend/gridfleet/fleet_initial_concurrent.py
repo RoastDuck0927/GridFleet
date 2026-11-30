@@ -24,7 +24,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         super().__init__(initialized,allow_low_soc=bool(low))
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
         self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
-        self.loaded_wait_pending={};self.loaded_holds={};self.loaded_waits=[];self.loaded_wait_rejections=[]
+        self.loaded_wait_pending={};self.loaded_holds={};self.empty_holds={};self.loaded_waits=[];self.post_drop_waits=[];self.loaded_wait_rejections=[]
         self._reposition_states=set();self._reposition_attempts=0
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
@@ -155,8 +155,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def request_carried_wait(self,robot,at,duration):
         """Request a bounded wait at the next safe loaded stop.
 
-        Requests during an outbound lift take effect only after the atomic
-        lift completes. In-motion requests use the next intermediate stop.
+        Requests during lift or delivery drop take effect only after that
+        atomic operation completes. Moving carriers stop at the next stop.
         """
         from math import isfinite
         if (at!=self.clock.flow.time or at!=self.runner.engine.time or self.runner.engine.status not in ("RUNNING","PAUSED")
@@ -167,18 +167,50 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if plan is None or robot not in self.protected:raise ValueError("protected carrier task required")
         if isinstance(member,OperationExecution):
             cargo=flow.records[member.cargo_id]
-            if cargo.pending_outbound_robot!=robot or cargo.pending_outbound_version!=plan.version:
-                raise ValueError("only an in-progress outbound lift can defer this request")
-            stop=cargo.pending_outbound_until
+            if cargo.pending_outbound_robot==robot and cargo.pending_outbound_version==plan.version:
+                stop=cargo.pending_outbound_until;post_drop=False
+            elif cargo.robot==robot and cargo.pending_delivery_version==plan.version and cargo.pending_delivery_until is not None:
+                stop=cargo.pending_delivery_until;post_drop=True
+            else:raise ValueError("no protected outbound lift or delivery drop")
         elif isinstance(member,MotionExecution) and member.loaded and robot in flow.carriers:
             active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
             if len(active)!=1:
                 raise ValueError("request requires a currently moving carrier")
-            stop=active[0].end_time
-        else:raise ValueError("active protected carrier motion or lift required")
+            stop=active[0].end_time;post_drop=False
+        else:raise ValueError("active protected carrier motion or operation required")
         version=plan.version
         self.loaded_wait_pending[robot]=(version,stop,float(duration))
-        self.runner.schedule_action(stop,0,lambda world,when,runner,r=robot,v=version:self._apply_carried_wait(r,when,v,runner),entity=robot,version=version)
+        if post_drop:
+            self.runner.schedule_action(stop,0,lambda world,when,runner,r=robot,v=version,cid=member.cargo_id:self._apply_post_drop_wait(r,cid,when,v,runner),entity=robot,version=version)
+        else:
+            self.runner.schedule_action(stop,0,lambda world,when,runner,r=robot,v=version:self._apply_carried_wait(r,when,v,runner),entity=robot,version=version)
+    def _apply_post_drop_wait(self,robot,cid,at,version,runner):
+        pending=self.loaded_wait_pending.pop(robot,None);flow=self.clock.flow;plan=self.clock.table.get(robot)
+        if pending is None or pending[:2]!=(version,at):return
+        if plan is None or plan.version!=version or robot in runner.members or robot in flow.carriers or flow.records[cid].state!="AT_OUTBOUND":
+            raise ValueError("delivery drop did not finish before the deferred wait")
+        meter=self.clock.meters[robot];accounting=meter._accounting_snapshot();state=(meter.state,meter.state_since)
+        queue=list(runner.engine._queue);versions=dict(runner.engine.versions)
+        try:
+            cost=energy_for(self.config.idle_power,pending[2])
+            if not meter.battery.can_accept(cost,self.protected[robot][1],0,self.config.energy_reserve,charger_reachable=True):
+                raise ValueError("energy budget does not permit post-drop wait")
+            meter.transition("WAIT",at);self.empty_holds[robot]=(version,at+pending[2]);self._refresh_idle_energy(self.clock,at,runner)
+            def finish(world,when,shared,r=robot,v=version):
+                if self.empty_holds.get(r)!=(v,when) or world.table.get(r).version!=v or r in world.flow.carriers:
+                    raise ValueError("post-drop wait lost its stationary reservation")
+                del self.empty_holds[r];world.meters[r].transition("IDLE",when)
+            runner.schedule_action(at+pending[2],0,finish,entity=robot,version=version)
+        except ValueError as exc:
+            self.empty_holds.pop(robot,None);meter._restore_accounting(accounting);meter.state,meter.state_since=state
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            self.loaded_wait_rejections.append((at,robot,str(exc)));return
+        except Exception:
+            self.empty_holds.pop(robot,None);meter._restore_accounting(accounting);meter.state,meter.state_since=state
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            raise
+        self.post_drop_waits.append((at,robot,pending[2]))
+
     def _apply_carried_wait(self,robot,at,version,runner):
         pending=self.loaded_wait_pending.pop(robot,None)
         if pending is None or pending[:2]!=(version,at):return
@@ -301,14 +333,14 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     raise ValueError('charged idle robot cannot safely wait for the fleet')
                 floors[robot]=floor;continue
             if robot in runner.members or robot in self.claims or robot in world.flow.carriers or robot in world.flow.busy_robots or robot in world.flow.outbound_claims or robot in world.flow.charging_robots or robot in world.flow.charging_requests:continue
-            start=self._cell(robot,at);blocked=set();wait_until=at
+            start=self._cell(robot,at);blocked=set();wait_until=self.empty_holds.get(robot,(0,at))[1]
             for other in self.robots:
                 if other==robot:continue
                 plan=world.table.get(other);size=world.flow.map.cell_size_meters
                 endpoint=plan.trajectory.position_at(max(at,plan.trajectory.end_time))
                 blocked.add((int(endpoint[0]//size),int(endpoint[1]//size)))
-                if other in runner.members or other in self.claims or other in world.flow.carriers or other in world.flow.busy_robots:
-                    wait_until=max(wait_until,plan.trajectory.end_time+c.drop_time+world.flow.processing_time,self.loaded_holds.get(other,(0,at))[1]+c.drop_time+world.flow.processing_time)
+                if other in runner.members or other in self.claims or other in world.flow.carriers or other in world.flow.busy_robots or other in self.empty_holds:
+                    wait_until=max(wait_until,plan.trajectory.end_time+c.drop_time+world.flow.processing_time,self.loaded_holds.get(other,(0,at))[1]+c.drop_time+world.flow.processing_time,self.empty_holds.get(other,(0,at))[1])
             for cargo in world.flow.records.values():
                 if cargo.state=='AT_OUTBOUND':wait_until=max(wait_until,cargo.outbound_started+world.flow.processing_time)
             route=self._charger_route(robot,start,at,blocked)
@@ -357,7 +389,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             wait_until=at
             for other in self.robots:
                 if other!=robot and (other in runner.members or other in self.claims or other in world.flow.carriers or other in world.flow.busy_robots):
-                    wait_until=max(wait_until,world.table.get(other).trajectory.end_time+c.drop_time+world.flow.processing_time,self.loaded_holds.get(other,(0,at))[1]+c.drop_time+world.flow.processing_time)
+                    wait_until=max(wait_until,world.table.get(other).trajectory.end_time+c.drop_time+world.flow.processing_time,self.loaded_holds.get(other,(0,at))[1]+c.drop_time+world.flow.processing_time,self.empty_holds.get(other,(0,at))[1])
             for cargo in world.flow.records.values():
                 if cargo.state=='AT_OUTBOUND':wait_until=max(wait_until,cargo.outbound_started+world.flow.processing_time)
             wait_energy=energy_for(c.idle_power,max(0,wait_until-at))
@@ -418,7 +450,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if remaining and not self.charge_pending:self._watch_energy(world,at,runner)
         if self.charge_pending:
             # Drain committed cargo work before moving vehicles to a charger.
-            if runner.members or self.claims or flow.carriers or flow.busy_robots or any(item.state=='AT_OUTBOUND' for item in remaining):return
+            if runner.members or self.claims or flow.carriers or flow.busy_robots or self.empty_holds or any(item.state=='AT_OUTBOUND' for item in remaining):return
             self._expand_charging_set(at);self._clear_watches(runner)
             jobs=tuple(sorted(self.charge_pending));self.charging_active=True
             if self.charge_runner is None:self.charge_runner=FleetChargingRunner(world,jobs,runner=runner)
@@ -426,7 +458,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             return
         if not remaining:self._clear_watches(runner)
         while True:
-            free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims)
+            free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims and r not in self.empty_holds)
             ready=[x for x in flow.records.values() if x.state=='STORED' and x.claimed_outbound_robot is None and x.pending_outbound_robot is None and at>=x.release_time]
             if not free or not ready:break
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
