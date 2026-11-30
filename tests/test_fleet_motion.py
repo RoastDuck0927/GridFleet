@@ -1614,3 +1614,64 @@ class IntermediateStopPreemptionTests(unittest.TestCase):
         self.assertTrue(state.get('inspected'))
         self.assertEqual(dispatcher.cancelled_claims[0][0],state['arrival'])
         self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+
+class ConcurrentLoadedWaitTests(unittest.TestCase):
+    def run_scenario(self,fail_guard=False):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,
+            'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],
+            'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'in2','row':4,'col':0,'type':'INBOUND'},
+                          {'id':'out1','row':0,'col':6,'type':'OUTBOUND'},
+                          {'id':'out2','row':4,'col':6,'type':'OUTBOUND'},
+                          {'id':'ch','row':4,'col':3,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out1'),Outbound('b',0,'out2')),('a','b'))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=2,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);state={};original=dispatcher._refresh_idle_energy
+        def observe(world,at,runner):
+            if state:return
+            for robot in sorted(world.flow.carriers):
+                member=runner.members.get(robot);plan=world.table.get(robot)
+                segments=[s for s in plan.trajectory.segments if s.end_time>at]
+                if member is not None and getattr(member,'loaded',False) and len(segments)>1:
+                    state.update(robot=robot,cargo=world.flow.carriers[robot],stop=segments[0].end_time,
+                                 version=plan.version,old_end=plan.trajectory.end_time)
+                    runner.schedule_action(at+.1,20,lambda current,when,shared:dispatcher.request_carried_wait(robot,when,3))
+                    if not fail_guard:
+                        def inspect(current,when,shared):
+                            self.assertEqual(current.flow.carriers[robot],state["cargo"])
+                            self.assertEqual(current.table.get(robot).trajectory.position_at(when),segments[0].end)
+                            self.assertEqual(current.meters[robot].state,"WAIT")
+                            state["observed_wait"]=True
+                        runner.schedule_action(segments[0].end_time+1,20,inspect)
+                    break
+        def guard(world,at,runner):
+            if state and at==state['stop'] and world.table.get(state['robot']).version>state['version']:
+                raise ValueError('injected idle energy guard failure')
+            return original(world,at,runner)
+        dispatcher.runner.add_after_batch(observe)
+        with patch.object(dispatcher,'_refresh_idle_energy',side_effect=guard) if fail_guard else nullcontext():
+            self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(state);self.assertTrue(all(c.state=='DEPARTED' for c in initial.flow.records.values()))
+        return initial,dispatcher,state
+    def test_carrier_waits_and_completes_with_other_robot_without_collision(self):
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        initial,dispatcher,state=self.run_scenario()
+        self.assertEqual(dispatcher.loaded_waits,[(state['stop'],state['robot'],3)])
+        self.assertEqual(dispatcher.loaded_wait_rejections,[]);self.assertTrue(state.get("observed_wait"))
+        paths=dispatcher.paths[state['robot']];delayed=next(p for p in paths if p.start_time==state['stop'])
+        self.assertEqual(delayed.position_at(state['stop']),delayed.position_at(state['stop']+3))
+        histories=[Trajectory(tuple(s for path in dispatcher.paths[r] for s in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(initial.clock.meters[r].battery.remaining_wh>=25 for r in dispatcher.robots))
+    def test_failed_safety_recheck_preserves_original_loaded_route(self):
+        initial,dispatcher,state=self.run_scenario(fail_guard=True)
+        self.assertEqual(dispatcher.loaded_waits,[]);self.assertEqual(len(dispatcher.loaded_wait_rejections),1)
+        self.assertIn('injected idle energy guard failure',dispatcher.loaded_wait_rejections[0][2])
+        self.assertTrue(any(e.entity==state['robot'] and e.version==state['version'] and e.time>state['stop'] for e in dispatcher.runner.engine.processed))

@@ -24,6 +24,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         super().__init__(initialized,allow_low_soc=bool(low))
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
         self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
+        self.loaded_wait_pending={};self.loaded_waits=[];self.loaded_wait_rejections=[]
         self._reposition_states=set();self._reposition_attempts=0
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
@@ -151,6 +152,45 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.paths[robot][-1]=Trajectory(tuple(segment for segment in original.segments if segment.end_time<=at),original.initial,original.start_time)
         self.task_intervals=[entry for entry in self.task_intervals if not (entry[0]==cid and entry[1]==robot and entry[3]==arrival)]
         self.cancelled_claims.append((at,robot,cid))
+    def request_carried_wait(self,robot,at,duration):
+        """Request bounded waiting at the next intermediate loaded stop."""
+        from math import isfinite
+        if (at!=self.clock.flow.time or at!=self.runner.engine.time or self.runner.engine.status not in ("RUNNING","PAUSED")
+                or robot not in self.clock.flow.carriers or robot in self.loaded_wait_pending
+                or isinstance(duration,bool) or not isinstance(duration,(int,float)) or not isfinite(duration) or duration<=0):
+            raise ValueError("invalid loaded wait request")
+        member=self.runner.members.get(robot);plan=self.clock.table.get(robot)
+        if not isinstance(member,MotionExecution) or not member.loaded or plan is None or robot not in self.protected:
+            raise ValueError("active protected carrier motion required")
+        active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
+        if len(active)!=1 or active[0].end_time>=plan.trajectory.end_time:
+            raise ValueError("no intermediate stop remains on the current route")
+        stop=active[0].end_time;version=plan.version
+        self.loaded_wait_pending[robot]=(version,stop,float(duration))
+        self.runner.schedule_action(stop,0,lambda world,when,runner,r=robot,v=version:self._apply_carried_wait(r,when,v,runner),entity=robot,version=version)
+    def _apply_carried_wait(self,robot,at,version,runner):
+        pending=self.loaded_wait_pending.pop(robot,None)
+        if pending is None or pending[:2]!=(version,at):return
+        old=self.clock.table.get(robot);member=runner.members.get(robot)
+        if old is None or old.version!=version or not isinstance(member,MotionExecution):return
+        queue=list(runner.engine._queue);versions=dict(runner.engine.versions)
+        try:
+            plan=runner.delay_loaded_at_stop(self.tx,robot,at,pending[2],to_charger_wh=self.protected[robot][1],waiting_wh=0,charger_reachable=True)
+            self._refresh_idle_energy(self.clock,at,runner)
+        except ValueError as exc:
+            self.clock.table._plans[robot]=old;runner.members[robot]=member
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            self.loaded_wait_rejections.append((at,robot,str(exc)));return
+        except Exception:
+            self.clock.table._plans[robot]=old;runner.members[robot]=member
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            raise
+        original=self.paths[robot][-1]
+        self.paths[robot][-1]=Trajectory(tuple(segment for segment in original.segments if segment.end_time<=at),original.initial,original.start_time)
+        self.paths[robot].append(plan.trajectory)
+        self.task_intervals=[entry[:-1]+(plan.trajectory.end_time,) if entry[1]==robot and entry[-1]==old.trajectory.end_time else entry for entry in self.task_intervals]
+        self.loaded_waits.append((at,robot,pending[2]))
+
     def _position_cell(self,robot,at):
         p=self.clock.table.get(robot).trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
         return (int(p[0]//size),int(p[1]//size))
@@ -297,6 +337,10 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             runner.schedule_action(deadline,20,request,entity=key,version=version)
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
+        for robot,(version,_,_) in tuple(self.loaded_wait_pending.items()):
+            plan=world.table.get(robot)
+            if plan is None or plan.version!=version or robot not in flow.carriers:
+                del self.loaded_wait_pending[robot]
         if self.recovery_active:
             if runner.members:return
             self.recovery_active=False
