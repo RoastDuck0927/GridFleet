@@ -1802,3 +1802,40 @@ class TurningEmptyPreemptionTests(unittest.TestCase):
         self.assertEqual(dispatcher.cancelled_claims[0],(state['when'],state['robot'],'a'))
         self.assertLess(state['when'],state['arrival'])
         self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
+
+class MultipleStopPreemptionTests(unittest.TestCase):
+    def test_failed_first_stop_retries_at_next_safe_stop(self):
+        from unittest.mock import patch
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.reservations import ReservationConflict
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':7,'cols':9,'cellSizeMeters':1,
+            'grid':['IAAAAAAAO','AAASAAAAS','AAXAASAAS','ASAAAAAAS','AAXAAAAAA','AAAASAAAX','CAXXSAAXA'],
+            'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':8,'type':'OUTBOUND'},
+                          {'id':'ch','row':6,'col':0,'type':'CHARGING'}]})
+        work=Workload((),(Outbound('a',0,'out'),),('a',))
+        initial=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=1,seed=1)))
+        dispatcher=FleetInitialConcurrentDispatcher(initial);state={};original=dispatcher.tx.cancel_outbound_claim
+        def guarded(cid,robot,at,**kwargs):
+            if at==state['stops'][0]:
+                state['failed']=True;raise ReservationConflict('injected first stop conflict')
+            return original(cid,robot,at,**kwargs)
+        def request(world,at,runner):
+            robot=next(iter(dispatcher.claims));plan=world.table.get(robot);arrival=dispatcher.claims[robot][1]
+            state.update(robot=robot,version=plan.version,arrival=arrival,
+                         stops=[s.end_time for s in plan.trajectory.segments if at<s.end_time<arrival])
+            self.assertGreaterEqual(len(state['stops']),2);dispatcher.request_claim_preemption(robot,at)
+            def inspect(current,when,shared):
+                self.assertTrue(state.get('failed'));self.assertEqual(current.table.get(robot).version,state['version'])
+                self.assertEqual(current.flow.outbound_claims[robot],'a');state['inspected']=True
+            runner.schedule_action(state['stops'][0],2,inspect)
+        dispatcher.runner.schedule_action(.1,20,request)
+        with patch.object(dispatcher.tx,'cancel_outbound_claim',side_effect=guarded):
+            self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(state.get('inspected'))
+        self.assertEqual(dispatcher.cancelled_claims[0],(state['stops'][1],state['robot'],'a'))
+        self.assertLess(dispatcher.cancelled_claims[0][0],state['arrival'])
+        self.assertEqual(initial.flow.records['a'].state,'DEPARTED')

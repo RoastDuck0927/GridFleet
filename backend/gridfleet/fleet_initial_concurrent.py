@@ -103,7 +103,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         """Request cancellation at the next safe full stop.
 
         The current segment remains reserved until its full stop. If parking
-        or charging cannot be secured there, retain the original pickup route.
+        or charging cannot be secured there, retain the route and try later stops.
         No cargo operation or loaded task is interrupted.
         """
         if (at!=self.clock.flow.time or at!=self.runner.engine.time or self.runner.engine.status not in ('RUNNING','PAUSED')
@@ -114,13 +114,12 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.preempt_pending.add(robot)
         plan=self.clock.table.get(robot);arrival=self.claims[robot][1]
         active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
-        if active and active[0].end_time<arrival:
-            # WAIT at the segment end has priority 0 and was scheduled before
-            # this action; the following MOVE has priority 1.
-            self.runner.schedule_action(active[0].end_time,0,
-                lambda world,when,runner,r=robot,v=plan.version:self._preempt_at_intermediate_stop(r,when,v,runner),entity=robot,version=plan.version)
-        elif not active and at<arrival and self.clock.meters[robot].state in ("WAIT","IDLE"):
-            self.runner.schedule_action(at,20,
+        stops=[segment.end_time for segment in plan.trajectory.segments if at<segment.end_time<arrival]
+        if not active and at<arrival and self.clock.meters[robot].state in ("WAIT","IDLE"):stops.insert(0,at)
+        for stop in stops:
+            # Segment WAIT events precede these callbacks; later MOVE events
+            # have lower precedence. Versioning cancels all remaining attempts.
+            self.runner.schedule_action(stop,20 if stop==at else 0,
                 lambda world,when,runner,r=robot,v=plan.version:self._preempt_at_intermediate_stop(r,when,v,runner),entity=robot,version=plan.version)
     def _preempt_at_intermediate_stop(self,robot,at,version,runner):
         """Cancel only after proving a stationary reservation and charger safety."""
