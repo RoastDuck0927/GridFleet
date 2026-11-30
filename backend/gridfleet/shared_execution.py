@@ -90,13 +90,16 @@ class SharedExecution:
         if finish<old.trajectory.end_time:
             raise ValueError("partial motion execution cannot be delayed")
         saved_queue=list(self.engine._queue);saved_versions=dict(self.engine.versions)
+        meter=self.clock.meters[robot];saved_accounting=meter._accounting_snapshot();saved_state=(meter.state,meter.state_since)
         try:
             plan=tx.delay_carried_route_at_stop(robot,at,delay,to_charger_wh=to_charger_wh,
                 waiting_wh=waiting_wh,charger_reachable=charger_reachable)
             replacement=MotionExecution(self.clock,robot,minimums=self.minimums)
             del self.members[robot];self._add(replacement)
+            meter.transition("WAIT",at)
             return plan
         except Exception:
+            meter._restore_accounting(saved_accounting);meter.state,meter.state_since=saved_state
             if old is not None:self.clock.table._plans[robot]=old
             self.engine._queue[:]=saved_queue;self.engine.versions.clear();self.engine.versions.update(saved_versions)
             self.members[robot]=member

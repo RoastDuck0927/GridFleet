@@ -1616,7 +1616,7 @@ class IntermediateStopPreemptionTests(unittest.TestCase):
         self.assertEqual(initial.flow.records['a'].state,'DEPARTED')
 
 class ConcurrentLoadedWaitTests(unittest.TestCase):
-    def run_scenario(self,fail_guard=False):
+    def run_scenario(self,fail_guard=False,wait_at_lift=False):
         from contextlib import nullcontext
         from unittest.mock import patch
         from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
@@ -1635,6 +1635,26 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
         dispatcher=FleetInitialConcurrentDispatcher(initial);state={};original=dispatcher._refresh_idle_energy
         def observe(world,at,runner):
             if state:return
+            if wait_at_lift:
+                for robot,cid in sorted(world.flow.busy_robots.items()):
+                    cargo=world.flow.records[cid];plan=world.table.get(robot)
+                    if cargo.pending_outbound_robot!=robot:continue
+                    state.update(robot=robot,cargo=cid,stop=cargo.pending_outbound_until,
+                                 version=plan.version,old_end=plan.trajectory.end_time,lift_start=at)
+                    def request(current,when,shared):
+                        self.assertIn(robot,current.flow.busy_robots)
+                        self.assertNotIn(robot,current.flow.carriers)
+                        self.assertIn(cid,current.flow.inventory.values())
+                        dispatcher.request_carried_wait(robot,when,3)
+                    def inspect(current,when,shared):
+                        self.assertEqual(current.flow.carriers[robot],cid)
+                        self.assertEqual(current.table.get(robot).trajectory.position_at(when),plan.trajectory.position_at(state["stop"]))
+                        self.assertEqual(current.meters[robot].state,"WAIT")
+                        state["observed_wait"]=True
+                    runner.schedule_action(at+.1,20,request)
+                    if not fail_guard:runner.schedule_action(state["stop"]+1,20,inspect)
+                    return
+                return
             for robot in sorted(world.flow.carriers):
                 member=runner.members.get(robot);plan=world.table.get(robot)
                 segments=[s for s in plan.trajectory.segments if s.end_time>at]
@@ -1670,6 +1690,17 @@ class ConcurrentLoadedWaitTests(unittest.TestCase):
         histories=[Trajectory(tuple(s for path in dispatcher.paths[r] for s in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
         self.assertTrue(all(initial.clock.meters[r].battery.remaining_wh>=25 for r in dispatcher.robots))
+    def test_request_during_lift_waits_for_atomic_completion(self):
+        initial,dispatcher,state=self.run_scenario(wait_at_lift=True)
+        self.assertEqual(dispatcher.loaded_waits,[(state["stop"],state["robot"],3)])
+        self.assertTrue(state.get("observed_wait"))
+        self.assertAlmostEqual(state["stop"]-state["lift_start"],initial.scenario.config.lift_time)
+
+    def test_lift_wait_guard_failure_preserves_post_lift_execution(self):
+        initial,dispatcher,state=self.run_scenario(fail_guard=True,wait_at_lift=True)
+        self.assertEqual(dispatcher.loaded_waits,[]);self.assertEqual(len(dispatcher.loaded_wait_rejections),1)
+        self.assertTrue(any(e.entity==state["robot"] and e.version==state["version"] and e.time>state["stop"] for e in dispatcher.runner.engine.processed))
+
     def test_failed_safety_recheck_preserves_original_loaded_route(self):
         initial,dispatcher,state=self.run_scenario(fail_guard=True)
         self.assertEqual(dispatcher.loaded_waits,[]);self.assertEqual(len(dispatcher.loaded_wait_rejections),1)
