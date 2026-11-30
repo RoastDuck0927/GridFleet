@@ -1472,3 +1472,21 @@ class ZeroDurationResourceReportTests(unittest.TestCase):
             self.assertEqual(item.observed_seconds,0)
             self.assertIsNone(item.productive_utilization);self.assertIsNone(item.empty_motion_fraction)
             self.assertIsNone(item.waiting_fraction);self.assertIsNone(item.charging_fraction)
+
+class MixedInboundFutureReleaseTests(unittest.TestCase):
+    def test_inbound_waits_for_release_when_storage_task_energy_is_infeasible(self):
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.serial_mixed_dispatch import SerialMixedDispatcher
+        from gridfleet.workload import Inbound,Outbound
+        warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':3,'cols':7,'cellSizeMeters':1,
+            'grid':['IOXXXXX','AAAAAAC','XXXXXSS'],
+            'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},
+                          {'id':'out','row':0,'col':1,'type':'OUTBOUND'},
+                          {'id':'ch','row':1,'col':6,'type':'CHARGING'}]})
+        work=Workload((Inbound('a',0,'in'),),(Outbound('a',20,'out'),),())
+        config=ScenarioConfig(robot_count=1,seed=1,battery_capacity_wh=100,initial_soc=.95,loaded_power=40000)
+        initial=initialize(Scenario.create(warehouse,work,config));dispatcher=SerialMixedDispatcher(initial)
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        cargo=initial.flow.records['a'];self.assertEqual(cargo.state,'DEPARTED')
+        self.assertGreaterEqual(cargo.outbound_started,20);self.assertIsNone(cargo.stored_at)

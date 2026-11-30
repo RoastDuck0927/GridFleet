@@ -138,6 +138,9 @@ class SerialMixedDispatcher(SerialInitialDispatcher):
             key=tuple(sorted((item.cargo_id,item.state,item.reserved_cell,item.cell) for item in flow.records.values()))
             if self._energy_retry_key!=key and meter.battery.soc<c.charge_target-1e-9:
                 self._energy_retry_key=key;self._start_charge(world,at,runner);return
+            future_inbound=[(item.release_time,item.cargo_id,'AT_INBOUND') for item in flow.records.values() if item.state=='AT_INBOUND' and item.release_time>at]
+            if future_inbound:
+                deadline,self.cargo_id,state=min(future_inbound);self._schedule_wait_charge(at,deadline,state);return
             raise ValueError('no pending mixed task has a safe route and energy budget')
         self._energy_retry_key=None
         cid,candidate=selected;self.cargo_id=cid;cargo=flow.records[cid]
