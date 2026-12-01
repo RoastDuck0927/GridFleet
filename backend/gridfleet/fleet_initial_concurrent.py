@@ -301,8 +301,19 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if station.type!='CHARGING':continue
             goal=(station.row,station.col)
             allowed=frozenset(f.id for f in self.clock.flow.map.facilities if (f.row,f.col) in (start,goal))
-            planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(self.clock.flow.inventory),allowed_facilities=allowed)
-            planner.update_blocked(add=blocked);path=planner.path()
+            # Only the static empty-vehicle spatial path is cached. Actual
+            # time-dependent coverage, energy and reservation checks below are
+            # always recomputed; blocked cells are part of the cache key.
+            from collections import OrderedDict
+            cache=getattr(self,"_charge_path_cache",None)
+            if cache is None:self._charge_path_cache=cache=OrderedDict()
+            key=(self.clock.flow.map,start,goal,frozenset(blocked))
+            if key in cache:
+                path=cache[key];cache.move_to_end(key)
+            else:
+                planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
+                planner.update_blocked(add=blocked);path=planner.path();cache[key]=path
+                if len(cache)>256:cache.popitem(last=False)
             if path is None:continue
             tr=self._build(path,at);wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power)
             try:
