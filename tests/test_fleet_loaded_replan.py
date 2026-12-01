@@ -145,3 +145,15 @@ class FleetLoadedReplanTests(unittest.TestCase):
         self.assertIsNone(initial.flow.records["a"].stored_at);self.assertGreaterEqual(initial.flow.records["a"].departed_time,12)
         histories=[Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475));initial.flow.validate()
+
+    def test_inbound_waits_update_loaded_interval(self):
+        from test_fleet_mixed import MixedInboundPreemptionTests
+        helper=MixedInboundPreemptionTests()
+        for phase in ("lift","destination"):
+            with self.subTest(phase=phase):
+                fleet,seen=helper.run_case(phase)
+                if phase=="lift":
+                    path=next(path for path in fleet.paths[seen["robot"]] if path.start_time==seen["stop"])
+                    expected=path.end_time
+                else:expected=seen["stop"]+3
+                self.assertEqual(fleet.inbound_intervals[0][-1],expected)
