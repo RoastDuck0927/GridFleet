@@ -780,3 +780,32 @@ class AutomaticStorageRetargetTests(unittest.TestCase):
         self.assertEqual(fleet.auto_storage_retarget_attempts,{})
         self.assertEqual(initial.flow.carriers[cargo.robot],"a");self.assertEqual(initial.flow.reservations[cargo.reserved_cell],"a")
         initial.flow.validate()
+
+class RetargetConcurrentArrivalTests(unittest.TestCase):
+    def test_new_inbound_arrives_during_real_retarget_motion(self):
+        from test_fleet_motion import independent_loaded_pallet_collision
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",23,"in2")),(Outbound("a",1000,"out1"),Outbound("b",1001,"out2")),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        fleet=FleetMixedConcurrentDispatcher(initial);seen={}
+        def observe(world,at,shared):
+            cargo=world.flow.records["a"]
+            if cargo.state!="CARRIED_INBOUND" or cargo.robot not in shared.members or seen:return
+            robot=cargo.robot;end=world.table.get(robot).trajectory.end_time;seen["scheduled"]=end
+            def retarget(current,when,execution):
+                new=fleet.request_inbound_retarget(robot,when)
+                seen.update(robot=robot,start=when,end=current.table.get(robot).trajectory.end_time,cell=new)
+            shared.schedule_action(end,10,retarget)
+        fleet.runner.add_after_batch(observe);self.assertEqual(fleet.run(),"COMPLETED")
+        self.assertLess(seen["start"],23);self.assertLess(23,seen["end"])
+        self.assertTrue(any(at==23 and r!=seen["robot"] and cid=="b" for at,r,cid,_ in fleet.inbound_assignments))
+        self.assertEqual(next(p.cell for p in initial.inventory_timeline.intervals if p.cargo_id=="a"),seen["cell"])
+        histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
+        self.assertFalse(analytic_collision(histories[fleet.robots[0]],histories[fleet.robots[1]],.475,.475))
+        loaded=[(cid,r,pickup,end) for cid,r,_,_,pickup,end in fleet.inbound_intervals+fleet.task_intervals]
+        loaded.extend((cid,r,at,end) for at,r,cid,end in fleet.crossdock_conversions)
+        for cid,r,start,end in loaded:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:self.assertFalse(independent_loaded_pallet_collision(histories[r],pallet.cell,max(start,pallet.start),min(end,pallet.end)))
+        self.assertTrue(all(c.state=="DEPARTED" and c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+        initial.flow.validate()
