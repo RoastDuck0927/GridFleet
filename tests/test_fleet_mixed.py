@@ -844,3 +844,22 @@ class RetargetConcurrentArrivalTests(unittest.TestCase):
             results.append((fleet.storage_retargets,fleet.inbound_assignments,fleet.assignments,fleet.paths,events,energy,
                             tuple(initial.inventory_timeline.intervals),tuple(initial.flow.records.values())))
         self.assertEqual(results[0],results[1])
+
+class MixedRectangularVehicleTests(unittest.TestCase):
+    def test_loaded_footprint_does_not_rotate_across_both_axes(self):
+        work=Workload((Inbound("a",0,"in1"),),(Outbound("i",0,"out1"),Outbound("a",200,"out2")),("i",))
+        config=ScenarioConfig(robot_count=2,seed=1,robot_length=.6,robot_width=.8,pallet_length=.75,pallet_width=.85)
+        initial=initialize(Scenario.create(MAP,work,config));fleet=FleetMixedConcurrentDispatcher(initial);observed=[]
+        def observe(world,at,shared):
+            for robot,cid in world.flow.carriers.items():
+                plan=world.table.get(robot)
+                axes={0 if s.start[0]!=s.end[0] else 1 for s in plan.trajectory.segments}
+                observed.append((plan.half_row,plan.half_col,axes))
+        fleet.runner.add_after_batch(observe);self.assertEqual(fleet.run(),"COMPLETED")
+        self.assertTrue(observed);self.assertEqual(set.union(*(axes for _,_,axes in observed)),{0,1})
+        self.assertTrue(all(abs(row-.425)<1e-12 and abs(col-.475)<1e-12 for row,col,_ in observed))
+        histories=[Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(c.state=="DEPARTED" and c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        self.assertTrue(all(m.battery.remaining_wh>=config.energy_reserve*config.battery_capacity_wh for m in initial.clock.meters.values()))
+        initial.flow.validate()
