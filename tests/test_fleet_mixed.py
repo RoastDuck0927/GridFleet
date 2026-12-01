@@ -564,3 +564,19 @@ class EmptyMixedWorkloadTests(unittest.TestCase):
                     self.assertAlmostEqual(after-before,config.charging_power*(end-start)/3600,places=7)
                 self.assertTrue(all(m.battery.remaining_wh>=config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
                 initial.flow.validate()
+
+class MixedChargingSafetyTests(unittest.TestCase):
+    def test_insufficient_queue_wait_budget_fails_before_draining_battery(self):
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",5,"in2")),
+            (Outbound("i",0,"out1"),Outbound("j",30,"out2"),Outbound("a",80,"out1"),Outbound("b",90,"out2")),("i","j"))
+        config=ScenarioConfig(robot_count=3,seed=1,initial_soc=.19,idle_power=50)
+        initial=initialize(Scenario.create(MAP,work,config));fleet=FleetMixedConcurrentDispatcher(initial)
+        before={r:m.battery.remaining_wh for r,m in initial.clock.meters.items()}
+        with self.assertRaisesRegex(ValueError,"no charger safely reachable with conservative waiting energy"):
+            fleet.run()
+        self.assertEqual(fleet.runner.engine.status,"FAILED")
+        self.assertIn("no charger safely reachable",fleet.runner.engine.failure)
+        self.assertEqual(initial.flow.time,0);self.assertEqual(fleet.charge_runner.sessions,[])
+        self.assertEqual({r:m.battery.remaining_wh for r,m in initial.clock.meters.items()},before)
+        self.assertTrue(all(wh>=config.energy_reserve*config.battery_capacity_wh for wh in before.values()))
+        self.assertEqual(set(initial.flow.inventory.values()),{"i","j"});initial.flow.validate()
