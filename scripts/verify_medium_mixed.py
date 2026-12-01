@@ -24,7 +24,7 @@ inbound=tuple(Inbound(chr(97+i),20*i,"in1" if i%2==0 else "in2") for i in range(
 outbound=tuple(Outbound(chr(105+i),40*i,"out1" if i%2==0 else "out2") for i in range(4))+tuple(
     Outbound(chr(97+i),120+20*i,"out1" if i%2==0 else "out2") for i in range(4))
 work=Workload(inbound,outbound,("i","j","k","l"));results=[]
-for count in (4,6,8):
+for count in (4,6,8,10,12,16):
     world=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=count,seed=1)))
     fleet=FleetMixedConcurrentDispatcher(world);status=fleet.run();world.flow.validate();report=cargo_report(world.flow)
     histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
@@ -37,7 +37,7 @@ for count in (4,6,8):
     energy=sum(m.battery.remaining_wh<m.config.energy_reserve*m.battery.capacity_wh for m in world.clock.meters.values())
     conservation=int(report.planned_outbound!=8 or report.completed_outbound+report.failed_outbound+report.unfinished_outbound!=8)
     result={"robots":count,"seed":1,"status":status,"logical_seconds":world.flow.time,"completed_outbound":report.completed_outbound,
-            "robot_collisions":collisions,"pallet_conflicts":pallets,"early_departures":early,"energy_violations":energy,"accounting_violations":conservation}
+            "robot_collisions":collisions,"pallet_conflicts":pallets,"early_departures":early,"energy_violations":energy,"accounting_violations":conservation,"reason":fleet.runner.engine.failure}
     results.append(result);print(json.dumps(result),flush=True)
     if collisions or pallets or early or energy or conservation:raise SystemExit(1)
 print(json.dumps({"samples":len(results),"completed":sum(r["status"]=="COMPLETED" for r in results),"stalled":sum(r["status"]=="STALLED" for r in results)}))
