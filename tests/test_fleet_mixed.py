@@ -620,3 +620,20 @@ class MixedAssignmentStrategyTests(unittest.TestCase):
                 self.assertTrue(all(c.state=="DEPARTED" and c.departed_time>=c.release_time for c in initial.flow.records.values()))
                 self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
                 initial.flow.validate()
+
+class MixedPerPortQueueTests(unittest.TestCase):
+    def test_per_port_capacities_and_fifo_preserve_rejection_denominator(self):
+        from gridfleet.metrics import cargo_report
+        inbound=tuple(Inbound(cid,0,port) for cid,port in (("a","in1"),("b","in2"),("c","in1"),("d","in2")))
+        outbound=tuple(Outbound(cid,80,"out1" if i%2==0 else "out2") for i,cid in enumerate(("a","b","c","d")))
+        config=ScenarioConfig(robot_count=2,seed=1,inbound_queue_capacity=None,inbound_queue_capacities=(("in1",0),("in2",1)))
+        initial=initialize(Scenario.create(MAP,Workload(inbound,outbound,()),config));fleet=FleetMixedConcurrentDispatcher(initial)
+        self.assertEqual(fleet.run(),"COMPLETED")
+        self.assertEqual([cid for _,kind,cid in fleet.workload_events.events if kind=="ADMIT"], ["a","b","d"])
+        self.assertEqual(initial.flow.records["c"].reason,"inbound queue capacity exceeded")
+        report=cargo_report(initial.flow)
+        self.assertEqual((report.planned_inbound,report.rejected_inbound,report.planned_outbound,report.completed_outbound,report.failed_outbound),(4,1,4,3,1))
+        histories=[Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        initial.flow.validate()
