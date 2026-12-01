@@ -530,3 +530,16 @@ class MixedClearanceOrderingTests(unittest.TestCase):
                 self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
                 self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
                 initial.flow.validate()
+
+class MixedZeroDurationTests(unittest.TestCase):
+    def test_zero_duration_operations_and_zero_idle_power_run_safely(self):
+        work=Workload((Inbound("a",0,"in1"),),(Outbound("i",0,"out1"),Outbound("a",50,"out2")),("i",))
+        for options in ({"lift_time":0,"drop_time":0,"outbound_processing_time":0,"direction_change_time":0},{"idle_power":0}):
+            with self.subTest(options=options):
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1,**options)))
+                fleet=FleetMixedConcurrentDispatcher(initial);self.assertEqual(fleet.run(),"COMPLETED")
+                histories=[Trajectory(tuple(s for path in fleet.paths[robot] for s in path.segments),fleet.initial_positions[robot],0) for robot in fleet.robots]
+                self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+                self.assertTrue(all(c.state=="DEPARTED" and c.departed_time>=c.release_time for c in initial.flow.records.values()))
+                self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+                initial.flow.validate()
