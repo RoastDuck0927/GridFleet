@@ -20,8 +20,50 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.inbound_jobs={};self.inbound_assignments=[];self.crossdock_assignments=[];self.inbound_intervals=[]
         self.inbound_preempt_pending=set();self.cancelled_inbound_claims=[]
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
+        self.storage_retargets=[]
         super().__init__(initialized,allow_inbound=True)
         self.runner.add_floor_provider(self._refresh_carrier_energy)
+
+    def request_inbound_retarget(self,robot,at):
+        """Optimize a carried pallet destination at a fully stopped, idle fleet."""
+        from copy import deepcopy
+        from gridfleet.energy import trajectory_energy
+        world=self.clock;runner=self.runner;flow=world.flow;c=self.config
+        if (runner.engine.status not in ("RUNNING","PAUSED") or at!=runner.engine.time or at!=flow.time
+                or robot not in flow.carriers or runner.members or self.claims or self.inbound_jobs
+                or flow.busy_robots or self.charge_pending or self.charging_active or self.empty_holds
+                or self.loaded_holds or self.loaded_wait_pending or self.loaded_waiting
+                or any(r!=robot for r in flow.carriers)):
+            raise ValueError("retarget requires a stopped inbound carrier and otherwise idle fleet")
+        cid=flow.carriers[robot];cargo=flow.records[cid];old=world.table.get(robot)
+        if cargo.state!="CARRIED_INBOUND" or cargo.pending_drop_until is not None or old is None:
+            raise ValueError("retarget requires an unstored inbound pallet")
+        original_cell=cargo.reserved_cell;old_flow=deepcopy(flow.__dict__);old_protected=self.protected.get(robot)
+        queue=list(runner.engine._queue);versions=dict(runner.engine.versions)
+        try:
+            choice,plan,_,_=self.tx.search_and_retarget_inbound(cid,robot,at,waiting_wh=0)
+            charge=self._charger_route(robot,choice.cell,plan.trajectory.end_time,self._other_occupied(robot,at))
+            if charge is None:raise ValueError("retarget cannot protect a charger route")
+            queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
+            budget=charge[0]+queue_wh+max(0,c.charge_low-c.energy_reserve)*c.battery_capacity_wh
+            travel=trajectory_energy(plan.trajectory,move_power_w=c.loaded_power,idle_power_w=c.idle_power,
+                operation_power_w=c.lift_drop_power,operation_seconds=c.drop_time)
+            if not world.meters[robot].battery.can_accept(travel,budget,0,c.energy_reserve,charger_reachable=True):
+                raise ValueError("retarget cannot preserve the fleet charger budget")
+            self.protected[robot]=(set(charge[3]),budget)
+            runner.add(MotionExecution(world,robot,minimums=runner.minimums))
+            self._refresh_idle_energy(world,at,runner)
+        except Exception:
+            world.table._plans[robot]=old;flow.__dict__.clear();flow.__dict__.update(old_flow)
+            runner.members.pop(robot,None);runner.engine._queue[:]=queue
+            runner.engine.versions.clear();runner.engine.versions.update(versions)
+            if old_protected is None:self.protected.pop(robot,None)
+            else:self.protected[robot]=old_protected
+            raise
+        self.paths[robot].append(plan.trajectory)
+        self.inbound_intervals.append((cid,robot,at,at,at,plan.trajectory.end_time))
+        self.storage_retargets.append((at,robot,cid,original_cell,choice.cell,charge[1]))
+        return choice.cell
 
     def _recovery_robot_order(self,positions,at):
         flow=self.clock.flow;targets=[]

@@ -637,3 +637,50 @@ class MixedPerPortQueueTests(unittest.TestCase):
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
         self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
         initial.flow.validate()
+
+class MixedStorageRetargetTests(unittest.TestCase):
+    def test_real_optimized_retarget_and_atomic_failure_rollback(self):
+        from unittest.mock import patch
+        from test_fleet_motion import independent_loaded_pallet_collision
+        work=Workload((Inbound("a",0,"in1"),),(Outbound("a",1000,"out1"),),())
+        for fail in (False,True):
+            with self.subTest(fail=fail):
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+                fleet=FleetMixedConcurrentDispatcher(initial);seen={}
+                def observe(world,at,shared):
+                    cargo=world.flow.records["a"]
+                    if cargo.state!="CARRIED_INBOUND" or cargo.robot not in shared.members or seen:return
+                    robot=cargo.robot;end=world.table.get(robot).trajectory.end_time;seen["scheduled"]=end
+                    with self.assertRaisesRegex(ValueError,"stopped inbound carrier"):
+                        fleet.request_inbound_retarget(robot,at)
+                    def request(current,when,execution):
+                        item=current.flow.records["a"];old=item.reserved_cell;old_plan=current.table.get(robot)
+                        energy=current.meters[robot].battery.remaining_wh;versions=dict(execution.engine.versions)
+                        if fail:
+                            with patch.object(fleet,"_refresh_idle_energy",side_effect=ValueError("injected unsafe idle budget")):
+                                with self.assertRaisesRegex(ValueError,"injected unsafe idle budget"):
+                                    fleet.request_inbound_retarget(robot,when)
+                            self.assertEqual(current.table.get(robot),old_plan)
+                            self.assertEqual(current.flow.records["a"].reserved_cell,old)
+                            self.assertEqual(current.flow.carriers[robot],"a")
+                            self.assertEqual(current.meters[robot].battery.remaining_wh,energy)
+                            self.assertEqual(execution.engine.versions,versions)
+                            self.assertNotIn(robot,execution.members);seen["new"]=old
+                        else:
+                            new=fleet.request_inbound_retarget(robot,when);self.assertNotEqual(new,old)
+                            self.assertEqual(current.flow.carriers[robot],"a")
+                            self.assertEqual(current.flow.reservations,{new:"a"})
+                            self.assertNotIn(old,current.flow.inventory);seen["new"]=new
+                        seen["old"]=old
+                    shared.schedule_action(end,10,request)
+                fleet.runner.add_after_batch(observe);self.assertEqual(fleet.run(),"COMPLETED")
+                self.assertIn("new",seen);self.assertEqual(len(fleet.storage_retargets),0 if fail else 1)
+                pallet=next(p for p in initial.inventory_timeline.intervals if p.cargo_id=="a")
+                self.assertEqual(pallet.cell,seen["new"]);self.assertEqual(initial.flow.records["a"].state,"DEPARTED")
+                histories={r:Trajectory(tuple(s for path in fleet.paths[r] for s in path.segments),fleet.initial_positions[r],0) for r in fleet.robots}
+                self.assertFalse(analytic_collision(histories[fleet.robots[0]],histories[fleet.robots[1]],.475,.475))
+                for cid,r,_,_,pickup,end in fleet.inbound_intervals:
+                    for other in initial.inventory_timeline.intervals:
+                        if other.cargo_id!=cid:self.assertFalse(independent_loaded_pallet_collision(histories[r],other.cell,max(pickup,other.start),min(end,other.end)))
+                self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+                self.assertGreaterEqual(initial.flow.records["a"].departed_time,1000);initial.flow.validate()
