@@ -126,3 +126,22 @@ class FleetLoadedReplanTests(unittest.TestCase):
         self.assertIsNone(initial.flow.records["a"].stored_at);self.assertGreaterEqual(initial.flow.records["a"].departed_time,12)
         histories=[Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots]
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475));initial.flow.validate()
+
+    def test_wait_after_crossdock_updates_real_loaded_interval(self):
+        work=Workload((Inbound("a",0,"in1"),),(Outbound("a",12,"out2"),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        fleet=FleetMixedConcurrentDispatcher(initial);seen={}
+        def observe(world,at,shared):
+            if seen or not fleet.crossdock_conversions:return
+            _,robot,cid,old_end=fleet.crossdock_conversions[-1];plan=world.table.get(robot)
+            if len(plan.trajectory.segments)<2:return
+            segment=plan.trajectory.segments[0];seen.update(robot=robot,cid=cid,stop=segment.end_time,old_end=old_end)
+            shared.schedule_action(segment.start_time+.1,20,lambda current,when,runner:fleet.request_carried_wait(robot,when,3))
+        fleet.runner.add_after_batch(observe);self.assertEqual(fleet.run(),"COMPLETED")
+        self.assertEqual(fleet.loaded_waits,[(seen["stop"],seen["robot"],3)])
+        new=next(path for path in fleet.paths[seen["robot"]] if path.start_time==seen["stop"])
+        self.assertGreater(new.end_time,seen["old_end"])
+        self.assertEqual(fleet.crossdock_conversions[0][-1],new.end_time)
+        self.assertIsNone(initial.flow.records["a"].stored_at);self.assertGreaterEqual(initial.flow.records["a"].departed_time,12)
+        histories=[Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475));initial.flow.validate()

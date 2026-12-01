@@ -347,7 +347,13 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         original=self.paths[robot][-1]
         self.paths[robot][-1]=Trajectory(tuple(segment for segment in original.segments if segment.end_time<=at),original.initial,original.start_time)
         if not at_destination:self.paths[robot].append(plan.trajectory)
-        self.task_intervals=[entry[:-1]+(plan.trajectory.end_time,) if entry[1]==robot and entry[-1]==old.trajectory.end_time else entry for entry in self.task_intervals]
+        cid=self.clock.flow.carriers[robot]
+        loaded_end=at+pending[2] if at_destination else plan.trajectory.end_time
+        self.task_intervals=[entry[:-1]+(loaded_end,) if entry[0]==cid and entry[1]==robot and entry[-1]==old.trajectory.end_time else entry for entry in self.task_intervals]
+        if hasattr(self,"inbound_intervals"):
+            self.inbound_intervals=[entry[:-1]+(loaded_end,) if entry[0]==cid and entry[1]==robot and entry[-1]==old.trajectory.end_time else entry for entry in self.inbound_intervals]
+        if hasattr(self,"crossdock_conversions"):
+            self.crossdock_conversions=[entry[:-1]+(loaded_end,) if entry[1]==robot and entry[2]==cid and entry[-1]==old.trajectory.end_time else entry for entry in self.crossdock_conversions]
         self.loaded_waits.append((at,robot,pending[2]))
         if not at_destination:
             self.loaded_waiting[robot]=(plan.version,at+pending[2])
