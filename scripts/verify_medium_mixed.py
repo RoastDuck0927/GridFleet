@@ -1,5 +1,6 @@
 """Reproduce an 8x12 mixed-fleet run with independent safety checks."""
 from pathlib import Path
+import argparse
 import json
 import sys
 
@@ -24,8 +25,12 @@ inbound=tuple(Inbound(chr(97+i),20*i,"in1" if i%2==0 else "in2") for i in range(
 outbound=tuple(Outbound(chr(105+i),40*i,"out1" if i%2==0 else "out2") for i in range(4))+tuple(
     Outbound(chr(97+i),120+20*i,"out1" if i%2==0 else "out2") for i in range(4))
 work=Workload(inbound,outbound,("i","j","k","l"));results=[]
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--recovery-attempts",type=int,default=5,help="maximum bounded local recovery attempts (default: 5)")
+args=parser.parse_args()
+if args.recovery_attempts<=0:parser.error("recovery attempts must be positive")
 for count in (4,6,8,10,12,16):
-    world=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=count,seed=1)))
+    world=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=count,seed=1,max_local_recovery_attempts=args.recovery_attempts)))
     fleet=FleetMixedConcurrentDispatcher(world);status=fleet.run();world.flow.validate();report=cargo_report(world.flow)
     histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
     collisions=sum(analytic_collision(histories[r],histories[o],.475,.475) for i,r in enumerate(fleet.robots) for o in fleet.robots[i+1:])
@@ -36,7 +41,7 @@ for count in (4,6,8,10,12,16):
     early=sum(c.departed_time is not None and c.departed_time<c.release_time for c in world.flow.records.values())
     energy=sum(m.battery.remaining_wh<m.config.energy_reserve*m.battery.capacity_wh for m in world.clock.meters.values())
     conservation=int(report.planned_outbound!=8 or report.completed_outbound+report.failed_outbound+report.unfinished_outbound!=8)
-    result={"robots":count,"seed":1,"status":status,"logical_seconds":world.flow.time,"completed_outbound":report.completed_outbound,
+    result={"robots":count,"seed":1,"recovery_attempts":args.recovery_attempts,"status":status,"logical_seconds":world.flow.time,"completed_outbound":report.completed_outbound,
             "robot_collisions":collisions,"pallet_conflicts":pallets,"early_departures":early,"energy_violations":energy,"accounting_violations":conservation,"reason":fleet.runner.engine.failure}
     results.append(result);print(json.dumps(result),flush=True)
     if collisions or pallets or early or energy or conservation:raise SystemExit(1)
