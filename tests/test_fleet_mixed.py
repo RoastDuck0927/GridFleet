@@ -598,3 +598,25 @@ class MixedZeroCapacityQueueTests(unittest.TestCase):
         self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
         self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
         initial.flow.validate()
+
+class MixedAssignmentStrategyTests(unittest.TestCase):
+    def test_nearest_and_hungarian_execute_real_mixed_work(self):
+        from test_fleet_motion import independent_loaded_pallet_collision
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",5,"in2")),
+            (Outbound("i",0,"out1"),Outbound("j",30,"out2"),Outbound("a",80,"out1"),Outbound("b",90,"out2")),("i","j"))
+        for strategy in ("hungarian","nearest"):
+            with self.subTest(strategy=strategy):
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=3,seed=2,assignment=strategy)))
+                fleet=FleetMixedConcurrentDispatcher(initial);self.assertEqual(fleet.run(),"COMPLETED")
+                self.assertTrue(fleet.assignments);self.assertTrue(fleet.inbound_assignments or fleet.crossdock_assignments)
+                histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
+                for i,r in enumerate(fleet.robots):
+                    for other in fleet.robots[i+1:]:self.assertFalse(analytic_collision(histories[r],histories[other],.475,.475))
+                loaded=[(cid,r,pickup,end) for cid,r,_,_,pickup,end in fleet.inbound_intervals+fleet.task_intervals]
+                loaded.extend((cid,r,at,end) for at,r,cid,end in fleet.crossdock_conversions)
+                for cid,r,start,end in loaded:
+                    for pallet in initial.inventory_timeline.intervals:
+                        if pallet.cargo_id!=cid:self.assertFalse(independent_loaded_pallet_collision(histories[r],pallet.cell,max(start,pallet.start),min(end,pallet.end)))
+                self.assertTrue(all(c.state=="DEPARTED" and c.departed_time>=c.release_time for c in initial.flow.records.values()))
+                self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+                initial.flow.validate()
