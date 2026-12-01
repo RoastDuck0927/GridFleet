@@ -105,6 +105,32 @@ class SharedExecution:
             self.members[robot]=member
             raise
 
+    def replan_loaded_at_stop(self,tx,robot,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset()):
+        """Replace a loaded execution only after a safe real-stop route commits."""
+        from gridfleet.world_transactions import WorldTransactions
+        if (not isinstance(tx,WorldTransactions) or tx.clock is not self.clock
+                or at!=self.engine.time or self.engine.status not in ("RUNNING","PAUSED")):
+            raise ValueError("invalid shared carrier replan request")
+        member=self.members.get(robot)
+        if not isinstance(member,MotionExecution) or not member.loaded:
+            raise ValueError("carrier motion execution required")
+        member._current();old=self.clock.table.get(robot)
+        finish=next(event.time for event in member.engine._queue if event.kind=="FINISH")
+        if finish<old.trajectory.end_time:raise ValueError("partial motion execution cannot be replanned")
+        saved_queue=list(self.engine._queue);saved_versions=dict(self.engine.versions)
+        meter=self.clock.meters[robot];saved_accounting=meter._accounting_snapshot();saved_state=(meter.state,meter.state_since)
+        try:
+            plan=tx.replan_carried_at_stop(robot,at,to_charger_wh=to_charger_wh,waiting_wh=waiting_wh,
+                charger_reachable=charger_reachable,extra_blocked=extra_blocked)
+            replacement=MotionExecution(self.clock,robot,minimums=self.minimums)
+            del self.members[robot];self._add(replacement)
+            return plan
+        except Exception:
+            self.clock.table._plans[robot]=old;self.engine._queue[:]=saved_queue
+            self.engine.versions.clear();self.engine.versions.update(saved_versions);self.members[robot]=member
+            meter._restore_accounting(saved_accounting);meter.state,meter.state_since=saved_state
+            raise
+
     def start(self):
         self.engine.start()
     def step(self):

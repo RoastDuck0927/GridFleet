@@ -633,6 +633,72 @@ class WorldTransactions:
         if timeline.conflicts(future,loaded=True):raise ValueError("delayed loaded route intersects projected inventory")
         return table.commit_proposal(proposal,blocked_cells=blocked)
 
+    def replan_carried_at_stop(self,robot,at,*,to_charger_wh,waiting_wh,charger_reachable,extra_blocked=frozenset()):
+        """Reserve a D* Lite route to the unchanged destination at a real stop.
+
+        The caller must protect other vehicles and supply conservative charger
+        and waiting budgets; this transaction does not select those budgets.
+        """
+        from gridfleet.dstar import for_task
+        from gridfleet.inventory_time import PalletInterval
+        from gridfleet.motion import build_trajectory
+        clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
+        clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if (flow.time!=at or robot not in clock.meters or robot not in flow.carriers
+                or robot in flow.busy_robots or robot in flow.charging_robots):
+            raise ValueError("loaded replan requires an available carrier")
+        cargo=flow.records[flow.carriers[robot]];meter=clock.meters[robot];config=meter.config;old=table.get(robot)
+        if (old is None or old.effective_time>at or old.locked_until>at or meter.state not in ("IDLE","WAIT")
+                or abs(old.trajectory.velocity_at(at))>1e-10 or any(s.start_time<at<s.end_time for s in old.trajectory.segments)):
+            raise ValueError("loaded replan requires an unlocked full stop")
+        if cargo.pending_drop_until is not None or cargo.pending_delivery_until is not None:
+            raise ValueError("atomic cargo operation prevents replanning")
+        if old.half_row<max(config.robot_length,config.pallet_length)/2+config.safety_margin or old.half_col<max(config.robot_width,config.pallet_width)/2+config.safety_margin:
+            raise ValueError("carrier reservation has an inadequate loaded envelope")
+        size=flow.map.cell_size_meters;point=old.trajectory.position_at(at);start=(int(point[0]//size),int(point[1]//size))
+        if point!=((start[0]+.5)*size,(start[1]+.5)*size):raise ValueError("loaded replan requires a cell-centered stop")
+        if cargo.state=="CARRIED_INBOUND" and cargo.reserved_cell is not None:
+            target=cargo.reserved_cell
+            if flow.reservations.get(target)!=cargo.cargo_id:raise ValueError("inbound storage reservation is stale")
+        elif cargo.state=="CARRIED_OUTBOUND":
+            outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);target=(outlet.row,outlet.col)
+            if flow.outbound_active[cargo.outbound_port] is not None:raise ValueError("outbound port is occupied")
+        else:raise ValueError("carrier has no preserved destination")
+        if old.trajectory.position_at(old.trajectory.end_time)!=((target[0]+.5)*size,(target[1]+.5)*size):
+            raise ValueError("existing route does not reach the cargo destination")
+        if (not isinstance(extra_blocked,(set,frozenset)) or any(not isinstance(cell,tuple) or len(cell)!=2
+                or any(type(x) is not int for x in cell) or not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols)
+                for cell in extra_blocked)):
+            raise ValueError("invalid additional blocked cells")
+        allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,target))
+        blocked=set(extra_blocked)|{cell for cell,owner in flow.reservations.items() if owner!=cargo.cargo_id}
+        planner=for_task(flow.map,start,target,loaded=True,inventory=set(flow.inventory),allowed_facilities=allowed)
+        planner.update_blocked(add=blocked);path=planner.path()
+        if path is None or len(path)<2:raise ValueError("no safe loaded route to the unchanged destination")
+        trajectory=build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
+                                    max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=at)
+        required=trajectory_energy(trajectory,move_power_w=config.loaded_power,idle_power_w=config.idle_power,
+                                   operation_power_w=config.lift_drop_power,operation_seconds=config.drop_time)
+        if not meter.battery.can_accept(required,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
+            raise ValueError("energy budget does not permit loaded replanning")
+        forbidden=set(flow.inventory)|blocked
+        forbidden.update((r,c) for r,row in enumerate(flow.map.grid) for c,kind in enumerate(row)
+                         if kind=="X" or (kind in "IOC" and (r,c) not in (start,target)))
+        proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden,half_row=old.half_row,half_col=old.half_col)
+        try:
+            future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in proposal.intervals if x.end>at)
+            if timeline.conflicts(future,loaded=True):raise ValueError("replanned loaded route intersects projected inventory")
+            if cargo.state=="CARRIED_INBOUND":
+                trial=deepcopy(timeline);trial.add(PalletInterval(cargo.cargo_id,target,trajectory.end_time+config.drop_time))
+                for other in table.robot_ids()-{robot}:
+                    if (cargo.cargo_id,target) in trial.conflicts(table.get(other).intervals,loaded=True):
+                        raise ValueError("replanned storage conflicts with another vehicle reservation")
+            try:return table.commit_proposal(proposal,blocked_cells=forbidden)
+            except Exception:
+                table._plans[robot]=old
+                raise
+        finally:table._pending.pop(id(proposal),None)
+
     def stop_after_current_segment(self,robot,at,*,minimums):
         """Conservatively preempt at the next existing full stop.
 
