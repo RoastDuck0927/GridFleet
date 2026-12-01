@@ -849,3 +849,23 @@ class CrossDockClaimTests(unittest.TestCase):
         tx.begin_crossdock_lift('a','r',5,trajectory=route,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertEqual(flow.reservations,{});self.assertEqual(flow.inbound_claims,{})
         self.assertEqual(flow.records['a'].pending_robot,'r')
+
+class AtomicStorageOutboundExclusionTests(unittest.TestCase):
+    def test_outbound_entry_points_reject_during_real_storage_drop(self):
+        from copy import deepcopy
+        clock,cell=StorageDropTransactionTests().prepare();tx=WorldTransactions(clock)
+        plan=tx.begin_storage_drop("a","r",0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        flow_before=deepcopy(clock.flow.__dict__);plan_before=clock.table.get("r")
+        energy_before=clock.meters["r"].battery.remaining_wh
+        position=plan.trajectory.position_at(0);trajectory=Trajectory((),position,0)
+        budget={"trajectory":trajectory,"to_charger_wh":5,"waiting_wh":0,"charger_reachable":True}
+        for operation in (tx.begin_outbound_lift,tx.begin_crossdock_lift,tx.convert_carried_to_crossdock):
+            with self.subTest(operation=operation.__name__):
+                with self.assertRaisesRegex(ValueError,"storage drop in progress"):
+                    operation("a","r",0,**budget)
+                self.assertEqual(clock.flow.__dict__,flow_before)
+                self.assertEqual(clock.table.get("r"),plan_before)
+                self.assertEqual(clock.meters["r"].battery.remaining_wh,energy_before)
+        end=clock.meters["r"].config.drop_time;clock.advance(0,end,minimums={"r":30})
+        tx.complete_storage_drop("a","r",end,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.flow.inventory,{cell:"a"});clock.flow.validate();clock._check_inventory(end)

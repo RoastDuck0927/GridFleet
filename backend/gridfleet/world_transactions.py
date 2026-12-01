@@ -19,6 +19,8 @@ class WorldTransactions:
         from gridfleet.motion import Trajectory
         clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if any(item.pending_drop_until is not None for item in flow.records.values()):
+            raise ValueError("storage drop in progress; outbound operation must wait")
         if flow.time!=at or robot not in clock.meters or not isinstance(trajectory,Trajectory):
             raise ValueError('world clock, robot or trajectory mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot];config=meter.config
@@ -363,6 +365,8 @@ class WorldTransactions:
         """Coordinate a reserved inbound pallet's released cross-dock lift."""
         clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if any(item.pending_drop_until is not None for item in flow.records.values()):
+            raise ValueError("storage drop in progress; outbound operation must wait")
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         meter=clock.meters[robot]
         if meter.state not in ('IDLE','WAIT'):raise ValueError('robot is not idle')
@@ -562,6 +566,8 @@ class WorldTransactions:
         """Atomically replace a stopped inbound carrier's route after release."""
         clock=self.clock;flow=clock.flow;table=clock.table;timeline=clock.inventory
         clock._check_clocks(at);clock._check_inventory(at);flow.validate()
+        if any(item.pending_drop_until is not None for item in flow.records.values()):
+            raise ValueError("storage drop in progress; outbound operation must wait")
         if flow.time!=at or robot not in clock.meters:raise ValueError('world clock or robot mismatch')
         cargo=flow.records[cargo_id];meter=clock.meters[robot]
         if cargo.robot!=robot or meter.state not in ('IDLE','WAIT'):
