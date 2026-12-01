@@ -33,7 +33,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         if (runner.engine.status not in ("RUNNING","PAUSED") or at!=runner.engine.time or at!=flow.time
                 or robot not in flow.carriers or runner.members or self.claims or self.inbound_jobs
                 or flow.busy_robots or self.charge_pending or self.charging_active or self.empty_holds
-                or self.loaded_holds or self.loaded_wait_pending or self.loaded_waiting
+                or self.loaded_holds or self.loaded_wait_pending or self.loaded_waiting or self.loaded_replan_pending
                 or any(r!=robot for r in flow.carriers)):
             raise ValueError("retarget requires a stopped inbound carrier and otherwise idle fleet")
         cid=flow.carriers[robot];cargo=flow.records[cid];old=world.table.get(robot)
@@ -259,7 +259,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         from copy import deepcopy
         self.conversion_pending.pop(robot,None)
         old=self.clock.table.get(robot);flow=self.clock.flow;member=runner.members.get(robot)
-        if robot in self.loaded_wait_pending or robot in self.loaded_waiting or robot in self.loaded_holds:return False
+        if robot in self.loaded_wait_pending or robot in self.loaded_waiting or robot in self.loaded_holds or robot in self.loaded_replan_pending:return False
         if any(item.pending_drop_until is not None for item in flow.records.values()):return False
         if old is None or old.version!=version or cid not in flow.records:return False
         cargo=flow.records[cid];key=(cid,version,at)
@@ -316,7 +316,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
 
     def _schedule_carried_conversion(self,world,at,runner,cargo):
         robot=cargo.robot;plan=world.table.get(robot);member=runner.members.get(robot)
-        if robot in self.loaded_waiting or robot in self.loaded_holds:return
+        if robot in self.loaded_waiting or robot in self.loaded_holds or robot in self.loaded_replan_pending:return
         if plan is None or not isinstance(member,MotionExecution) or not member.loaded:return
         active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
         if active:stop=active[0].end_time

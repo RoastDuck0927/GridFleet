@@ -27,6 +27,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
         self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
         self.loaded_wait_pending={};self.loaded_waiting={};self.loaded_holds={};self.empty_holds={};self.loaded_waits=[];self.post_drop_waits=[];self.loaded_wait_rejections=[]
+        self.loaded_replan_pending={};self.loaded_replans=[];self.loaded_replan_rejections=[]
         self._reposition_states=set();self._reposition_attempts=0
         self._candidate_conflicts={};self._traffic_tasks=();self._traffic_signature=None;self._traffic_failed_signature=None;self._traffic_defer_until=None;self.traffic_cycles=[]
         # If an otherwise charged idle vehicle cannot safely wait for the
@@ -177,7 +178,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         """
         from math import isfinite
         if (at!=self.clock.flow.time or at!=self.runner.engine.time or self.runner.engine.status not in ("RUNNING","PAUSED")
-                or robot in self.loaded_wait_pending or robot in self.loaded_waiting or isinstance(duration,bool) or not isinstance(duration,(int,float))
+                or robot in self.loaded_wait_pending or robot in self.loaded_waiting or robot in self.loaded_replan_pending or isinstance(duration,bool) or not isinstance(duration,(int,float))
                 or not isfinite(duration) or duration<=0):
             raise ValueError("invalid loaded wait request")
         member=self.runner.members.get(robot);plan=self.clock.table.get(robot);flow=self.clock.flow
@@ -208,6 +209,70 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             self.runner.schedule_action(stop,0,lambda world,when,runner,r=robot,v=version,cid=member.cargo_id:self._apply_post_drop_wait(r,cid,when,v,runner),entity=robot,version=version)
         else:
             self.runner.schedule_action(stop,0,lambda world,when,runner,r=robot,v=version:self._apply_carried_wait(r,when,v,runner),entity=robot,version=version)
+    def request_carried_replan(self,robot,at,*,extra_blocked=frozenset()):
+        """Request a same-destination replan after a lift or at the next stop."""
+        flow=self.clock.flow;runner=self.runner;plan=self.clock.table.get(robot);member=runner.members.get(robot)
+        if (at!=flow.time or at!=runner.engine.time or runner.engine.status not in ("RUNNING","PAUSED")
+                or robot in self.loaded_replan_pending or robot in self.loaded_wait_pending or robot in self.loaded_waiting
+                or robot in self.loaded_holds or plan is None or robot not in self.protected):
+            raise ValueError("invalid loaded replan request")
+        if (not isinstance(extra_blocked,(set,frozenset)) or any(not isinstance(cell,tuple) or len(cell)!=2
+                or any(type(x) is not int for x in cell) or not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols)
+                for cell in extra_blocked)):
+            raise ValueError("invalid additional blocked cells")
+        if isinstance(member,OperationExecution):
+            cargo=flow.records[member.cargo_id]
+            if cargo.pending_outbound_robot==robot and cargo.pending_outbound_version==plan.version:stop=cargo.pending_outbound_until
+            elif cargo.pending_inbound_robot==robot and cargo.pending_inbound_version==plan.version:stop=cargo.pending_inbound_until
+            elif cargo.pending_robot==robot and cargo.pending_plan_version==plan.version:stop=cargo.pending_until
+            else:raise ValueError("loaded replan requires a protected lift or carrier motion")
+        elif isinstance(member,MotionExecution) and member.loaded and robot in flow.carriers:
+            active=[segment for segment in plan.trajectory.segments if segment.start_time<=at<segment.end_time]
+            if active:stop=active[0].end_time
+            elif self.clock.meters[robot].state in ("WAIT","IDLE") and at<plan.trajectory.end_time:stop=at
+            else:raise ValueError("no safe remaining stop for loaded replanning")
+        else:raise ValueError("loaded replan requires a protected lift or carrier motion")
+        if stop>=plan.trajectory.end_time:raise ValueError("no safe remaining stop for loaded replanning")
+        version=plan.version;self.loaded_replan_pending[robot]=(version,stop,frozenset(extra_blocked))
+        try:runner.schedule_action(stop,0,lambda world,when,shared,r=robot,v=version:self._apply_carried_replan(r,when,v,shared),entity=robot,version=version)
+        except Exception:
+            del self.loaded_replan_pending[robot]
+            raise
+
+    def _apply_carried_replan(self,robot,at,version,runner):
+        pending=self.loaded_replan_pending.pop(robot,None)
+        if pending is None or pending[:2]!=(version,at):return
+        old=self.clock.table.get(robot);member=runner.members.get(robot)
+        if old is None or old.version!=version or not isinstance(member,MotionExecution) or not member.loaded:return
+        cid=self.clock.flow.carriers.get(robot)
+        if cid is None:return
+        queue=list(runner.engine._queue);versions=dict(runner.engine.versions)
+        meter=self.clock.meters[robot];accounting=meter._accounting_snapshot();state=(meter.state,meter.state_since)
+        protected=set().union(*(cells for other,(cells,_) in self.protected.items() if other!=robot)) if self.protected else set()
+        try:
+            plan=runner.replan_loaded_at_stop(self.tx,robot,at,to_charger_wh=self.protected[robot][1],waiting_wh=0,
+                charger_reachable=True,extra_blocked=pending[2]|protected)
+            self._refresh_idle_energy(self.clock,at,runner)
+        except ValueError as exc:
+            self.clock.table._plans[robot]=old;runner.members[robot]=member
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            meter._restore_accounting(accounting);meter.state,meter.state_since=state
+            self.loaded_replan_rejections.append((at,robot,str(exc)));return
+        except Exception:
+            self.clock.table._plans[robot]=old;runner.members[robot]=member
+            runner.engine._queue[:]=queue;runner.engine.versions.clear();runner.engine.versions.update(versions)
+            meter._restore_accounting(accounting);meter.state,meter.state_since=state
+            raise
+        original=self.paths[robot][-1]
+        self.paths[robot][-1]=Trajectory(tuple(segment for segment in original.segments if segment.end_time<=at),original.initial,original.start_time)
+        self.paths[robot].append(plan.trajectory)
+        self.task_intervals=[entry[:-1]+(plan.trajectory.end_time,) if entry[0]==cid and entry[1]==robot and entry[-1]==old.trajectory.end_time else entry for entry in self.task_intervals]
+        if hasattr(self,"inbound_intervals"):
+            self.inbound_intervals=[entry[:-1]+(plan.trajectory.end_time,) if entry[0]==cid and entry[1]==robot and entry[-1]==old.trajectory.end_time else entry for entry in self.inbound_intervals]
+        if hasattr(self,"crossdock_conversions"):
+            self.crossdock_conversions=[entry[:-1]+(plan.trajectory.end_time,) if entry[1]==robot and entry[2]==cid and entry[-1]==old.trajectory.end_time else entry for entry in self.crossdock_conversions]
+        self.loaded_replans.append((at,robot,plan.version))
+
     def _apply_post_drop_wait(self,robot,cid,at,version,runner):
         pending=self.loaded_wait_pending.pop(robot,None);flow=self.clock.flow;plan=self.clock.table.get(robot)
         if pending is None or pending[:2]!=(version,at):return
@@ -545,6 +610,11 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             lifting=cargo is not None and (cargo.pending_outbound_robot==robot or cargo.pending_inbound_robot==robot or cargo.pending_robot==robot)
             if plan is None or plan.version!=version or (robot not in flow.carriers and not lifting):
                 del self.loaded_wait_pending[robot]
+        for robot,(version,_,_) in tuple(self.loaded_replan_pending.items()):
+            plan=world.table.get(robot);cargo=flow.records.get(flow.busy_robots.get(robot))
+            lifting=cargo is not None and (cargo.pending_outbound_robot==robot or cargo.pending_inbound_robot==robot or cargo.pending_robot==robot)
+            if plan is None or plan.version!=version or (robot not in flow.carriers and not lifting):
+                del self.loaded_replan_pending[robot]
         for robot,(version,_) in tuple(self.loaded_waiting.items()):
             plan=world.table.get(robot)
             if plan is None or plan.version!=version or robot not in flow.carriers:del self.loaded_waiting[robot]
