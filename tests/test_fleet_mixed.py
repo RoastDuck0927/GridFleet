@@ -580,3 +580,21 @@ class MixedChargingSafetyTests(unittest.TestCase):
         self.assertEqual({r:m.battery.remaining_wh for r,m in initial.clock.meters.items()},before)
         self.assertTrue(all(wh>=config.energy_reserve*config.battery_capacity_wh for wh in before.values()))
         self.assertEqual(set(initial.flow.inventory.values()),{"i","j"});initial.flow.validate()
+
+class MixedZeroCapacityQueueTests(unittest.TestCase):
+    def test_direct_admissions_and_overflow_have_real_events_and_counts(self):
+        from gridfleet.metrics import cargo_report
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",0,"in1"),Inbound("c",100,"in1")),
+            (Outbound("a",0,"out1"),Outbound("b",0,"out1"),Outbound("c",100,"out2")),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1,inbound_queue_capacity=0)))
+        fleet=FleetMixedConcurrentDispatcher(initial);self.assertEqual(fleet.run(),"COMPLETED")
+        events=fleet.workload_events.events
+        self.assertEqual([event for event in events if event[1]=="ADMIT"],[(0,"ADMIT","a"),(100,"ADMIT","c")])
+        self.assertEqual(initial.flow.records["b"].reason,"inbound queue capacity exceeded")
+        report=cargo_report(initial.flow)
+        self.assertEqual((report.planned_inbound,report.rejected_inbound,report.planned_outbound,report.completed_outbound,report.failed_outbound),(3,1,3,2,1))
+        self.assertEqual(report.failure_reasons,(("b","inbound queue capacity exceeded"),))
+        histories=[Trajectory(tuple(s for path in fleet.paths[r] for s in path.segments),fleet.initial_positions[r],0) for r in fleet.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        initial.flow.validate()

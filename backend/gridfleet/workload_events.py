@@ -54,6 +54,8 @@ class WorkloadEvents:
                 cid=world.flow.admit(port,at);self.events.append((at,'ADMIT',cid))
     def _arrive(self,world,at,cargo_id):
         world.flow.arrive(cargo_id,at);self.events.append((at,'ARRIVE',cargo_id))
+        # Zero-capacity ports admit directly without an external queue.
+        if world.flow.records[cargo_id].state=="AT_INBOUND":self.events.append((at,"ADMIT",cargo_id))
         self._admit(world,at,self.runner)
     def _release(self,world,at,cargo_id):
         if at<world.flow.records[cargo_id].release_time:raise ValueError('early release notification')
