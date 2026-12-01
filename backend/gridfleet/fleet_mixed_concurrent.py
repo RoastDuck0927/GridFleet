@@ -67,17 +67,24 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         return choice.cell
 
     def _recovery_robot_order(self,positions,at):
-        flow=self.clock.flow;targets=[]
+        flow=self.clock.flow;targets=[];heads=[]
         for cid in flow.inbound_active.values():
             if cid is None:continue
             cargo=flow.records[cid]
             if at<cargo.release_time:continue
+            heads.append(cargo)
             targets.extend((f.row,f.col) for f in flow.map.facilities if f.id in (cargo.inbound_port,cargo.outbound_port))
-        # Prefer vehicles that have moved less in the current bounded recovery
-        # epoch, then retain the facility proximity heuristic as a tie-breaker.
+        # A long-waiting stored outbound can unlock work even while a released
+        # inbound head exists. Prefer clearing its occupied exit before trying
+        # unrelated cars; very recent releases keep the usual head ordering.
+        threshold=max((at-cargo.arrival_time for cargo in heads),default=0)/2
+        ports={cargo.outbound_port for cargo in flow.records.values()
+               if heads and cargo.state=="STORED" and at>=cargo.release_time and at-cargo.release_time>=threshold}
+        exits={(f.row,f.col) for f in flow.map.facilities if f.id in ports}
         recent=self.repositions[-self._reposition_attempts:] if self._reposition_attempts else ()
         counts={robot:sum(item[1]==robot for item in recent) for robot in self.robots}
-        return tuple(sorted(self.robots,key=lambda r:(counts[r],min((abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),default=0),r)))
+        return tuple(sorted(self.robots,key=lambda r:(counts[r],positions[r] not in exits,
+            min((abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),default=0),r)))
 
     def _recovery_target_order(self,robot,start,candidates,positions,at):
         flow=self.clock.flow;routes=set();heads=[]
