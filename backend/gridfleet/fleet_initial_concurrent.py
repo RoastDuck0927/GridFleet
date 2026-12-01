@@ -493,23 +493,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def _commit_additional_offer(self,world,at,runner,robot,cid,offer):
         raise ValueError("unsupported additional fleet task")
 
-    def _dispatch(self,world,at,runner):
-        flow=world.flow;c=self.config
-        for robot,(version,_,_) in tuple(self.loaded_wait_pending.items()):
-            plan=world.table.get(robot)
-            cargo=flow.records.get(flow.busy_robots.get(robot))
-            lifting=cargo is not None and (cargo.pending_outbound_robot==robot or cargo.pending_inbound_robot==robot or cargo.pending_robot==robot)
-            if plan is None or plan.version!=version or (robot not in flow.carriers and not lifting):
-                del self.loaded_wait_pending[robot]
-        for robot,(version,_) in tuple(self.loaded_waiting.items()):
-            plan=world.table.get(robot)
-            if plan is None or plan.version!=version or robot not in flow.carriers:del self.loaded_waiting[robot]
-        if self.recovery_active:
-            if runner.members:return
-            self.recovery_active=False
-        if self.charging_active:
-            if any(self.charge_runner.phase[r]!='DONE' for r in self.charge_pending):return
-            self.charge_pending.clear();self.charging_active=False
+    def _start_ready_outbound(self,world,at,runner):
+        flow=world.flow
         # Finished approaches become actual protected lifts, only after the
         # real robot is at the claimed source and stock is still present.
         for robot in tuple(sorted(self.claims)):
@@ -540,6 +525,25 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             robot=cargo.robot;budget=self.protected[robot][1]
             self.tx.begin_delivery_drop(cargo.cargo_id,robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
             runner.add(OperationExecution(self.tx,cargo.cargo_id,robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
+
+    def _dispatch(self,world,at,runner):
+        flow=world.flow;c=self.config
+        for robot,(version,_,_) in tuple(self.loaded_wait_pending.items()):
+            plan=world.table.get(robot)
+            cargo=flow.records.get(flow.busy_robots.get(robot))
+            lifting=cargo is not None and (cargo.pending_outbound_robot==robot or cargo.pending_inbound_robot==robot or cargo.pending_robot==robot)
+            if plan is None or plan.version!=version or (robot not in flow.carriers and not lifting):
+                del self.loaded_wait_pending[robot]
+        for robot,(version,_) in tuple(self.loaded_waiting.items()):
+            plan=world.table.get(robot)
+            if plan is None or plan.version!=version or robot not in flow.carriers:del self.loaded_waiting[robot]
+        if self.recovery_active:
+            if runner.members:return
+            self.recovery_active=False
+        if self.charging_active:
+            if any(self.charge_runner.phase[r]!='DONE' for r in self.charge_pending):return
+            self.charge_pending.clear();self.charging_active=False
+        self._start_ready_outbound(world,at,runner)
         remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]
         if remaining and not self.charge_pending:self._watch_energy(world,at,runner)
         if self.charge_pending:

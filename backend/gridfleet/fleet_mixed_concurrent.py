@@ -243,6 +243,10 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
 
     def _dispatch(self,world,at,runner):
         flow=world.flow;c=self.config
+        # Finish already committed outbound work before calculating the next
+        # clearance event for a waiting inbound carrier.
+        if not any(item.pending_drop_until is not None for item in flow.records.values()):
+            self._start_ready_outbound(world,at,runner)
         for robot in tuple(sorted(self.inbound_jobs)):
             if robot in runner.members:continue
             cid,arrival,pickup,budget,direct=self.inbound_jobs[robot];cargo=flow.records[cid];plan=world.table.get(robot)

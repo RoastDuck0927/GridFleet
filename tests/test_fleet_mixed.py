@@ -489,3 +489,38 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
         self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
         self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
         initial.flow.validate()
+
+class MixedClearanceOrderingTests(unittest.TestCase):
+    def test_inbound_wait_starts_ready_outbound_actions_in_same_batch(self):
+        from test_fleet_motion import independent_loaded_pallet_collision
+        class ObservedFleet(FleetMixedConcurrentDispatcher):
+            def __init__(self,initialized):
+                self.clearance_cases=[];super().__init__(initialized)
+            def _start_ready_outbound(self,world,at,runner):
+                waiting=any(x.state=="CARRIED_INBOUND" and x.robot not in runner.members for x in world.flow.records.values())
+                delivery=any(x.state=="CARRIED_OUTBOUND" and x.robot not in runner.members for x in world.flow.records.values())
+                approach=any(robot not in runner.members and at>=item[1] for robot,item in self.claims.items())
+                if waiting and (delivery or approach):self.clearance_cases.append((at,delivery,approach))
+                return super()._start_ready_outbound(world,at,runner)
+        for case in (0,10,11,20):
+            with self.subTest(case=case):
+                n=2+case%5;seed=1+case//5;a=case%4*5;b=(case*3%5)*7
+                r=(0,10+case%3*10,30+case%4*10,60+case%3*10)
+                work=Workload((Inbound("a",a,"in1"),Inbound("b",b,"in2")),
+                    (Outbound("i",r[0],"out1"),Outbound("j",r[1],"out2"),Outbound("k",r[1],"out1"),Outbound("l",r[2],"out2"),
+                     Outbound("a",r[2],"out1"),Outbound("b",r[3],"out2")),("i","j","k","l"))
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=n,seed=seed)))
+                fleet=ObservedFleet(initial);status=fleet.run()
+                self.assertIn(status,("COMPLETED","STALLED"));self.assertTrue(fleet.clearance_cases)
+                if case in (11,20):self.assertEqual(status,"COMPLETED")
+                histories={robot:Trajectory(tuple(s for path in fleet.paths[robot] for s in path.segments),fleet.initial_positions[robot],0) for robot in fleet.robots}
+                for i,robot in enumerate(fleet.robots):
+                    for other in fleet.robots[i+1:]:self.assertFalse(analytic_collision(histories[robot],histories[other],.475,.475))
+                loaded=[(cid,robot,pickup,end) for cid,robot,_,_,pickup,end in fleet.inbound_intervals+fleet.task_intervals]
+                loaded.extend((cid,robot,at,end) for at,robot,cid,end in fleet.crossdock_conversions)
+                for cid,robot,start,end in loaded:
+                    for pallet in initial.inventory_timeline.intervals:
+                        if pallet.cargo_id!=cid:self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(start,pallet.start),min(end,pallet.end)))
+                self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
+                self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+                initial.flow.validate()
