@@ -6,6 +6,7 @@ complete M4 dispatch.
 """
 from gridfleet.assignment import FeasibleEdge,WaitingTask
 from gridfleet.energy import energy_for
+from gridfleet.flow import StorageDropBlocked
 from gridfleet.dstar import for_task
 from gridfleet.reservations import ReservationConflict
 from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
@@ -363,11 +364,8 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                 continue
             try:
                 self.tx.begin_storage_drop(cargo.cargo_id,cargo.robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
-            except ValueError as exc:
+            except StorageDropBlocked as exc:
                 reason=str(exc)
-                recoverable=(reason.startswith("unload revalidation failed:") or reason.startswith("unload would block a pending inbound path")
-                             or reason.startswith("new pallet conflicts with an existing vehicle reservation"))
-                if not recoverable:raise
                 if runner.members:
                     deadline=runner.engine.next_time
                     if deadline is None:raise ValueError("storage drop blocked without a future clearance event") from exc

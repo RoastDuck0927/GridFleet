@@ -2,6 +2,7 @@
 from copy import deepcopy
 import weakref
 from gridfleet.energy import energy_for,trajectory_energy
+from gridfleet.flow import StorageDropBlocked
 from gridfleet.occupancy import CellInterval
 from gridfleet.motion import validate_kinematics
 from gridfleet.world_clock import WorldClock
@@ -146,7 +147,7 @@ class WorldTransactions:
                 # Existing pallets may overlap an empty robot; only this new
                 # pallet is relevant to the insertion check.
                 if (cargo_id,cell) in trial_timeline.conflicts(table.get(other).intervals,loaded=True):
-                    raise ValueError('new pallet conflicts with an existing vehicle reservation')
+                    raise StorageDropBlocked('new pallet conflicts with an existing vehicle reservation')
         drop_wh=energy_for(config.lift_drop_power,config.drop_time)
         if not meter.battery.can_accept(drop_wh,to_charger_wh,waiting_wh,config.energy_reserve,charger_reachable=charger_reachable):
             raise ValueError('energy budget does not permit storage drop')

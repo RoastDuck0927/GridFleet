@@ -1,6 +1,7 @@
 import unittest
 
 from gridfleet.config import ScenarioConfig
+from gridfleet.flow import StorageDropBlocked
 from gridfleet.fleet_mixed_concurrent import FleetMixedConcurrentDispatcher
 from gridfleet.initialize import initialize
 from gridfleet.map import WarehouseMap
@@ -697,7 +698,7 @@ class AutomaticStorageRetargetTests(unittest.TestCase):
             if not blocked:
                 cargo=initial.flow.records[cid];blocked.append((at,robot,cargo.reserved_cell))
                 self.assertEqual(initial.flow.carriers[robot],cid)
-                raise ValueError("unload revalidation failed: injected temporary conflict")
+                raise StorageDropBlocked("unload revalidation failed: injected temporary conflict")
             return original(cid,robot,at,**kwargs)
         with patch.object(fleet.tx,"begin_storage_drop",side_effect=deny_first):
             self.assertEqual(fleet.run(),"COMPLETED")
@@ -715,7 +716,7 @@ class AutomaticStorageRetargetTests(unittest.TestCase):
         initial,fleet=self.make_fleet();blocked=[]
         def deny_drop(cid,robot,at,**kwargs):
             blocked.append((cid,robot,initial.flow.records[cid].reserved_cell,initial.clock.table.get(robot)))
-            raise ValueError("unload revalidation failed: injected conflict")
+            raise StorageDropBlocked("unload revalidation failed: injected conflict")
         with patch.object(fleet.tx,"begin_storage_drop",side_effect=deny_drop), patch.object(fleet.tx,"search_and_retarget_inbound",side_effect=ValueError("no safe candidate")):
             with self.assertRaisesRegex(ValueError,"safe retarget unavailable"):
                 fleet.run()
@@ -730,7 +731,7 @@ class AutomaticStorageRetargetTests(unittest.TestCase):
         work=Workload((Inbound("a",0,"in1"),),(Outbound("a",1000,"out1"),),())
         config=ScenarioConfig(robot_count=2,seed=1,max_local_recovery_attempts=2)
         initial=initialize(Scenario.create(MAP,work,config));fleet=FleetMixedConcurrentDispatcher(initial)
-        with patch.object(fleet.tx,"begin_storage_drop",side_effect=ValueError("unload revalidation failed: injected persistent conflict")):
+        with patch.object(fleet.tx,"begin_storage_drop",side_effect=StorageDropBlocked("unload revalidation failed: injected persistent conflict")):
             with self.assertRaisesRegex(ValueError,"bounded automatic storage retarget attempts exhausted"):
                 fleet.run()
         self.assertEqual(len(fleet.storage_retargets),2);self.assertEqual(fleet.auto_storage_retarget_attempts["a"],2)
@@ -749,7 +750,7 @@ class AutomaticStorageRetargetTests(unittest.TestCase):
         def deny_first(cid,robot,at,**kwargs):
             if not blocked and fleet.runner.members:
                 cargo=initial.flow.records[cid];blocked.append((cid,robot,at,cargo.reserved_cell))
-                raise ValueError("new pallet conflicts with an existing vehicle reservation")
+                raise StorageDropBlocked("new pallet conflicts with an existing vehicle reservation")
             return original(cid,robot,at,**kwargs)
         def observe(world,at,shared):
             if not blocked or at!=blocked[0][2]:return
@@ -766,4 +767,16 @@ class AutomaticStorageRetargetTests(unittest.TestCase):
             for other in fleet.robots[i+1:]:self.assertFalse(analytic_collision(histories[r],histories[other],.475,.475))
         self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
         self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+        initial.flow.validate()
+
+    def test_energy_error_does_not_trigger_automatic_retarget(self):
+        from unittest.mock import patch
+        initial,fleet=self.make_fleet()
+        with patch.object(fleet.tx,"begin_storage_drop",side_effect=ValueError("energy budget does not permit storage drop")):
+            with self.assertRaisesRegex(ValueError,"energy budget does not permit storage drop"):
+                fleet.run()
+        cargo=initial.flow.records["a"]
+        self.assertEqual(fleet.runner.engine.status,"FAILED");self.assertEqual(fleet.storage_retargets,[])
+        self.assertEqual(fleet.auto_storage_retarget_attempts,{})
+        self.assertEqual(initial.flow.carriers[cargo.robot],"a");self.assertEqual(initial.flow.reservations[cargo.reserved_cell],"a")
         initial.flow.validate()

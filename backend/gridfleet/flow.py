@@ -57,6 +57,10 @@ class CargoRecord:
     reason: str | None = None
 
 
+class StorageDropBlocked(ValueError):
+    """A storage target is blocked by a failed safety revalidation."""
+
+
 class CargoFlow:
     def __init__(self, warehouse_map: WarehouseMap, workload: Workload, initial: tuple[Stock, ...],
                  verification: ValidationResult, *, outbound_processing_time: float = 2.0,
@@ -464,13 +468,13 @@ class CargoFlow:
                 projected.append(Stock(item.cargo_id, dest, item.release_time, item.outbound_port))
         checked = validate_temporal(self.map, tuple(projected),max_states=self.validator_max_states)
         if not checked.valid:
-            raise ValueError('unload revalidation failed: ' + checked.reason)
+            raise StorageDropBlocked('unload revalidation failed: ' + checked.reason)
         occupied = {item.cell for item in projected}
         for item in self.records.values():
             if item.reserved_cell is not None and item.cargo_id != cargo_id:
                 source = next(f for f in self.map.facilities if f.id == item.inbound_port)
                 if _path(self.map, (source.row, source.col), item.reserved_cell, occupied - {item.reserved_cell}) is None:
-                    raise ValueError('unload would block a pending inbound path')
+                    raise StorageDropBlocked('unload would block a pending inbound path')
         del self.reservations[cell]; del self.carriers[cargo.robot]
         cargo.robot = None; cargo.reserved_cell = None; cargo.cell = cell
         cargo.state = 'STORED'; cargo.stored_at = at; self.inventory[cell] = cargo_id; self.time = at

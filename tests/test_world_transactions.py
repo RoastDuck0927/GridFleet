@@ -869,3 +869,15 @@ class AtomicStorageOutboundExclusionTests(unittest.TestCase):
         end=clock.meters["r"].config.drop_time;clock.advance(0,end,minimums={"r":30})
         tx.complete_storage_drop("a","r",end,expected_version=plan.version,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
         self.assertEqual(clock.flow.inventory,{cell:"a"});clock.flow.validate();clock._check_inventory(end)
+
+    def test_real_drop_revalidation_reports_typed_block_without_mutation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from gridfleet.flow import StorageDropBlocked
+        clock,cell=StorageDropTransactionTests().prepare();tx=WorldTransactions(clock);old=clock.table.get("r")
+        with patch("gridfleet.storage.validate_temporal",return_value=SimpleNamespace(valid=False,reason="injected unsafe projection")):
+            with self.assertRaisesRegex(StorageDropBlocked,"unload revalidation failed"):
+                tx.begin_storage_drop("a","r",0,to_charger_wh=5,waiting_wh=0,charger_reachable=True)
+        self.assertEqual(clock.table.get("r"),old);self.assertEqual(clock.flow.reservations,{cell:"a"})
+        self.assertEqual(clock.flow.carriers,{"r":"a"});self.assertIsNone(clock.flow.records["a"].pending_drop_until)
+        clock.flow.validate()
