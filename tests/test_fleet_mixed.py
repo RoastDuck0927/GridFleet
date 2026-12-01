@@ -543,3 +543,24 @@ class MixedZeroDurationTests(unittest.TestCase):
                 self.assertTrue(all(c.state=="DEPARTED" and c.departed_time>=c.release_time for c in initial.flow.records.values()))
                 self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
                 initial.flow.validate()
+
+class EmptyMixedWorkloadTests(unittest.TestCase):
+    def test_empty_workload_reaches_terminal_and_reports_no_samples(self):
+        from gridfleet.metrics import cargo_report
+        for soc in (1,.19):
+            with self.subTest(soc=soc):
+                config=ScenarioConfig(robot_count=1,seed=1,initial_soc=soc)
+                initial=initialize(Scenario.create(MAP,Workload((),(),()),config))
+                fleet=FleetMixedConcurrentDispatcher(initial);self.assertEqual(fleet.run(),"COMPLETED")
+                report=cargo_report(initial.flow)
+                self.assertEqual((report.planned_inbound,report.planned_outbound,report.unfinished_outbound),(0,0,0))
+                self.assertIsNone(report.inbound_rejection_rate);self.assertIsNone(report.outbound_completion_rate)
+                self.assertIsNone(report.mean_inbound_response_s);self.assertIsNone(report.mean_outbound_response_s)
+                self.assertFalse(initial.flow.inventory);self.assertFalse(initial.flow.reservations)
+                if soc==1:self.assertEqual(initial.flow.time,0)
+                else:
+                    self.assertEqual(len(fleet.charge_runner.sessions),1)
+                    _,_,start,end,before,after=fleet.charge_runner.sessions[0]
+                    self.assertAlmostEqual(after-before,config.charging_power*(end-start)/3600,places=7)
+                self.assertTrue(all(m.battery.remaining_wh>=config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+                initial.flow.validate()
