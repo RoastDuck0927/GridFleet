@@ -20,7 +20,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.inbound_jobs={};self.inbound_assignments=[];self.crossdock_assignments=[];self.inbound_intervals=[]
         self.inbound_preempt_pending=set();self.cancelled_inbound_claims=[]
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
-        self.storage_retargets=[]
+        self.storage_retargets=[];self.auto_storage_retarget_attempts={}
         super().__init__(initialized,allow_inbound=True)
         self.runner.add_floor_provider(self._refresh_carrier_energy)
 
@@ -361,7 +361,29 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                     raise ValueError("inbound carrier cannot safely wait for outbound clearance")
                 world.meters[cargo.robot].transition("WAIT",at)
                 continue
-            self.tx.begin_storage_drop(cargo.cargo_id,cargo.robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
+            try:
+                self.tx.begin_storage_drop(cargo.cargo_id,cargo.robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True)
+            except ValueError as exc:
+                reason=str(exc)
+                recoverable=(reason.startswith("unload revalidation failed:") or reason.startswith("unload would block a pending inbound path")
+                             or reason.startswith("new pallet conflicts with an existing vehicle reservation"))
+                if not recoverable:raise
+                if runner.members:
+                    deadline=runner.engine.next_time
+                    if deadline is None:raise ValueError("storage drop blocked without a future clearance event") from exc
+                    waiting=energy_for(c.idle_power,max(0,deadline-at));drop=energy_for(c.lift_drop_power,c.drop_time)
+                    if not world.meters[cargo.robot].battery.can_accept(drop,budget,waiting,c.energy_reserve,charger_reachable=True):
+                        raise ValueError("storage drop cannot safely wait for traffic clearance") from exc
+                    world.meters[cargo.robot].transition("WAIT",at)
+                    continue
+                count=self.auto_storage_retarget_attempts.get(cargo.cargo_id,0)
+                if count>=c.max_local_recovery_attempts:
+                    raise ValueError("bounded automatic storage retarget attempts exhausted: "+reason) from exc
+                self.auto_storage_retarget_attempts[cargo.cargo_id]=count+1
+                try:self.request_inbound_retarget(cargo.robot,at)
+                except ValueError as error:
+                    raise ValueError("storage drop blocked and safe retarget unavailable: "+str(error)) from error
+                continue
             runner.add(OperationExecution(self.tx,cargo.cargo_id,cargo.robot,minimums=runner.minimums,to_charger_wh=budget,waiting_wh=0,charger_reachable=True))
         # Keep outbound starts and new assignments out of the protected drop
         # interval; the completed inventory is revalidated before dispatch.

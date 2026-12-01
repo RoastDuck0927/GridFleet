@@ -684,3 +684,86 @@ class MixedStorageRetargetTests(unittest.TestCase):
                         if other.cargo_id!=cid:self.assertFalse(independent_loaded_pallet_collision(histories[r],other.cell,max(pickup,other.start),min(end,other.end)))
                 self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
                 self.assertGreaterEqual(initial.flow.records["a"].departed_time,1000);initial.flow.validate()
+
+class AutomaticStorageRetargetTests(unittest.TestCase):
+    def make_fleet(self):
+        work=Workload((Inbound("a",0,"in1"),),(Outbound("a",1000,"out1"),),())
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+        return initial,FleetMixedConcurrentDispatcher(initial)
+    def test_blocked_unload_triggers_real_optimized_retarget(self):
+        from unittest.mock import patch
+        initial,fleet=self.make_fleet();original=fleet.tx.begin_storage_drop;blocked=[]
+        def deny_first(cid,robot,at,**kwargs):
+            if not blocked:
+                cargo=initial.flow.records[cid];blocked.append((at,robot,cargo.reserved_cell))
+                self.assertEqual(initial.flow.carriers[robot],cid)
+                raise ValueError("unload revalidation failed: injected temporary conflict")
+            return original(cid,robot,at,**kwargs)
+        with patch.object(fleet.tx,"begin_storage_drop",side_effect=deny_first):
+            self.assertEqual(fleet.run(),"COMPLETED")
+        self.assertEqual(len(blocked),1);self.assertEqual(len(fleet.storage_retargets),1)
+        at,robot,cid,old,new,station=fleet.storage_retargets[0]
+        self.assertEqual((at,robot,old),blocked[0]);self.assertNotEqual(old,new)
+        self.assertEqual(next(p.cell for p in initial.inventory_timeline.intervals if p.cargo_id==cid),new)
+        self.assertEqual(initial.flow.records[cid].state,"DEPARTED");self.assertGreaterEqual(initial.flow.records[cid].departed_time,1000)
+        histories=[Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.475,.475))
+        self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+        initial.flow.validate()
+    def test_no_safe_retarget_preserves_carrier_and_original_reservation(self):
+        from unittest.mock import patch
+        initial,fleet=self.make_fleet();blocked=[]
+        def deny_drop(cid,robot,at,**kwargs):
+            blocked.append((cid,robot,initial.flow.records[cid].reserved_cell,initial.clock.table.get(robot)))
+            raise ValueError("unload revalidation failed: injected conflict")
+        with patch.object(fleet.tx,"begin_storage_drop",side_effect=deny_drop), patch.object(fleet.tx,"search_and_retarget_inbound",side_effect=ValueError("no safe candidate")):
+            with self.assertRaisesRegex(ValueError,"safe retarget unavailable"):
+                fleet.run()
+        cid,robot,cell,plan=blocked[0]
+        self.assertEqual(fleet.runner.engine.status,"FAILED");self.assertEqual(initial.flow.carriers,{robot:cid})
+        self.assertEqual(initial.flow.reservations,{cell:cid});self.assertEqual(initial.clock.table.get(robot),plan)
+        self.assertEqual(fleet.storage_retargets,[]);self.assertEqual(initial.flow.inventory,{})
+        self.assertGreaterEqual(initial.clock.meters[robot].battery.remaining_wh,25);initial.flow.validate()
+
+    def test_repeated_storage_conflicts_stop_after_configured_retarget_limit(self):
+        from unittest.mock import patch
+        work=Workload((Inbound("a",0,"in1"),),(Outbound("a",1000,"out1"),),())
+        config=ScenarioConfig(robot_count=2,seed=1,max_local_recovery_attempts=2)
+        initial=initialize(Scenario.create(MAP,work,config));fleet=FleetMixedConcurrentDispatcher(initial)
+        with patch.object(fleet.tx,"begin_storage_drop",side_effect=ValueError("unload revalidation failed: injected persistent conflict")):
+            with self.assertRaisesRegex(ValueError,"bounded automatic storage retarget attempts exhausted"):
+                fleet.run()
+        self.assertEqual(len(fleet.storage_retargets),2);self.assertEqual(fleet.auto_storage_retarget_attempts["a"],2)
+        cargo=initial.flow.records["a"];self.assertEqual(cargo.state,"CARRIED_INBOUND")
+        self.assertEqual(initial.flow.carriers[cargo.robot],"a");self.assertEqual(initial.flow.reservations[cargo.reserved_cell],"a")
+        self.assertEqual(initial.flow.inventory,{});self.assertGreaterEqual(initial.clock.meters[cargo.robot].battery.remaining_wh,25)
+        initial.flow.validate()
+
+    def test_blocked_unload_waits_for_real_inflight_vehicle(self):
+        from unittest.mock import patch
+        work=Workload((Inbound("a",10,"in1"),Inbound("b",7,"in2")),
+            (Outbound("i",0,"out1"),Outbound("j",30,"out2"),Outbound("k",30,"out1"),Outbound("l",50,"out2"),
+             Outbound("a",50,"out1"),Outbound("b",80,"out2")),("i","j","k","l"))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=4,seed=1)))
+        fleet=FleetMixedConcurrentDispatcher(initial);original=fleet.tx.begin_storage_drop;blocked=[];observed=[]
+        def deny_first(cid,robot,at,**kwargs):
+            if not blocked and fleet.runner.members:
+                cargo=initial.flow.records[cid];blocked.append((cid,robot,at,cargo.reserved_cell))
+                raise ValueError("new pallet conflicts with an existing vehicle reservation")
+            return original(cid,robot,at,**kwargs)
+        def observe(world,at,shared):
+            if not blocked or at!=blocked[0][2]:return
+            cid,robot,_,cell=blocked[0];cargo=world.flow.records[cid]
+            self.assertEqual(cargo.state,"CARRIED_INBOUND");self.assertEqual(cargo.robot,robot)
+            self.assertEqual(world.flow.reservations[cell],cid);self.assertEqual(world.meters[robot].state,"WAIT")
+            self.assertTrue(shared.members);observed.append(at)
+        fleet.runner.add_after_batch(observe)
+        with patch.object(fleet.tx,"begin_storage_drop",side_effect=deny_first):
+            self.assertIn(fleet.run(),("COMPLETED","STALLED"))
+        self.assertTrue(blocked);self.assertTrue(observed)
+        histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
+        for i,r in enumerate(fleet.robots):
+            for other in fleet.robots[i+1:]:self.assertFalse(analytic_collision(histories[r],histories[other],.475,.475))
+        self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
+        self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
+        initial.flow.validate()
