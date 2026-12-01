@@ -815,3 +815,32 @@ class RetargetConcurrentArrivalTests(unittest.TestCase):
         self.assertTrue(all(c.state=="DEPARTED" and c.departed_time>=c.release_time for c in initial.flow.records.values()))
         self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
         initial.flow.validate()
+
+    def test_pause_during_retarget_matches_uninterrupted_real_run(self):
+        work=Workload((Inbound("a",0,"in1"),Inbound("b",23,"in2")),(Outbound("a",1000,"out1"),Outbound("b",1001,"out2")),())
+        results=[]
+        for paused in (False,True):
+            initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1)))
+            fleet=FleetMixedConcurrentDispatcher(initial);seen={}
+            def observe(world,at,shared):
+                cargo=world.flow.records["a"]
+                if cargo.state!="CARRIED_INBOUND" or cargo.robot not in shared.members or seen:return
+                robot=cargo.robot;end=world.table.get(robot).trajectory.end_time;seen["scheduled"]=end
+                def retarget(current,when,execution):
+                    fleet.request_inbound_retarget(robot,when);seen["end"]=current.table.get(robot).trajectory.end_time
+                shared.schedule_action(end,10,retarget)
+            fleet.runner.add_after_batch(observe)
+            fleet.runner.schedule_action(23.2,20,(lambda world,at,shared:shared.engine.pause()) if paused else (lambda world,at,shared:None))
+            if paused:
+                self.assertEqual(fleet.run(),"PAUSED");self.assertLess(23.2,seen["end"])
+                before=tuple((r,m.battery.remaining_wh,m.state) for r,m in sorted(initial.clock.meters.items()))
+                with self.assertRaises(ValueError):fleet.run()
+                self.assertEqual(initial.flow.time,23.2)
+                self.assertEqual(before,tuple((r,m.battery.remaining_wh,m.state) for r,m in sorted(initial.clock.meters.items())))
+                fleet.runner.engine.resume()
+            self.assertEqual(fleet.run(),"COMPLETED")
+            events=tuple((e.time,e.kind,e.entity,e.version) for e in fleet.runner.engine.processed if e.kind!="WORLD_ACTION")
+            energy=tuple((r,m.battery.remaining_wh,m.state_seconds,m.empty_distance_m,m.loaded_distance_m) for r,m in sorted(initial.clock.meters.items()))
+            results.append((fleet.storage_retargets,fleet.inbound_assignments,fleet.assignments,fleet.paths,events,energy,
+                            tuple(initial.inventory_timeline.intervals),tuple(initial.flow.records.values())))
+        self.assertEqual(results[0],results[1])
