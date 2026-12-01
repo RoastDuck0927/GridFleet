@@ -446,6 +446,9 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
     def test_recovery_clears_aged_stock_exit_in_eight_car_run(self):
         self._assert_real_recovery(8,seed=5)
 
+    def test_stored_only_recovery_in_eight_car_run(self):
+        self._assert_real_recovery(8,seed=8)
+
     def _assert_real_recovery(self,robot_count,seed=1):
         from test_fleet_motion import independent_loaded_pallet_collision
         work=Workload((Inbound("a",0,"in1"),Inbound("b",0,"in2")),

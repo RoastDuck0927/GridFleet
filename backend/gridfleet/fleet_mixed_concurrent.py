@@ -74,6 +74,11 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             if at<cargo.release_time:continue
             heads.append(cargo)
             targets.extend((f.row,f.col) for f in flow.map.facilities if f.id in (cargo.inbound_port,cargo.outbound_port))
+        if not heads and self.runner.engine.status!="CREATED":
+            for cargo in flow.records.values():
+                if cargo.state!="STORED" or at<cargo.release_time:continue
+                targets.append(cargo.cell)
+                targets.extend((f.row,f.col) for f in flow.map.facilities if f.id==cargo.outbound_port)
         # A long-waiting stored outbound can unlock work even while a released
         # inbound head exists. Prefer clearing its occupied exit before trying
         # unrelated cars; very recent releases keep the usual head ordering.
