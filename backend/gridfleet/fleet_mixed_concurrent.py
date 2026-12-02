@@ -23,7 +23,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
         self.storage_retargets=[];self.auto_storage_retarget_attempts={}
         from collections import OrderedDict
-        self._preflight_allocations=OrderedDict()
+        self._preflight_allocations=OrderedDict();self._batch_inbound_charger_routes=None
         super().__init__(initialized,allow_inbound=True)
         self.runner.add_floor_provider(self._refresh_carrier_energy)
 
@@ -185,7 +185,13 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                 outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);target=(outlet.row,outlet.col)
             else:target=cargo.reserved_cell if cargo.reserved_cell is not None else flow._allocation(cargo).cell
             if target is None:return None
-            route=self._charger_route(robot,target,at,self._other_occupied(robot,at))
+            blocked=self._other_occupied(robot,at)
+            cache=self._batch_inbound_charger_routes
+            key=(robot,target,at,frozenset(blocked))
+            if cache is not None and key in cache:route=cache[key]
+            else:
+                route=self._charger_route(robot,target,at,blocked)
+                if cache is not None:cache[key]=route
             if route is None:return None
             charge_wh,_,_,protected=route
             queue_wh=energy_for(c.idle_power,max(0,len(self.robots)-1)*c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
@@ -409,16 +415,21 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         flow=world.flow;c=self.config;tasks=[];edges=[];offers={}
         heads=[flow.records[cid] for cid in flow.inbound_active.values() if cid is not None and flow.records[cid].claimed_inbound_robot is None and flow.records[cid].pending_inbound_robot is None]
         total=sum(row.count("S") for row in flow.map.grid)
-        with flow.allocation_batch(self._preflight_allocations):
-            for cargo in heads:
-                wait=at-cargo.arrival_time
-                score=task_priority(kind="OUTBOUND" if at>=cargo.release_time else "INBOUND",wait_seconds=wait,queue_length=len(flow.queues[cargo.inbound_port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.weights)
-                tasks.append(WaitingTask(cargo.cargo_id,score.points,wait))
-                for robot in free:
-                    offer=self._offer_inbound(robot,cargo,at)
-                    if offer is not None:
-                        offers[(robot,cargo.cargo_id)]=offer
-                        edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+        from collections import OrderedDict
+        self._batch_inbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
+        try:
+            with flow.allocation_batch(self._preflight_allocations):
+                for cargo in heads:
+                    wait=at-cargo.arrival_time
+                    score=task_priority(kind="OUTBOUND" if at>=cargo.release_time else "INBOUND",wait_seconds=wait,queue_length=len(flow.queues[cargo.inbound_port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.weights)
+                    tasks.append(WaitingTask(cargo.cargo_id,score.points,wait))
+                    for robot in free:
+                        offer=self._offer_inbound(robot,cargo,at)
+                        if offer is not None:
+                            offers[(robot,cargo.cargo_id)]=offer
+                            edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+        finally:
+            self._batch_inbound_charger_routes=None;self._batch_outbound_coverage=None
         return tuple(tasks),tuple(edges),offers
 
     def _commit_additional_offer(self,world,at,runner,robot,cid,offer):
