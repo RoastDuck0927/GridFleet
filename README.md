@@ -2,7 +2,7 @@
 
 智能多机器人仓储调度与三维仿真平台（Intelligent Multi-Robot Warehouse Simulation）。
 
-**状态：V1.0 需求基线已冻结；M0/M1 已验收，核心算法和仿真集成进行中，完整仿真及 Web 尚不可运行。**
+**状态：V1.0 需求基线已冻结；M0–M3 已验收，M4 进行中。现有真实小场景二维回放预览；完整三维工作台及默认规模仿真尚未验收。**
 
 GridFleet 面向算法研究，模拟带专用通道的托盘密集存储仓库。在完整 Excel 出入库计划、禁止移库、四向小车运动学及能源约束下，联合规划初始货位、动态入库货位、任务分配和无冲突交通，优先提高订单完成率、降低拒绝率，再优化出库效率、吞吐量和资源成本。
 
@@ -23,7 +23,7 @@ Python 独立仿真核心 + FastAPI / WebSocket + SQLite / 本地文件；React 
 
 单次完整仿真（可选择 Hungarian 或最近空闲车策略）、2D 地图编辑与 3D 实体仿真、Excel 导入及 Mock 生成、运行控制、历史回放与结果导出。无批量对照实验、消融实验、真实设备控制、货物移库。
 
-当前仅有 M0 工程基础；仿真及业务功能尚未实现，性能与算法效果须在后续实现阶段验证。
+核心引擎已支持受限真实多车混合仿真；高密度交通恢复、完整工作台和规模验收仍在开发。
 
 ## 开发环境（M0）
 
@@ -48,3 +48,14 @@ uv run --locked gridfleet initialize map.json workload.xlsx initial.json --seed 
 ```
 
 `initialize` 只计算并验证初始状态，不执行仿真；结果包含实际优化评分、货物位置、虚拟出库证据和车辆位置。完整进度与限制见 STATE。
+
+## 云端开发预览
+
+开发预览回放一组真实完成的 8×12、4 车混合任务，展示实际车辆位置和库存时间线；界面是二维采样回放，不代表三维工作台或默认规模验收。
+
+```bash
+OPENBLAS_NUM_THREADS=1 uv run --locked --offline python scripts/build_preview.py
+python3 -m http.server 8765 --bind 127.0.0.1 --directory preview
+```
+
+在本地建立 `ssh -L 8765:127.0.0.1:8765 root@39.97.225.16`，然后访问 `http://127.0.0.1:8765/`。进度与限制见 [开发状态](docs/STATE.md)。
