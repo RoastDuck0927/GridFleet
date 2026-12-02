@@ -383,8 +383,22 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if key in cache:
                 path=cache[key];cache.move_to_end(key)
             else:
-                planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
-                planner.update_blocked(add=blocked);path=planner.path();cache[key]=path
+                # A shortest deterministic path remains the same if obstacles
+                # are only added away from it. A previously unreachable route
+                # also remains unreachable as obstacles are added.
+                for cell in blocked:
+                    if (not isinstance(cell,tuple) or len(cell)!=2 or any(type(v) is not int for v in cell)
+                            or not (0<=cell[0]<self.clock.flow.map.rows and 0<=cell[1]<self.clock.flow.map.cols)):
+                        raise ValueError("invalid blocked cell")
+                missing=object();path=missing
+                for old_key,old_path in reversed(cache.items()):
+                    if old_key[:3]!=key[:3] or not old_key[3]<=key[3]:continue
+                    if old_path is None or all(cell not in blocked for cell in old_path):
+                        path=old_path;break
+                if path is missing:
+                    planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
+                    planner.update_blocked(add=blocked);path=planner.path()
+                cache[key]=path
                 if len(cache)>256:cache.popitem(last=False)
             if path is None:continue
             tr=self._build(path,at);wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power)

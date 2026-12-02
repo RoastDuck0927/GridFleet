@@ -1,4 +1,5 @@
 """Incremental D* Lite on a finite four-neighbour unit-cost grid."""
+from functools import lru_cache
 from heapq import heappop, heappush
 from itertools import count
 from math import inf
@@ -117,11 +118,28 @@ class DStarLite:
         return tuple(result)
 
 
+@lru_cache(maxsize=32)
+def _validate_immutable_navigation_map(warehouse_map):
+    warehouse_map.validate()
+
+
+def _navigation_map_is_immutable(warehouse_map):
+    from gridfleet.map import Facility,WarehouseMap
+    return (type(warehouse_map) is WarehouseMap and type(warehouse_map.grid) is tuple
+            and all(type(row) is str for row in warehouse_map.grid)
+            and type(warehouse_map.facilities) is tuple
+            and all(type(f) is Facility and type(f.id) is str and type(f.type) is str
+                    and type(f.row) is int and type(f.col) is int for f in warehouse_map.facilities)
+            and type(warehouse_map.rows) is int and type(warehouse_map.cols) is int
+            and type(warehouse_map.cell_size_meters) in (int,float) and type(warehouse_map.schema_version) is int)
+
+
 def for_task(warehouse_map, start: Cell, goal: Cell, *, loaded: bool,
              inventory: set[Cell], allowed_facilities: frozenset[str] = frozenset(),
              handling_cargo_cell: Cell | None = None) -> DStarLite:
     """Construct one static navigation view; only task endpoints may be facilities."""
-    warehouse_map.validate()
+    if _navigation_map_is_immutable(warehouse_map):_validate_immutable_navigation_map(warehouse_map)
+    else:warehouse_map.validate()
     facilities={f.id:f for f in warehouse_map.facilities}
     if not allowed_facilities <= set(facilities):
         raise ValueError('unknown facility')

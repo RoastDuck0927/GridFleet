@@ -19,11 +19,28 @@ class FleetChargerPathCacheTests(unittest.TestCase):
             later=fleet._charger_route(robot,start,10,blocked);self.assertEqual(planner.call_count,1)
             self.assertIsNotNone(first);self.assertIsNotNone(later)
             self.assertEqual(first[1:],later[1:]);self.assertAlmostEqual(first[0],later[0])
-            different=blocked|{(1,1)}
+            different=blocked|{first[2][1]}
             cached=fleet._charger_route(robot,start,10,different);self.assertEqual(planner.call_count,2)
             fleet._charge_path_cache.clear()
             fresh=fleet._charger_route(robot,start,10,different);self.assertEqual(planner.call_count,3)
             self.assertEqual(cached,fresh)
+    def test_monotone_blockers_reuse_only_unchanged_shortest_route(self):
+        world=initialize(Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=2,seed=1)))
+        fleet=FleetMixedConcurrentDispatcher(world);robot=fleet.robots[0];start=fleet._cell(robot,0)
+        blocked={fleet._cell(fleet.robots[1],0)};fleet._charge_path_cache.clear()
+        with patch("gridfleet.fleet_initial_concurrent.for_task",wraps=for_task) as planner:
+            baseline=fleet._charger_route(robot,start,10,blocked);self.assertIsNotNone(baseline)
+            extra=next((r,c) for r in range(MAP.rows) for c in range(MAP.cols)
+                       if (r,c) not in blocked and (r,c) not in baseline[2])
+            expanded=blocked|{extra};cached=fleet._charger_route(robot,start,10,expanded)
+            self.assertEqual(planner.call_count,1)
+            fleet._charge_path_cache.clear()
+            fresh=fleet._charger_route(robot,start,10,expanded)
+            self.assertEqual(planner.call_count,2);self.assertEqual(cached,fresh)
+            fleet._charger_route(robot,start,10,blocked)
+            self.assertEqual(planner.call_count,3)
+            with self.assertRaises(ValueError):fleet._charger_route(robot,start,10,expanded|{(-1,0)})
+
     def test_real_mixed_run_matches_fresh_searches(self):
         work=Workload((Inbound("a",0,"in1"),Inbound("b",5,"in2")),
             (Outbound("i",0,"out1"),Outbound("j",30,"out2"),Outbound("a",80,"out1"),Outbound("b",90,"out2")),("i","j"))

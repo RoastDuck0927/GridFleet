@@ -94,3 +94,24 @@ class PreExpansionUpdatesTests(unittest.TestCase):
             planner.update_blocked(add=cells);blocked.update(cells)
             route=planner.path();distance=oracle(7,8,planner.start,planner.goal,blocked)
             self.assertEqual(None if route is None else len(route)-1,distance)
+
+class NavigationMapValidationCacheTests(unittest.TestCase):
+    def test_only_immutable_maps_reuse_validation(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from gridfleet.dstar import for_task,_validate_immutable_navigation_map
+        from gridfleet.map import MapError,WarehouseMap
+        from test_storage import MAP
+        _validate_immutable_navigation_map.cache_clear()
+        self.addCleanup(_validate_immutable_navigation_map.cache_clear)
+        original=WarehouseMap.validate
+        with patch.object(WarehouseMap,"validate",autospec=True,side_effect=original) as checks:
+            for _ in range(3):
+                self.assertIsNotNone(for_task(MAP,(1,1),(1,5),loaded=False,inventory=set(),allowed_facilities=frozenset({"out"})).path())
+            self.assertEqual(checks.call_count,1)
+            mutable=replace(MAP,grid=list(MAP.grid))
+            self.assertIsNotNone(for_task(mutable,(1,1),(1,5),loaded=False,inventory=set(),allowed_facilities=frozenset({"out"})).path())
+            mutable.grid[0]="X"+mutable.grid[0][1:]
+            with self.assertRaises(MapError):
+                for_task(mutable,(1,1),(1,5),loaded=False,inventory=set(),allowed_facilities=frozenset({"out"}))
+            self.assertEqual(checks.call_count,3)
