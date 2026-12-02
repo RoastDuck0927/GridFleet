@@ -446,6 +446,12 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
     def test_recovery_clears_aged_stock_exit_in_eight_car_run(self):
         self._assert_real_recovery(8,seed=5)
 
+    def test_extended_recovery_completes_eight_car_seed_one(self):
+        self._assert_real_recovery(8,seed=1)
+
+    def test_extended_recovery_completes_eight_car_seed_three(self):
+        self._assert_real_recovery(8,seed=3)
+
     def test_stored_only_recovery_in_eight_car_run(self):
         self._assert_real_recovery(8,seed=8)
 
@@ -522,7 +528,9 @@ class MixedClearanceOrderingTests(unittest.TestCase):
                 work=Workload((Inbound("a",a,"in1"),Inbound("b",b,"in2")),
                     (Outbound("i",r[0],"out1"),Outbound("j",r[1],"out2"),Outbound("k",r[1],"out1"),Outbound("l",r[2],"out2"),
                      Outbound("a",r[2],"out1"),Outbound("b",r[3],"out2")),("i","j","k","l"))
-                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=n,seed=seed)))
+                # This fixture depends on the historical recovery search order
+                # to exercise simultaneous carrier and outbound clearance.
+                initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=n,seed=seed,max_local_recovery_attempts=5)))
                 fleet=ObservedFleet(initial);status=fleet.run()
                 self.assertIn(status,("COMPLETED","STALLED"));self.assertTrue(fleet.clearance_cases)
                 self.assertEqual(status,"COMPLETED")

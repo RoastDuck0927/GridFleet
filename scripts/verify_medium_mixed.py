@@ -26,7 +26,7 @@ outbound=tuple(Outbound(chr(105+i),40*i,"out1" if i%2==0 else "out2") for i in r
     Outbound(chr(97+i),120+20*i,"out1" if i%2==0 else "out2") for i in range(4))
 work=Workload(inbound,outbound,("i","j","k","l"));results=[]
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--recovery-attempts",type=int,default=5,help="maximum bounded local recovery attempts (default: 5)")
+parser.add_argument("--recovery-attempts",type=int,default=10,help="maximum bounded local recovery attempts (default: 10)")
 args=parser.parse_args()
 if args.recovery_attempts<=0:parser.error("recovery attempts must be positive")
 for count in (4,6,8,10,12,16):

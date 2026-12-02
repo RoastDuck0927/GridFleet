@@ -35,7 +35,7 @@ class ScenarioConfig:
     energy_reserve: float = 0.05
     storage_candidate_batch: int = 20
     deadlock_wait: float = 10.0
-    max_local_recovery_attempts: int = 5
+    max_local_recovery_attempts: int = 10
     initial_avoid_radius: int = 5
     outbound_processing_time: float = 2.0
     inbound_queue_capacity: int | None = None

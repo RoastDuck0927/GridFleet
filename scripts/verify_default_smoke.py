@@ -19,7 +19,7 @@ from gridfleet.workload import Inbound,Outbound,Workload
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--robots",type=int,default=2,help="number of real simulated vehicles (default: 2)")
-parser.add_argument("--recovery-attempts",type=int,default=5,help="maximum local recovery attempts (default: 5)")
+parser.add_argument("--recovery-attempts",type=int,default=10,help="maximum local recovery attempts (default: 10)")
 args=parser.parse_args()
 if args.robots<=0 or args.recovery_attempts<=0:parser.error("robot count and recovery attempts must be positive")
 started=perf_counter()
