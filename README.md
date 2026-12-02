@@ -51,11 +51,11 @@ uv run --locked gridfleet initialize map.json workload.xlsx initial.json --seed 
 
 ## 云端开发预览
 
-开发预览回放一组真实完成的 8×12、4 车混合任务，展示实际车辆位置和库存时间线；界面是二维采样回放，不代表三维工作台或默认规模验收。
+开发预览回放真实完成的 8×12 混合任务，也可在页面选择 4、6 或 8 辆车和随机种子重新计算；展示实际车辆位置和库存时间线。界面是二维采样回放，不代表三维工作台或默认规模验收。
 
 ```bash
 OPENBLAS_NUM_THREADS=1 uv run --locked --offline python scripts/build_preview.py
-python3 -m http.server 8765 --bind 127.0.0.1 --directory preview
+OPENBLAS_NUM_THREADS=1 uv run --locked --offline python scripts/preview_server.py
 ```
 
 在本地建立 `ssh -L 8765:127.0.0.1:8765 root@39.97.225.16`，然后访问 `http://127.0.0.1:8765/`。进度与限制见 [开发状态](docs/STATE.md)。

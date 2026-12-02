@@ -14,7 +14,9 @@ from gridfleet.workload import Inbound,Outbound,Workload
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--output",type=Path,default=Path(__file__).resolve().parents[1]/"preview"/"data.json")
-output=parser.parse_args().output
+parser.add_argument("--robots",type=int,default=4)
+parser.add_argument("--seed",type=int,default=1)
+args=parser.parse_args();output=args.output
 
 m=WarehouseMap.from_dict({"schemaVersion":1,"rows":8,"cols":12,"cellSizeMeters":1,
   "grid":["IAAAAAAAAAAO","ASSSSSSSSSSA","AAAAAAAAAAAA","ASSSSSSSSSSA","AAAAAAAAAAAA","ASSSSSSSSSSA","AAAAAAAAAAAA","IAAAACAAAAAO"],
@@ -25,9 +27,12 @@ inbound=tuple(Inbound(chr(97+i),20*i,"in1" if i%2==0 else "in2") for i in range(
 outbound=tuple(Outbound(chr(105+i),40*i,"out1" if i%2==0 else "out2") for i in range(4))+tuple(
     Outbound(chr(97+i),120+20*i,"out1" if i%2==0 else "out2") for i in range(4))
 work=Workload(inbound,outbound,("i","j","k","l"))
-world=initialize(Scenario.create(m,work,ScenarioConfig(robot_count=4,seed=1)))
+world=initialize(Scenario.create(m,work,ScenarioConfig(robot_count=args.robots,seed=args.seed)))
 fleet=FleetMixedConcurrentDispatcher(world);status=fleet.run();world.flow.validate();report=cargo_report(world.flow)
-if status!="COMPLETED":raise RuntimeError("preview simulation did not complete: "+str(fleet.runner.engine.failure))
+if status!="COMPLETED":
+    import sys
+    print("仿真未完成："+str(fleet.runner.engine.failure),file=sys.stderr)
+    raise SystemExit(1)
 duration=world.flow.time;step=.5;frames=[]
 for tick in range(int(duration/step)+2):
     at=min(tick*step,duration);robots=[]
@@ -46,7 +51,7 @@ for c in world.flow.records.values():
 events.sort(key=lambda e:(e["time"],e["text"]))
 data={"map":m.to_dict(),"status":status,"duration":duration,"sampleSeconds":step,"frames":frames,"events":events,
       "planned":report.planned_outbound,"completed":report.completed_outbound,"failed":report.failed_outbound,"unfinished":report.unfinished_outbound,
-      "robots":len(fleet.robots),"initial":len(world.layout.stocks),"inbound":len(work.inbound),"seed":1}
+      "robots":len(fleet.robots),"initial":len(world.layout.stocks),"inbound":len(work.inbound),"seed":args.seed}
 encoded=json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
 with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=output.parent,prefix=".preview-",delete=False) as stream:
     temporary=Path(stream.name)
