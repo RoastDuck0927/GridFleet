@@ -151,30 +151,39 @@ def _validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states
     indexed = {s.cargo_id: s for s in stocks}
     pending = frozenset(s.cargo_id for s in stocks if s.release_time is not None)
     permanent = {s.cell for s in stocks if s.release_time is None}
-    stack = [(pending, ())]
+    # Keep one iterator per DFS depth instead of materializing a new pending
+    # set and full evidence tuple for every sibling. Equal release times can
+    # otherwise create hundreds of thousands of large copies at once.
+    stack = [(pending, (), None)]
     visited = set()
     explored = 0
     while stack and explored < max_states:
-        remaining, evidence = stack.pop()
-        if remaining in visited:
-            continue
-        visited.add(remaining); explored += 1
-        if not remaining:
-            return ValidationResult(True, evidence, 'validated', explored)
-        earliest = min(indexed[cid].release_time for cid in remaining)
-        occupied = permanent | {indexed[cid].cell for cid in remaining}
-        candidates = []
-        for cid in sorted(remaining):
-            item = indexed[cid]
-            if item.release_time != earliest:
-                continue
-            route = _path(m, item.cell, outlets[item.outbound_port], occupied - {item.cell})
-            if route is not None:
-                candidates.append((cid, route))
-        for cid, route in reversed(candidates):
-            item = indexed[cid]
-            stack.append((remaining - {cid}, evidence + (Removal(cid, item.release_time, route),)))
-    reason = 'search limit reached' if stack else 'no release-ordered path found by validator'
+        remaining, evidence, choices = stack[-1]
+        if choices is None:
+            if remaining in visited:
+                stack.pop();continue
+            visited.add(remaining);explored += 1
+            if not remaining:
+                return ValidationResult(True, evidence, "validated", explored)
+            earliest=min(indexed[cid].release_time for cid in remaining)
+            occupied=permanent | {indexed[cid].cell for cid in remaining}
+            def paths(ordered,occupied_cells,earliest_release):
+                for cid in ordered:
+                    item=indexed[cid]
+                    if item.release_time!=earliest_release:continue
+                    route=_path(m,item.cell,outlets[item.outbound_port],occupied_cells-{item.cell})
+                    if route is not None:yield cid,route
+            choices=paths(sorted(remaining),occupied,earliest)
+            stack[-1]=(remaining,evidence,choices)
+        try:cid,route=next(choices)
+        except StopIteration:
+            stack.pop();continue
+        item=indexed[cid]
+        stack.append((remaining-{cid},evidence+(Removal(cid,item.release_time,route),),None))
+    # Exhausted lazy frames are not pending branches. Probe the remaining
+    # iterators to retain the eager search failure distinction at the limit.
+    pending_branch=any(choices is None or next(choices,None) is not None for _,_,choices in reversed(stack))
+    reason = "search limit reached" if pending_branch else "no release-ordered path found by validator"
     return ValidationResult(False, (), reason, explored)
 
 
@@ -245,20 +254,28 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
         return seen & set(cells)
     base = {port:accessible(pos, set()) for port,pos in inbound_ports.items()}
     weight_sum = weights.outbound + weights.depth + weights.blocking + weights.traffic
-    def breakdown(proposed, evidence, summaries=None, added=None, totals=None):
+    def breakdown(proposed, evidence, summaries=None, added=None, totals=None, added_distance=None, baseline=None):
         if totals is None:
             distance=sum((len(ev.path)-1) / max_distance for ev in evidence) / len(proposed)
             mismatch=sum(abs(depth[s.cell] / max_depth-ranks[s.release_time]) for s in proposed) / len(proposed)
             congestion=sum(traffic.get(s.cell,0.0) for s in proposed) / len(proposed)
         else:
             current=proposed[-1]
-            distance=(totals[0]+(len(evidence[0].path)-1)/max_distance)/len(proposed)
+            distance=(totals[0]+(len(evidence[0].path)-1 if added_distance is None else added_distance)/max_distance)/len(proposed)
             mismatch=(totals[1]+abs(depth[current.cell]/max_depth-ranks[current.release_time]))/len(proposed)
             congestion=(totals[2]+traffic.get(current.cell,0.0))/len(proposed)
-        occupied = {s.cell for s in proposed}
         total_demand = sum(demand.values())
         blocked = 0.0
-        if total_demand:
+        if baseline is not None:
+            for port,amount in demand.items():
+                if amount==0:continue
+                available,unreachable,impact=baseline[port]
+                count=len(available)-(added in available)
+                if count:
+                    missing=len(unreachable)-(added in unreachable)+impact.get(added,0)
+                    blocked += amount / total_demand * missing / count
+        elif total_demand:
+            occupied = {s.cell for s in proposed}
             for port, amount in demand.items():
                 if amount == 0:continue
                 available_before = base[port] - occupied
@@ -280,17 +297,21 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                     sum(abs(depth[item.cell]/max_depth-ranks[item.release_time]) for item in existing),
                     sum(traffic.get(item.cell,0.0) for item in existing))
             summaries={port:_storage_impact(m,pos,used) for port,pos in inbound_ports.items() if demand.get(port,0)>0}
+            # The available and unreachable sets differ between candidates by
+            # only their one newly occupied cell; compute them once per beam.
+            baseline={port:(base[port]-used,(base[port]-used)-reachable,impact)
+                      for port,(reachable,impact) in summaries.items()}
             # All existing cargo releases no earlier than the cargo currently
             # inserted. If it can leave first, the existing verified sequence
             # remains valid; a single reverse BFS supplies all such paths.
             facility=next(f for f in m.facilities if f.id==cargo.outbound_port)
             goal=(facility.row,facility.col)
-            parent={goal:None};queue=deque([goal])
+            parent={goal:None};distance_to_goal={goal:0};queue=deque([goal])
             while queue:
                 node=queue.popleft()
                 for nxt in m.neighbors(*node):
                     if nxt in parent or nxt in used or m.grid[nxt[0]][nxt[1]] not in 'SA':continue
-                    parent[nxt]=node;queue.append(nxt)
+                    parent[nxt]=node;distance_to_goal[nxt]=distance_to_goal[node]+1;queue.append(nxt)
             has_equal_release=any(item.release_time==cargo.release_time for item in existing)
             for cell in cells:
                 if cell in used:
@@ -300,10 +321,7 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                 fast_totals=None
                 if cell in parent:
                     fast_totals=totals
-                    route=[];node=cell
-                    while node is not None:
-                        route.append(node);node=parent[node]
-                    evidence=(Removal(cargo.cargo_id,cargo.release_time,tuple(route)),)+previous_evidence
+                    evidence=None
                 elif has_equal_release:
                     # Equal-time goods can unblock one another in another order.
                     result=_validate_temporal(m,proposed,max_states=max_validator_states)
@@ -311,10 +329,20 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                     evidence=result.evidence
                 else:
                     continue
-                parts = dict(breakdown(proposed, evidence, summaries, cell, fast_totals))
+                parts = dict(breakdown(proposed, evidence, summaries, cell, fast_totals, distance_to_goal[cell] if fast_totals is not None else None, baseline))
                 score = (weights.outbound * parts['outbound'] + weights.depth * parts['depth'] +
                          weights.blocking * parts['blocking'] + weights.traffic * parts['traffic']) / weight_sum
+                # Most candidates cannot enter the beam. Avoid building their
+                # path evidence and deterministic tie key while preserving the
+                # exact score and ordering used by the exhaustive comparison.
+                if len(next_beam)>=beam_width and score>next_beam[-1][0]:continue
                 tie = tuple(sorted((s.cargo_id, s.cell) for s in proposed))
+                if len(next_beam)>=beam_width and (score,tie)>=(next_beam[-1][0],next_beam[-1][1]):continue
+                if fast_totals is not None:
+                    route=[];node=cell
+                    while node is not None:
+                        route.append(node);node=parent[node]
+                    evidence=(Removal(cargo.cargo_id,cargo.release_time,tuple(route)),)+previous_evidence
                 # Keep only the best beam entries as candidates arrive; the
                 # ordering is exactly the same as sorting all candidates.
                 insort(next_beam,(score,tie,proposed,evidence))
