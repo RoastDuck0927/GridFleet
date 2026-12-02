@@ -301,20 +301,25 @@ class CargoFlow:
         key=(self.map,item,cargo.inbound_port,tuple(projected),tuple(protected),self.storage_candidate_batch,
              self.validator_max_states,self.storage_weights,demand)
         if self._allocation_cache is not None and key in self._allocation_cache:
+            self._allocation_cache.move_to_end(key)
             return self._allocation_cache[key]
         result=allocate_storage(self.map,item,cargo.inbound_port,tuple(projected),protected_inbounds=tuple(protected),
                                 batch_size=self.storage_candidate_batch,max_validator_states=self.validator_max_states,
                                 weights=self.storage_weights,future_inbound_demand=self.future_inbound_demand)
-        if self._allocation_cache is not None:self._allocation_cache[key]=result
+        if self._allocation_cache is not None:
+            self._allocation_cache[key]=result
+            if len(self._allocation_cache)>16:self._allocation_cache.popitem(last=False)
         return result
 
-    def allocation_batch(self):
+    def allocation_batch(self, cache=None):
         """Reuse identical optimizer inputs only within one synchronous preflight."""
         from contextlib import contextmanager
+        from collections import OrderedDict
+        if cache is not None and not isinstance(cache,OrderedDict):raise ValueError("invalid preflight cache")
         @contextmanager
         def batch():
             if self._allocation_cache is not None:raise ValueError("nested allocation batch")
-            self._allocation_cache={}
+            self._allocation_cache=OrderedDict() if cache is None else cache
             try:yield
             finally:self._allocation_cache=None
         return batch()

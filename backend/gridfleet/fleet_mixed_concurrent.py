@@ -22,6 +22,8 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.inbound_preempt_pending=set();self.cancelled_inbound_claims=[]
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
         self.storage_retargets=[];self.auto_storage_retarget_attempts={}
+        from collections import OrderedDict
+        self._preflight_allocations=OrderedDict()
         super().__init__(initialized,allow_inbound=True)
         self.runner.add_floor_provider(self._refresh_carrier_energy)
 
@@ -407,7 +409,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         flow=world.flow;c=self.config;tasks=[];edges=[];offers={}
         heads=[flow.records[cid] for cid in flow.inbound_active.values() if cid is not None and flow.records[cid].claimed_inbound_robot is None and flow.records[cid].pending_inbound_robot is None]
         total=sum(row.count("S") for row in flow.map.grid)
-        with flow.allocation_batch():
+        with flow.allocation_batch(self._preflight_allocations):
             for cargo in heads:
                 wait=at-cargo.arrival_time
                 score=task_priority(kind="OUTBOUND" if at>=cargo.release_time else "INBOUND",wait_seconds=wait,queue_length=len(flow.queues[cargo.inbound_port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.weights)
