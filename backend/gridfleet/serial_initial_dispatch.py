@@ -59,12 +59,27 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
         return approach,move,charger,task_wh
 
     def _unblocks(self,flow,cargo):
-        inventory=set(flow.inventory);after=inventory-{cargo.cell};count=0
-        for other in flow.records.values():
-            if other.state!='STORED' or other.cargo_id==cargo.cargo_id:continue
-            outlet=next(f for f in flow.map.facilities if f.id==other.outbound_port);goal=(outlet.row,outlet.col)
-            if _path(flow.map,other.cell,goal,inventory-{other.cell}) is None and _path(flow.map,other.cell,goal,after-{other.cell}) is not None:count+=1
-        return count
+        # Reverse reachability from each outlet answers all pallet queries on
+        # the same inventory in one traversal. A stored pallet is reachable
+        # exactly when it touches the corresponding free-space component.
+        from collections import deque
+        inventory=set(flow.inventory);after=inventory-{cargo.cell};m=flow.map
+        outlets={f.id:(f.row,f.col) for f in m.facilities if f.type=="OUTBOUND"}
+        def reachable(goal,blocked):
+            seen={goal};queue=deque([goal])
+            while queue:
+                node=queue.popleft()
+                for cell in m.neighbors(*node):
+                    if cell not in seen and cell not in blocked and m.grid[cell[0]][cell[1]] in "SA":
+                        seen.add(cell);queue.append(cell)
+            return seen
+        relevant=[item for item in flow.records.values() if item.state=="STORED" and item.cargo_id!=cargo.cargo_id]
+        used={item.outbound_port for item in relevant}
+        before={port:reachable(outlets[port],inventory) for port in used}
+        after_reach={port:reachable(outlets[port],after) for port in used}
+        return sum(not any(cell in before[item.outbound_port] for cell in m.neighbors(*item.cell))
+                   and any(cell in after_reach[item.outbound_port] for cell in m.neighbors(*item.cell))
+                   for item in relevant)
 
     def _select(self,world,at,ready):
         candidates={};tasks=[];edges=[];total=sum(row.count('S') for row in world.flow.map.grid)
