@@ -74,7 +74,14 @@ class DStarLite:
         self.blocked.update(add); self.blocked.difference_update(remove)
         affected=set(changed)
         for cell in changed: affected.update(self._neighbors(cell))
-        for cell in sorted(affected): self._update_vertex(cell)
+        # Before any expansion all non-goal values are infinity. Updating a
+        # non-goal vertex can only record infinity, so avoid scanning its four
+        # neighbors while preserving the same rhs and queue state.
+        pristine=(not self.g and all(cell==self.goal or value==inf for cell,value in self.rhs.items())
+                  and all(cell==self.goal for cell in self._active))
+        for cell in sorted(affected):
+            if pristine and cell!=self.goal:self.rhs[cell]=inf
+            else:self._update_vertex(cell)
         self.edge_updates += len(changed)
 
     def move_start(self,start):

@@ -76,3 +76,21 @@ class TaskNavigationTests(unittest.TestCase):
             for_task(MAP,(1,1),(1,5),loaded=True,inventory=inventory,allowed_facilities=frozenset({'in','out'}))
         with self.assertRaises(ValueError):
             for_task(MAP,(1,1),(1,5),loaded=True,inventory=inventory,handling_cargo_cell=(1,3))
+
+class PreExpansionUpdatesTests(unittest.TestCase):
+    def test_multiple_initial_updates_then_incremental_changes_match_bfs(self):
+        rng=random.Random(202)
+        for _ in range(40):
+            planner=DStarLite(7,8,(0,0),(6,7));blocked=set()
+            for _ in range(4):
+                cells={(rng.randrange(7),rng.randrange(8)) for _ in range(6)}
+                if rng.choice((True,False)):
+                    planner.update_blocked(add=cells);blocked.update(cells)
+                else:
+                    planner.update_blocked(remove=cells);blocked.difference_update(cells)
+            route=planner.path();distance=oracle(7,8,planner.start,planner.goal,blocked)
+            self.assertEqual(None if route is None else len(route)-1,distance)
+            cells={(rng.randrange(7),rng.randrange(8)) for _ in range(4)}
+            planner.update_blocked(add=cells);blocked.update(cells)
+            route=planner.path();distance=oracle(7,8,planner.start,planner.goal,blocked)
+            self.assertEqual(None if route is None else len(route)-1,distance)
