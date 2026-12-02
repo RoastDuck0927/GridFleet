@@ -30,6 +30,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.loaded_replan_pending={};self.loaded_replans=[];self.loaded_replan_rejections=[]
         self._reposition_states=set();self._reposition_attempts=0
         self._candidate_conflicts={};self._traffic_tasks=();self._traffic_signature=None;self._traffic_failed_signature=None;self._traffic_defer_until=None;self.traffic_cycles=[]
+        self._batch_outbound_charger_routes=None
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
         if low:
@@ -398,7 +399,15 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def _offer(self,robot,cargo,at):
         flow=self.clock.flow;c=self.config;outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
         goal=(outlet.row,outlet.col);blocked=self._other_occupied(robot,at)
-        route=self._charger_route(robot,goal,at,blocked)
+        # Each candidate in this synchronous batch sees the same reservations.
+        # Reuse only an exact robot, time, goal and blocked-cell match; the
+        # accepted trip still undergoes all transaction and energy checks.
+        cache=self._batch_outbound_charger_routes
+        key=(robot,goal,at,frozenset(blocked))
+        if cache is not None and key in cache:route=cache[key]
+        else:
+            route=self._charger_route(robot,goal,at,blocked)
+            if cache is not None:cache[key]=route
         if route is None:return None
         charge_wh,station,path,protected_cells=route
         # A conservative full-target charging wait for each other vehicle.
@@ -649,15 +658,20 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 self._clear_traffic_waits();break
             self._candidate_conflicts={}
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
-            for cargo in ready:
-                score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
-                    inventory_fraction=len(flow.inventory)/total,unblocks=SerialInitialDispatcher._unblocks(self,flow,cargo),weights=self.weights)
-                tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
-                for robot in free:
-                    offer=self._offer(robot,cargo,at)
-                    if offer is not None:
-                        offers[(robot,cargo.cargo_id)]=offer
-                        edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+            components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in ready})
+            self._batch_outbound_charger_routes={}
+            try:
+                for cargo in ready:
+                    score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
+                        inventory_fraction=len(flow.inventory)/total,unblocks=SerialInitialDispatcher._unblocks(self,flow,cargo),weights=self.weights)
+                    tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
+                    if not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
+                    for robot in free:
+                        offer=self._offer(robot,cargo,at)
+                        if offer is not None:
+                            offers[(robot,cargo.cargo_id)]=offer
+                            edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+            finally:self._batch_outbound_charger_routes=None
             more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
             tasks.extend(more_tasks);edges.extend(more_edges);self._traffic_tasks=tuple(tasks)
             if not edges:

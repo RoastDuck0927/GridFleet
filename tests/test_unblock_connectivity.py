@@ -30,3 +30,41 @@ class UnblockConnectivityTests(unittest.TestCase):
                              and reachable(other.cell,goals[other.outbound_port],occupied-{other.cell,cargo.cell})
                              for other in records.values() if other.cargo_id!=cargo.cargo_id)
                 self.assertEqual(SerialInitialDispatcher._unblocks(None,flow,cargo),expected,(selected,cargo.cargo_id))
+
+    def test_outbound_prefilter_matches_real_dstar_loaded_reachability(self):
+        from gridfleet.dstar import for_task
+        m=test_fleet_mixed.MAP;randomizer=random.Random(19)
+        cells=[(r,c) for r,row in enumerate(m.grid) for c,k in enumerate(row) if k=="S"]
+        goals={f.id:(f.row,f.col) for f in m.facilities if f.type=="OUTBOUND"}
+        for _ in range(50):
+            selected=randomizer.sample(cells,randomizer.randrange(1,len(cells)+1))
+            records=[SimpleNamespace(cargo_id=str(i),cell=cell,outbound_port=randomizer.choice(tuple(goals)),state="STORED") for i,cell in enumerate(selected)]
+            flow=SimpleNamespace(map=m,inventory={x.cell:x.cargo_id for x in records})
+            components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),set(goals))
+            for item in records:
+                planner=for_task(m,item.cell,goals[item.outbound_port],loaded=True,inventory=set(flow.inventory),
+                    allowed_facilities=frozenset({item.outbound_port}),handling_cargo_cell=item.cell)
+                self.assertEqual(SerialInitialDispatcher._static_outbound_reachable(flow,item,components),planner.path() is not None)
+
+    def test_real_blocked_corridor_matches_unfiltered_fleet(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        from gridfleet.initialize import initialize
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Outbound,Workload
+        from test_storage import MAP as corridor
+        def run(filtered):
+            work=Workload((),tuple(Outbound(x,0,"out") for x in ("a","b","c")),("a","b","c"))
+            world=initialize(Scenario.create(corridor,work,ScenarioConfig(robot_count=1,seed=1)))
+            fleet=FleetInitialConcurrentDispatcher(world)
+            disabled=patch.object(SerialInitialDispatcher,"_static_outbound_reachable",return_value=True) if not filtered else nullcontext()
+            with patch.object(fleet,"_offer",wraps=fleet._offer) as calls,disabled:
+                status=fleet.run();count=calls.call_count
+            return (status,fleet.assignments,fleet.paths,fleet.workload_events.events,
+                    tuple((c.cargo_id,c.state,c.departed_time) for c in world.flow.records.values()),
+                    tuple((r,m.battery.remaining_wh) for r,m in sorted(world.clock.meters.items()))),count
+        reference,unfiltered=run(False);actual,filtered=run(True)
+        self.assertEqual(actual,reference);self.assertEqual(actual[0],"COMPLETED")
+        self.assertLess(filtered,unfiltered)

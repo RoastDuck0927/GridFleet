@@ -58,25 +58,33 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
         if not world.meters[self.robot].battery.can_accept(task_wh,charger,0,c.energy_reserve,charger_reachable=True):return None
         return approach,move,charger,task_wh
 
-    def _unblocks(self,flow,cargo):
-        # Reverse reachability from each outlet answers all pallet queries on
-        # the same inventory in one traversal. A stored pallet is reachable
-        # exactly when it touches the corresponding free-space component.
+    @staticmethod
+    def _outbound_components(flow,blocked,ports):
         from collections import deque
-        inventory=set(flow.inventory);after=inventory-{cargo.cell};m=flow.map
-        outlets={f.id:(f.row,f.col) for f in m.facilities if f.type=="OUTBOUND"}
-        def reachable(goal,blocked):
-            seen={goal};queue=deque([goal])
+        m=flow.map;goals={f.id:(f.row,f.col) for f in m.facilities if f.type=="OUTBOUND"}
+        result={}
+        for port in ports:
+            goal=goals[port];seen={goal};queue=deque([goal])
             while queue:
                 node=queue.popleft()
                 for cell in m.neighbors(*node):
                     if cell not in seen and cell not in blocked and m.grid[cell[0]][cell[1]] in "SA":
                         seen.add(cell);queue.append(cell)
-            return seen
+            result[port]=seen
+        return result
+
+    @staticmethod
+    def _static_outbound_reachable(flow,cargo,components):
+        return any(cell in components[cargo.outbound_port] for cell in flow.map.neighbors(*cargo.cell))
+
+    def _unblocks(self,flow,cargo):
+        # Reverse reachability answers all pallet queries for each outlet.
+        inventory=set(flow.inventory);after=inventory-{cargo.cell}
         relevant=[item for item in flow.records.values() if item.state=="STORED" and item.cargo_id!=cargo.cargo_id]
         used={item.outbound_port for item in relevant}
-        before={port:reachable(outlets[port],inventory) for port in used}
-        after_reach={port:reachable(outlets[port],after) for port in used}
+        before=SerialInitialDispatcher._outbound_components(flow,inventory,used)
+        after_reach=SerialInitialDispatcher._outbound_components(flow,after,used)
+        m=flow.map
         return sum(not any(cell in before[item.outbound_port] for cell in m.neighbors(*item.cell))
                    and any(cell in after_reach[item.outbound_port] for cell in m.neighbors(*item.cell))
                    for item in relevant)
