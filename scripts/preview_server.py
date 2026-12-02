@@ -83,7 +83,8 @@ def make_server(directory,port=8765,output_path=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--port",type=int,default=8765)
-    args=parser.parse_args();server=make_server(ROOT/"preview",args.port)
+    parser.add_argument("--output",type=Path,default=None)
+    args=parser.parse_args();server=make_server(ROOT/"preview",args.port,args.output)
     print(f"GridFleet preview listening on 127.0.0.1:{server.server_port}",flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass

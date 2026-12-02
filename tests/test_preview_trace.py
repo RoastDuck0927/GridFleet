@@ -22,6 +22,20 @@ class PreviewTraceTests(unittest.TestCase):
             data=json.loads(output.read_text());fleet=run["fleet"];world=run["world"]
             self.assertEqual((data["status"],data["planned"],data["completed"],data["failed"],data["unfinished"]),("COMPLETED",8,8,0,0))
             self.assertEqual(data["duration"],world.flow.time)
+            self.assertTrue(any(item["cargo"] for frame in data["frames"] for item in frame["robots"]))
+            owner_index=0;owners={};port_index=0;ports={}
+            for frame in data["frames"]:
+                while owner_index<len(run["ownership"]) and run["ownership"][owner_index][0]<=frame["time"]:
+                    owners=dict(run["ownership"][owner_index][1]);owner_index+=1
+                while port_index<len(run["port_events"]) and run["port_events"][port_index][0]<=frame["time"]:
+                    ports=dict(run["port_events"][port_index][1]);port_index+=1
+                self.assertEqual({p["port"]:p["id"] for p in frame["ports"]},ports)
+                held=[item["cargo"] for item in frame["robots"] if item["cargo"] is not None]
+                self.assertEqual(len(held),len(set(held)))
+                self.assertFalse(set(held)&{p["id"] for p in frame["pallets"]})
+                locations=held+[p["id"] for p in frame["pallets"]]+[p["id"] for p in frame["ports"]]
+                self.assertEqual(len(locations),len(set(locations)))
+                for item in frame["robots"]:self.assertEqual(item["cargo"],owners.get(item["id"]))
             for index in (0,1,101,301,len(data["frames"])-1):
                 frame=data["frames"][index];at=frame["time"]
                 for item in frame["robots"]:
@@ -29,8 +43,15 @@ class PreviewTraceTests(unittest.TestCase):
                     for path in fleet.paths[robot]:
                         if path.start_time<=at:point=path.position_at(at)
                     self.assertEqual((item["row"],item["col"]),point)
+                    owners={}
+                    for event_time,snapshot in run["ownership"]:
+                        if event_time<=at:owners=dict(snapshot)
+                    self.assertEqual(item["cargo"],owners.get(robot))
                 expected={(p.cargo_id,*p.cell) for p in world.inventory_timeline.intervals if p.start<=at<p.end}
                 self.assertEqual({(p["id"],p["row"],p["col"]) for p in frame["pallets"]},expected)
+                held=[item["cargo"] for item in frame["robots"] if item["cargo"] is not None]
+                self.assertEqual(len(held),len(set(held)))
+                self.assertFalse(set(held)&{p["id"] for p in frame["pallets"]})
             histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
             for i,r in enumerate(fleet.robots):
                 for other in fleet.robots[i+1:]:self.assertFalse(analytic_collision(histories[r],histories[other],.475,.475))

@@ -28,21 +28,33 @@ outbound=tuple(Outbound(chr(105+i),40*i,"out1" if i%2==0 else "out2") for i in r
     Outbound(chr(97+i),120+20*i,"out1" if i%2==0 else "out2") for i in range(4))
 work=Workload(inbound,outbound,("i","j","k","l"))
 world=initialize(Scenario.create(m,work,ScenarioConfig(robot_count=args.robots,seed=args.seed)))
-fleet=FleetMixedConcurrentDispatcher(world);status=fleet.run();world.flow.validate();report=cargo_report(world.flow)
+fleet=FleetMixedConcurrentDispatcher(world);ownership=[];port_events=[]
+def record_ownership(clock,at,runner):
+    current=tuple(sorted(clock.flow.carriers.items()))
+    if not ownership or ownership[-1][1]!=current:ownership.append((at,current))
+    ports=tuple(sorted((port,cid) for port,cid in {**clock.flow.inbound_active,**clock.flow.outbound_active}.items() if cid is not None))
+    if not port_events or port_events[-1][1]!=ports:port_events.append((at,ports))
+fleet.runner.add_after_batch(record_ownership)
+status=fleet.run();world.flow.validate();report=cargo_report(world.flow)
 if status!="COMPLETED":
     import sys
     print("仿真未完成："+str(fleet.runner.engine.failure),file=sys.stderr)
     raise SystemExit(1)
-duration=world.flow.time;step=.5;frames=[]
+duration=world.flow.time;step=.5;frames=[];owner_index=0;owners={};port_index=0;ports={}
 for tick in range(int(duration/step)+2):
     at=min(tick*step,duration);robots=[]
+    while owner_index<len(ownership) and ownership[owner_index][0]<=at:
+        owners=dict(ownership[owner_index][1]);owner_index+=1
+    while port_index<len(port_events) and port_events[port_index][0]<=at:
+        ports=dict(port_events[port_index][1]);port_index+=1
     for robot in fleet.robots:
         point=fleet.initial_positions[robot]
         for path in fleet.paths[robot]:
             if path.start_time<=at:point=path.position_at(at)
-        robots.append({"id":robot,"row":point[0],"col":point[1]})
+        robots.append({"id":robot,"row":point[0],"col":point[1],"cargo":owners.get(robot)})
     pallets=[{"id":p.cargo_id,"row":p.cell[0],"col":p.cell[1]} for p in world.inventory_timeline.intervals if p.start<=at<p.end]
-    frames.append({"time":at,"robots":robots,"pallets":pallets})
+    frames.append({"time":at,"robots":robots,"pallets":pallets,
+                   "ports":[{"port":port,"id":cid} for port,cid in sorted(ports.items())]})
 events=[]
 for c in world.flow.records.values():
     if c.arrival_time is not None:events.append({"time":c.arrival_time,"text":c.cargo_id+" 到达入库口"})
