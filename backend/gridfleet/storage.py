@@ -500,6 +500,13 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
                    weights.blocking*values['blocking']+weights.traffic*values['traffic'])/weight_sum
             ranked.append((score, cell, in_path,parts))
     ranked.sort(key=lambda entry: (entry[0], entry[1]))
+    # The already verified release sequence can sometimes be extended with
+    # one real route. Earlier removals must not cross the new pallet; after
+    # that pallet departs the original remaining evidence is unchanged.
+    prefix=tuple(item for item in baseline.evidence if item.release_time<cargo.release_time)
+    suffix=baseline.evidence[len(prefix):]
+    earlier_paths={cell for item in prefix for cell in item.path}
+    occupied_after_prefix=occupied-{indexed[item.cargo_id].cell for item in prefix}
     checked = 0
     search_limited = False
     for begin in range(0, len(ranked), batch_size):
@@ -515,6 +522,11 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
                     break
             if not safe:
                 continue
+            if cell not in earlier_paths:
+                route=_path(m,cell,(outlet.row,outlet.col),occupied_after_prefix)
+                if route is not None:
+                    evidence=prefix+(Removal(cargo.cargo_id,cargo.release_time,route),)+suffix
+                    return AllocationResult(cell,score,in_path,evidence,checked,"validated candidate",parts)
             validation = _validate_temporal(m, updated, max_states=max_validator_states)
             if validation.valid:
                 return AllocationResult(cell, score, in_path, validation.evidence, checked, 'validated candidate', parts)
