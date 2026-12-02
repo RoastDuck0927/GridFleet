@@ -25,11 +25,13 @@ class UnblockConnectivityTests(unittest.TestCase):
             records={f"c{i}":SimpleNamespace(cargo_id=f"c{i}",cell=cell,state="STORED",outbound_port=randomizer.choice(tuple(goals))) for i,cell in enumerate(selected)}
             flow=SimpleNamespace(map=m,inventory={c.cell:c.cargo_id for c in records.values()},records=records)
             occupied=set(selected)
+            before=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),set(goals))
             for cargo in records.values():
                 expected=sum(not reachable(other.cell,goals[other.outbound_port],occupied-{other.cell})
                              and reachable(other.cell,goals[other.outbound_port],occupied-{other.cell,cargo.cell})
                              for other in records.values() if other.cargo_id!=cargo.cargo_id)
                 self.assertEqual(SerialInitialDispatcher._unblocks(None,flow,cargo),expected,(selected,cargo.cargo_id))
+                self.assertEqual(SerialInitialDispatcher._unblocks(None,flow,cargo,before=before),expected,(selected,cargo.cargo_id))
 
     def test_outbound_prefilter_matches_real_dstar_loaded_reachability(self):
         from gridfleet.dstar import for_task

@@ -77,12 +77,12 @@ class SerialInitialDispatcher(SingleOrderDispatcher):
     def _static_outbound_reachable(flow,cargo,components):
         return any(cell in components[cargo.outbound_port] for cell in flow.map.neighbors(*cargo.cell))
 
-    def _unblocks(self,flow,cargo):
+    def _unblocks(self,flow,cargo,*,before=None):
         # Reverse reachability answers all pallet queries for each outlet.
         inventory=set(flow.inventory);after=inventory-{cargo.cell}
         relevant=[item for item in flow.records.values() if item.state=="STORED" and item.cargo_id!=cargo.cargo_id]
         used={item.outbound_port for item in relevant}
-        before=SerialInitialDispatcher._outbound_components(flow,inventory,used)
+        if before is None:before=SerialInitialDispatcher._outbound_components(flow,inventory,used)
         after_reach=SerialInitialDispatcher._outbound_components(flow,after,used)
         m=flow.map
         return sum(not any(cell in before[item.outbound_port] for cell in m.neighbors(*item.cell))

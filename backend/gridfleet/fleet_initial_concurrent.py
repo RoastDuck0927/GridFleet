@@ -658,12 +658,12 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 self._clear_traffic_waits();break
             self._candidate_conflicts={}
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
-            components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in ready})
+            components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in flow.records.values() if cargo.state=="STORED"})
             self._batch_outbound_charger_routes={}
             try:
                 for cargo in ready:
                     score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
-                        inventory_fraction=len(flow.inventory)/total,unblocks=SerialInitialDispatcher._unblocks(self,flow,cargo),weights=self.weights)
+                        inventory_fraction=len(flow.inventory)/total,unblocks=SerialInitialDispatcher._unblocks(self,flow,cargo,before=components),weights=self.weights)
                     tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
                     if not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
                     for robot in free:
