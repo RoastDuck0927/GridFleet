@@ -30,7 +30,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self.loaded_replan_pending={};self.loaded_replans=[];self.loaded_replan_rejections=[]
         self._reposition_states=set();self._reposition_attempts=0
         self._candidate_conflicts={};self._traffic_tasks=();self._traffic_signature=None;self._traffic_failed_signature=None;self._traffic_defer_until=None;self.traffic_cycles=[]
-        self._batch_outbound_charger_routes=None
+        self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
         if low:
@@ -373,9 +373,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if station.type!='CHARGING':continue
             goal=(station.row,station.col)
             allowed=frozenset(f.id for f in self.clock.flow.map.facilities if (f.row,f.col) in (start,goal))
-            # Only the static empty-vehicle spatial path is cached. Actual
-            # time-dependent coverage, energy and reservation checks below are
-            # always recomputed; blocked cells are part of the cache key.
+            # Spatial paths include the full blocked set in their key.
+            # Timed geometry may only be reused for the identical trajectory
+            # within one batch; blocked cells and energy remain rechecked.
             from collections import OrderedDict
             cache=getattr(self,"_charge_path_cache",None)
             if cache is None:self._charge_path_cache=cache=OrderedDict()
@@ -388,11 +388,23 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 if len(cache)>256:cache.popitem(last=False)
             if path is None:continue
             tr=self._build(path,at);wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power)
+            # Only exact immutable timed trajectories and identical envelope
+            # parameters may share geometry within this synchronous batch.
+            # The current blocked set and every energy budget are still checked.
+            geometry=getattr(self,"_batch_outbound_coverage",None)
+            key=(tr,self.clock.flow.map.rows,self.clock.flow.map.cols,self.clock.flow.map.cell_size_meters,
+                 c.robot_length/2+c.safety_margin,c.robot_width/2+c.safety_margin,c.time_safety_buffer)
             try:
-                intervals=coverage(tr,self.clock.flow.map.rows,self.clock.flow.map.cols,cell_size=self.clock.flow.map.cell_size_meters,
-                    half_row=c.robot_length/2+c.safety_margin,half_col=c.robot_width/2+c.safety_margin,time_buffer=c.time_safety_buffer)
+                if geometry is not None and key in geometry:
+                    protected=geometry[key];geometry.move_to_end(key)
+                else:
+                    intervals=coverage(tr,self.clock.flow.map.rows,self.clock.flow.map.cols,cell_size=self.clock.flow.map.cell_size_meters,
+                        half_row=key[4],half_col=key[5],time_buffer=key[6])
+                    protected=frozenset(item.cell for item in intervals)
+                    if geometry is not None:
+                        geometry[key]=protected
+                        if len(geometry)>256:geometry.popitem(last=False)
             except ValueError:continue
-            protected=frozenset(item.cell for item in intervals)
             if protected & blocked:continue
             choices.append((wh,station.id,path,protected))
         return None if not choices else min(choices)
@@ -659,7 +671,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             self._candidate_conflicts={}
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
             components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in flow.records.values() if cargo.state=="STORED"})
-            self._batch_outbound_charger_routes={}
+            from collections import OrderedDict
+            self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
             try:
                 for cargo in ready:
                     score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
@@ -671,7 +684,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                         if offer is not None:
                             offers[(robot,cargo.cargo_id)]=offer
                             edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
-            finally:self._batch_outbound_charger_routes=None
+            finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None
             more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
             tasks.extend(more_tasks);edges.extend(more_edges);self._traffic_tasks=tuple(tasks)
             if not edges:
