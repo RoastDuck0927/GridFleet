@@ -102,6 +102,7 @@ class CargoFlow:
         self.storage_weights=storage_weights;self.storage_candidate_batch=storage_candidate_batch
         self.validator_max_states=validator_max_states
         self.future_inbound_demand=None if future_inbound_demand is None else dict(future_inbound_demand)
+        self._allocation_cache=None
         self.time = 0.0
         self.records = {}
         self.queues = {f.id:deque() for f in warehouse_map.facilities if f.type == 'INBOUND'}
@@ -295,10 +296,28 @@ class CargoFlow:
                 projected.append(Stock(item.cargo_id, cell, item.release_time, item.outbound_port))
             if item.reserved_cell is not None:
                 protected.append(ProtectedInbound(item.cargo_id, item.inbound_port, item.reserved_cell))
-        return allocate_storage(self.map, InitialCargo(cargo.cargo_id, cargo.release_time, cargo.outbound_port),
-                                cargo.inbound_port, tuple(projected), protected_inbounds=tuple(protected),
+        item=InitialCargo(cargo.cargo_id,cargo.release_time,cargo.outbound_port)
+        demand=None if self.future_inbound_demand is None else tuple(sorted(self.future_inbound_demand.items()))
+        key=(self.map,item,cargo.inbound_port,tuple(projected),tuple(protected),self.storage_candidate_batch,
+             self.validator_max_states,self.storage_weights,demand)
+        if self._allocation_cache is not None and key in self._allocation_cache:
+            return self._allocation_cache[key]
+        result=allocate_storage(self.map,item,cargo.inbound_port,tuple(projected),protected_inbounds=tuple(protected),
                                 batch_size=self.storage_candidate_batch,max_validator_states=self.validator_max_states,
                                 weights=self.storage_weights,future_inbound_demand=self.future_inbound_demand)
+        if self._allocation_cache is not None:self._allocation_cache[key]=result
+        return result
+
+    def allocation_batch(self):
+        """Reuse identical optimizer inputs only within one synchronous preflight."""
+        from contextlib import contextmanager
+        @contextmanager
+        def batch():
+            if self._allocation_cache is not None:raise ValueError("nested allocation batch")
+            self._allocation_cache={}
+            try:yield
+            finally:self._allocation_cache=None
+        return batch()
 
     @_checked
     def reserve(self, cargo_id: str, at: float):

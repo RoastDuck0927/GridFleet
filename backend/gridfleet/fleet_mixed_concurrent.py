@@ -407,15 +407,16 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         flow=world.flow;c=self.config;tasks=[];edges=[];offers={}
         heads=[flow.records[cid] for cid in flow.inbound_active.values() if cid is not None and flow.records[cid].claimed_inbound_robot is None and flow.records[cid].pending_inbound_robot is None]
         total=sum(row.count("S") for row in flow.map.grid)
-        for cargo in heads:
-            wait=at-cargo.arrival_time
-            score=task_priority(kind="OUTBOUND" if at>=cargo.release_time else "INBOUND",wait_seconds=wait,queue_length=len(flow.queues[cargo.inbound_port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.weights)
-            tasks.append(WaitingTask(cargo.cargo_id,score.points,wait))
-            for robot in free:
-                offer=self._offer_inbound(robot,cargo,at)
-                if offer is not None:
-                    offers[(robot,cargo.cargo_id)]=offer
-                    edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+        with flow.allocation_batch():
+            for cargo in heads:
+                wait=at-cargo.arrival_time
+                score=task_priority(kind="OUTBOUND" if at>=cargo.release_time else "INBOUND",wait_seconds=wait,queue_length=len(flow.queues[cargo.inbound_port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.weights)
+                tasks.append(WaitingTask(cargo.cargo_id,score.points,wait))
+                for robot in free:
+                    offer=self._offer_inbound(robot,cargo,at)
+                    if offer is not None:
+                        offers[(robot,cargo.cargo_id)]=offer
+                        edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
         return tuple(tasks),tuple(edges),offers
 
     def _commit_additional_offer(self,world,at,runner,robot,cid,offer):
