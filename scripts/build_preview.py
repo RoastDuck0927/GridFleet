@@ -27,7 +27,8 @@ inbound=tuple(Inbound(chr(97+i),20*i,"in1" if i%2==0 else "in2") for i in range(
 outbound=tuple(Outbound(chr(105+i),40*i,"out1" if i%2==0 else "out2") for i in range(4))+tuple(
     Outbound(chr(97+i),120+20*i,"out1" if i%2==0 else "out2") for i in range(4))
 work=Workload(inbound,outbound,("i","j","k","l"))
-world=initialize(Scenario.create(m,work,ScenarioConfig(robot_count=args.robots,seed=args.seed)))
+scenario=Scenario.create(m,work,ScenarioConfig(robot_count=args.robots,seed=args.seed))
+world=initialize(scenario)
 fleet=FleetMixedConcurrentDispatcher(world);ownership=[];port_events=[]
 def record_ownership(clock,at,runner):
     current=tuple(sorted(clock.flow.carriers.items()))
@@ -61,7 +62,7 @@ for c in world.flow.records.values():
     if c.stored_at is not None:events.append({"time":c.stored_at,"text":c.cargo_id+" 完成入库"})
     if c.departed_time is not None:events.append({"time":c.departed_time,"text":c.cargo_id+" 完成出库"})
 events.sort(key=lambda e:(e["time"],e["text"]))
-data={"map":m.to_dict(),"status":status,"duration":duration,"sampleSeconds":step,"frames":frames,"events":events,
+data={"map":m.to_dict(),"scenarioHash":scenario.content_hash,"status":status,"duration":duration,"sampleSeconds":step,"frames":frames,"events":events,
       "planned":report.planned_outbound,"completed":report.completed_outbound,"failed":report.failed_outbound,"unfinished":report.unfinished_outbound,
       "robots":len(fleet.robots),"initial":len(world.layout.stocks),"inbound":len(work.inbound),"seed":args.seed}
 encoded=json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
