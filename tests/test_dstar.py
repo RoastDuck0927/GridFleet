@@ -115,3 +115,22 @@ class NavigationMapValidationCacheTests(unittest.TestCase):
             with self.assertRaises(MapError):
                 for_task(mutable,(1,1),(1,5),loaded=False,inventory=set(),allowed_facilities=frozenset({"out"}))
             self.assertEqual(checks.call_count,3)
+
+class NavigationObstacleCacheTests(unittest.TestCase):
+    def test_static_cache_keeps_inventory_and_endpoint_exceptions_dynamic(self):
+        from gridfleet.dstar import for_task,_static_task_obstacles
+        from test_storage import MAP
+        _static_task_obstacles.cache_clear();self.addCleanup(_static_task_obstacles.cache_clear)
+        allowed=frozenset({"out"});inventory={(1,3)}
+        empty=for_task(MAP,(1,2),(1,5),loaded=False,inventory=inventory,allowed_facilities=allowed)
+        self.assertIsNotNone(empty.path())
+        loaded=for_task(MAP,(1,2),(1,5),loaded=True,inventory=inventory,allowed_facilities=allowed)
+        self.assertIsNone(loaded.path())
+        self.assertGreaterEqual(_static_task_obstacles.cache_info().hits,1)
+        cleared=for_task(MAP,(1,2),(1,5),loaded=True,inventory=set(),allowed_facilities=allowed)
+        self.assertIsNotNone(cleared.path())
+        source=(1,3)
+        pickup=for_task(MAP,source,(1,5),loaded=True,inventory={source},allowed_facilities=allowed,handling_cargo_cell=source)
+        self.assertIsNotNone(pickup.path())
+        no_exception=for_task(MAP,source,(1,5),loaded=True,inventory={source},allowed_facilities=allowed)
+        self.assertIsNone(no_exception.path())

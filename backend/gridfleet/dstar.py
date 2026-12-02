@@ -134,11 +134,20 @@ def _navigation_map_is_immutable(warehouse_map):
             and type(warehouse_map.cell_size_meters) in (int,float) and type(warehouse_map.schema_version) is int)
 
 
+@lru_cache(maxsize=64)
+def _static_task_obstacles(warehouse_map,allowed_facilities):
+    facilities={f.id:f for f in warehouse_map.facilities}
+    allowed={(facilities[key].row,facilities[key].col) for key in allowed_facilities}
+    return frozenset((r,c) for r,row in enumerate(warehouse_map.grid) for c,kind in enumerate(row)
+                     if kind=="X" or (kind in "IOC" and (r,c) not in allowed))
+
+
 def for_task(warehouse_map, start: Cell, goal: Cell, *, loaded: bool,
              inventory: set[Cell], allowed_facilities: frozenset[str] = frozenset(),
              handling_cargo_cell: Cell | None = None) -> DStarLite:
     """Construct one static navigation view; only task endpoints may be facilities."""
-    if _navigation_map_is_immutable(warehouse_map):_validate_immutable_navigation_map(warehouse_map)
+    immutable=_navigation_map_is_immutable(warehouse_map)
+    if immutable:_validate_immutable_navigation_map(warehouse_map)
     else:warehouse_map.validate()
     facilities={f.id:f for f in warehouse_map.facilities}
     if not allowed_facilities <= set(facilities):
@@ -148,10 +157,19 @@ def for_task(warehouse_map, start: Cell, goal: Cell, *, loaded: bool,
     if handling_cargo_cell is not None and handling_cargo_cell not in (start,goal):
         raise ValueError('cargo exception must refer to a task endpoint')
     allowed_cells={(facilities[id].row,facilities[id].col) for id in allowed_facilities}
-    blocked=set()
-    for r,row in enumerate(warehouse_map.grid):
-        for c,kind in enumerate(row):
-            cell=(r,c)
-            if kind == 'X' or (kind in 'IOC' and cell not in allowed_cells) or (loaded and cell in inventory and cell != handling_cargo_cell):
-                blocked.add(cell)
+    standard_inventory=(not loaded or (type(inventory) in (set,frozenset) and all(
+        type(cell) is tuple and len(cell)==2 and all(type(v) is int for v in cell)
+        and 0<=cell[0]<warehouse_map.rows and 0<=cell[1]<warehouse_map.cols for cell in inventory)))
+    if immutable and type(allowed_facilities) is frozenset and standard_inventory:
+        blocked=set(_static_task_obstacles(warehouse_map,allowed_facilities))
+        if loaded:blocked.update(cell for cell in inventory if cell!=handling_cargo_cell)
+    else:
+        # Preserve the legacy validation and membership semantics for unusual
+        # caller inputs and map objects with mutable nested data.
+        blocked=set()
+        for r,row in enumerate(warehouse_map.grid):
+            for c,kind in enumerate(row):
+                cell=(r,c)
+                if kind == "X" or (kind in "IOC" and cell not in allowed_cells) or (loaded and cell in inventory and cell != handling_cargo_cell):
+                    blocked.add(cell)
     return DStarLite(warehouse_map.rows,warehouse_map.cols,start,goal,blocked)
