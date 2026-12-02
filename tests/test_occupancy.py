@@ -42,3 +42,17 @@ class SpatialToleranceTests(unittest.TestCase):
         intervals=coverage(t,3,4,cell_size=1,half_row=.4,half_col=.5-5e-13,time_buffer=.01)
         cells={item.cell for item in intervals}
         self.assertIn((1,0),cells);self.assertIn((1,2),cells)
+
+class BoundedScanBoundaryTests(unittest.TestCase):
+    def test_stationary_corner_tangency_includes_all_adjacent_cells(self):
+        trajectory=build_trajectory([(2,2)],cell_size=1,acceleration=1,deceleration=1,max_speed=1)
+        intervals=coverage(trajectory,6,6,cell_size=1,half_row=.5-1e-12,half_col=.5-1e-12,time_buffer=.01)
+        self.assertEqual({item.cell for item in intervals},{(r,c) for r in (1,2,3) for c in (1,2,3)})
+        self.assertTrue(all(math.isinf(item.end) for item in intervals))
+
+    def test_long_move_covers_tangent_rows_and_both_ends(self):
+        trajectory=build_trajectory([(2,c) for c in range(2,9)],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        intervals=coverage(trajectory,6,12,cell_size=1,half_row=.5-1e-12,half_col=.4,time_buffer=.01)
+        cells={item.cell for item in intervals}
+        self.assertTrue({(r,c) for r in (1,2,3) for c in range(2,9)} <= cells)
+        self.assertTrue(any(item.cell==(2,8) and math.isinf(item.end) for item in intervals))

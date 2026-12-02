@@ -4,7 +4,7 @@ This generates occupancy intervals, not a traffic manager. Callers must check
 against static obstacles, inventory, facilities, and other reservations.
 """
 from dataclasses import dataclass
-from math import inf, isfinite
+from math import floor, inf, isfinite
 from gridfleet.motion import MotionProfile, StraightSegment, Trajectory
 
 @dataclass(frozen=True)
@@ -39,12 +39,18 @@ def coverage(trajectory: Trajectory, rows: int, cols: int, *, cell_size: float,
         if any(point[i]-extents[i]<0 or point[i]+extents[i]>bounds[i] for i in range(2)):
             raise ValueError('body envelope leaves the grid')
     intervals=[]
+    def candidates(a,b,extent,limit):
+        # Include a full extra cell on each side for floating-point boundary
+        # rounding; the original exact geometric tests still filter candidates.
+        lo=(min(a,b)-extent)/cell_size;hi=(max(a,b)+extent)/cell_size
+        if not isfinite(lo) or not isfinite(hi):return range(limit)
+        return range(max(0,floor(lo)-1),min(limit,floor(hi)+2))
     def add(cell,begin,end):
         intervals.append(CellInterval(cell,max(0.0,begin-time_buffer),end+time_buffer if end!=inf else inf))
     def stationary(pos,begin,end):
         if end<=begin:return
-        for r in range(rows):
-            for c in range(cols):
+        for r in candidates(pos[0],pos[0],half_row,rows):
+            for c in candidates(pos[1],pos[1],half_col,cols):
                 if (pos[0]+half_row>=r*cell_size and pos[0]-half_row<=(r+1)*cell_size and
                     pos[1]+half_col>=c*cell_size and pos[1]-half_col<=(c+1)*cell_size):
                     add((r,c),begin,end)
@@ -65,8 +71,8 @@ def coverage(trajectory: Trajectory, rows: int, cols: int, *, cell_size: float,
         if abs(abs(b[axis]-a[axis])-segment.profile.distance)>1e-8:
             raise ValueError('segment length does not match profile')
         sign=1 if b[axis]>a[axis] else -1
-        for r in range(rows):
-            for c in range(cols):
+        for r in candidates(a[0],b[0],half_row,rows):
+            for c in candidates(a[1],b[1],half_col,cols):
                 indices=(r,c)
                 other_low=indices[other]*cell_size; other_high=other_low+cell_size
                 if a[other]+extents[other]<other_low or a[other]-extents[other]>other_high:
