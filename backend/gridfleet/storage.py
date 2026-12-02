@@ -522,10 +522,26 @@ def allocate_storage(m: WarehouseMap, cargo: InitialCargo, inbound_port: str,
                     break
             if not safe:
                 continue
-            if cell not in earlier_paths:
+            safe_prefix=prefix
+            if cell in earlier_paths:
+                # Preserve the release order but repair any earlier route that
+                # crosses the candidate. Every repair uses the actual remaining
+                # pallets plus the new pallet; failure falls back to full search.
+                blocked=set(occupied)|{cell};repaired=[]
+                for item in prefix:
+                    stock=indexed[item.cargo_id];blocked.remove(stock.cell)
+                    if cell not in item.path:
+                        repaired.append(item);continue
+                    destination=ports[stock.outbound_port]
+                    prior_route=_path(m,stock.cell,(destination.row,destination.col),blocked)
+                    if prior_route is None:
+                        safe_prefix=None;break
+                    repaired.append(Removal(item.cargo_id,item.release_time,prior_route))
+                if safe_prefix is not None:safe_prefix=tuple(repaired)
+            if safe_prefix is not None:
                 route=_path(m,cell,(outlet.row,outlet.col),occupied_after_prefix)
                 if route is not None:
-                    evidence=prefix+(Removal(cargo.cargo_id,cargo.release_time,route),)+suffix
+                    evidence=safe_prefix+(Removal(cargo.cargo_id,cargo.release_time,route),)+suffix
                     return AllocationResult(cell,score,in_path,evidence,checked,"validated candidate",parts)
             validation = _validate_temporal(m, updated, max_states=max_validator_states)
             if validation.valid:
