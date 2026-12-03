@@ -63,7 +63,9 @@ class UnblockConnectivityTests(unittest.TestCase):
             world=initialize(Scenario.create(corridor,work,ScenarioConfig(robot_count=1,seed=1)))
             fleet=FleetInitialConcurrentDispatcher(world)
             disabled=patch.object(SerialInitialDispatcher,"_static_outbound_reachable",return_value=True) if not filtered else nullcontext()
-            with patch.object(fleet,"_offer",wraps=fleet._offer) as calls,disabled,patch("gridfleet.fleet_initial_concurrent.SaturatingPrefix",NeverSaturates):
+            # Isolate this prefilter from the separate per-robot connectivity
+            # prefilter and ranked-prefix shortcut.
+            with patch.object(fleet,"_offer",wraps=fleet._offer) as calls,disabled,patch("gridfleet.fleet_initial_concurrent.SaturatingPrefix",NeverSaturates),patch.object(fleet,"_outbound_robot_reachability",return_value=None):
                 status=fleet.run();count=calls.call_count
             return (status,fleet.assignments,fleet.paths,fleet.workload_events.events,
                     tuple((c.cargo_id,c.state,c.departed_time) for c in world.flow.records.values()),

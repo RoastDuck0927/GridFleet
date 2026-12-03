@@ -19,6 +19,8 @@ class NeverSaturates:
 class UnfilteredFleet(FleetMixedConcurrentDispatcher):
     def _outbound_eligible_robots(self,flow,free,at,ports):
         return {port:tuple(free) for port in ports}
+    def _outbound_robot_reachability(self,flow,outbound_robots):
+        return None
 
 class RankedPrefixDispatchTests(unittest.TestCase):
     def test_real_mixed_fleet_matches_full_graph(self):
