@@ -76,7 +76,10 @@ uv run --locked gridfleet archive-replay runs-data RUN_ID --time 120
 uv run --locked gridfleet archive-export runs-data RUN_ID report.xlsx --format xlsx
 uv run --locked gridfleet archive-export runs-data RUN_ID report.zip --format csv
 uv run --locked gridfleet archive-export runs-data RUN_ID report.json --format json
+uv run --locked gridfleet archive-export runs-data RUN_ID report.png --format png --language zh
 ```
+
+PNG 图表默认中文，可用 `--language en` 切换英文；中文渲染需系统安装中文字体。
 
 启动运行与档案 API（默认只监听服务器回环地址）：
 

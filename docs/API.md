@@ -12,7 +12,7 @@
 
 `POST /api/runs/{id}/commands` 接收 `commandId` 和 `command`，支持 `start`、`pause`、`resume`、`stop`、`step`、`setSpeed`（后者附 `speed`，范围 0.1–1000）。同一 commandId 与内容幂等；同一 ID 不同内容被拒绝。命令在事件边界处理，长时间计算中先返回 `PENDING`，可用 `GET /api/runs/{id}/commands/{commandId}` 查询确认。倍速控制逻辑时钟推进的节奏，不改变算法结果。终态自动归档。实时 `/ws/runs/{id}` 重连发送最新一致快照，包含真实运动轨迹和版本，不发送虚构插值；当前按事件边界发送快照，尚无增量事件流。
 
-已归档运行可通过 `GET /api/runs/{id}/exports?format=json|csv|xlsx` 下载。JSON 包含真实报告和带校验的完整记录；CSV 以 ZIP 提供 metadata、summary、cargo、robots、events 五张表；Excel 提供同名工作表。表格保留 runId 和实际事件索引，文本按电子表格安全方式转义。当前尚无 PNG 图表导出，事件表仅有已记录字段。
+已归档运行可通过 `GET /api/runs/{id}/exports?format=json|csv|xlsx|png` 下载。JSON 包含真实报告和带校验的完整记录；CSV 以 ZIP 提供 metadata、summary、cargo、robots、events 五张表；Excel 提供同名工作表。表格保留 runId 和实际事件索引，文本按电子表格安全方式转义。PNG 图表直接使用真实出库计划、完成、失败和未完成计数；默认中文，可用 `lang=en` 切换英文，中文渲染需要系统中文字体。事件表仅有已记录字段。
 
 ## REST
 | 方法 | 路径 | 语义 |

@@ -120,10 +120,10 @@ def create_app(archive_root):
         return archive.load(run_id)[0]
 
     @app.get('/api/runs/{run_id}/exports')
-    def exports(run_id:str,format:str=Query(pattern='^(json|csv|xlsx)$')):
+    def exports(run_id:str,format:str=Query(pattern='^(json|csv|xlsx|png)$'),lang:str=Query(default='zh',pattern='^(zh|en)$')):
         from gridfleet.exports import export_run
         report,envelope=archive.load(run_id)
-        content,mime,extension=export_run(report,envelope,format)
+        content,mime,extension=export_run(report,envelope,format,language=lang)
         return Response(content,media_type=mime,headers={'Content-Disposition':f'attachment; filename="gridfleet-{run_id}.{extension}"'})
 
     @app.get('/api/runs/{run_id}/replay')

@@ -26,6 +26,13 @@ class ExportTests(unittest.TestCase):
             self.assertTrue(_scalar(text).startswith("'"))
         self.assertEqual(_scalar(-3),-3)
 
+    def test_empty_real_run_produces_zero_count_chart(self):
+        from PIL import Image
+        scenario=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
+        report=run_headless(scenario,record_journal=True);journal=report.pop('journal')
+        data,_,_=export_run(report,journal,'png')
+        image=Image.open(BytesIO(data));self.assertEqual(set(json.loads(image.info['counts']).values()),{0})
+
     def test_export_matches_real_report_and_event_log(self):
         scenario=Scenario.create(MAP,Workload((),(Outbound('+cargo',0,'out1'),),('+cargo',)),ScenarioConfig(robot_count=1,seed=1))
         report=run_headless(scenario,record_journal=True);journal=report.pop('journal')
@@ -49,13 +56,31 @@ class ExportTests(unittest.TestCase):
             headers=[cell.value for cell in book['cargo'][1]];idx=headers.index('cargo_id')+1
             self.assertEqual(book['cargo'].cell(2,idx).value,"'+cargo")
             self.assertNotEqual(book['cargo'].cell(2,idx).data_type,'f')
+            from PIL import Image
+            data,mime,extension=export_run(report,journal,'png');image=Image.open(BytesIO(data))
+            self.assertEqual(image.format,'PNG');self.assertEqual(image.size,(1080,620))
+            self.assertEqual(image.info['runId'],run_id);self.assertEqual(image.info['scenarioHash'],report['scenarioHash'])
+            self.assertEqual(image.info['language'],'zh')
+            english,_,_=export_run(report,journal,'png',language='en')
+            self.assertEqual(Image.open(BytesIO(english)).info['language'],'en')
+            counts=json.loads(image.info['counts'])
+            self.assertEqual(counts['Planned'],report['status']['cargo']['planned_outbound'])
+            self.assertEqual(counts['Completed'],report['status']['cargo']['completed_outbound'])
+            self.assertEqual(counts['Failed'],report['status']['cargo']['failed_outbound'])
+            self.assertEqual(counts['Unfinished'],report['status']['cargo']['unfinished_outbound'])
             output=Path(directory)/'result.xlsx'
             execution=subprocess.run([sys.executable,'-m','gridfleet','archive-export',str(archive.root),run_id,str(output),'--format','xlsx'],capture_output=True,text=True,timeout=15)
             self.assertEqual(execution.returncode,0,execution.stderr);self.assertTrue(output.is_file())
+            png=Path(directory)/'result.png'
+            result=subprocess.run([sys.executable,'-m','gridfleet','archive-export',str(archive.root),run_id,str(png),'--format','png','--language','en'],capture_output=True,text=True,timeout=15)
+            self.assertEqual(result.returncode,0,result.stderr)
+            with Image.open(png) as exported:self.assertEqual(exported.info['language'],'en')
             with TestClient(create_app(archive.root)) as client:
                 response=client.get(f'/api/runs/{run_id}/exports',params={'format':'json'})
                 self.assertEqual(response.status_code,200);self.assertEqual(response.json(),document)
-                self.assertEqual(client.get(f'/api/runs/{run_id}/exports',params={'format':'png'}).status_code,422)
+                image_response=client.get(f'/api/runs/{run_id}/exports',params={'format':'png'})
+                self.assertEqual(image_response.status_code,200);self.assertEqual(Image.open(BytesIO(image_response.content)).info['runId'],run_id)
+                self.assertEqual(client.get(f'/api/runs/{run_id}/exports',params={'format':'invalid'}).status_code,422)
             protected=archive.root/'runs.sqlite3';original=protected.read_bytes()
             result=subprocess.run([sys.executable,'-m','gridfleet','archive-export',str(archive.root),run_id,str(protected),'--format','json'],capture_output=True,text=True,timeout=15)
             self.assertEqual(result.returncode,1);self.assertEqual(protected.read_bytes(),original)

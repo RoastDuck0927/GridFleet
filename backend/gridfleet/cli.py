@@ -72,7 +72,8 @@ def main() -> int:
     archive_report.add_argument('archive',type=Path);archive_report.add_argument('run_id')
     archive_export=commands.add_parser('archive-export',help='export verified archived data')
     archive_export.add_argument('archive',type=Path);archive_export.add_argument('run_id');archive_export.add_argument('output',type=Path)
-    archive_export.add_argument('--format',choices=('json','csv','xlsx'),required=True)
+    archive_export.add_argument('--format',choices=('json','csv','xlsx','png'),required=True)
+    archive_export.add_argument('--language',choices=('zh','en'),default='zh')
     archive_replay=commands.add_parser('archive-replay',help='replay an archived run')
     archive_replay.add_argument('archive',type=Path);archive_replay.add_argument('run_id');archive_replay.add_argument('--time',type=float,required=True)
     serve=commands.add_parser('serve',help='serve the local simulation API on loopback')
@@ -101,7 +102,7 @@ def main() -> int:
                     if args.output.resolve().is_relative_to(args.archive.resolve()):
                         raise ValueError('export output must be outside archive directory')
                     from gridfleet.exports import export_run
-                    content,_,_=export_run(archived_report,envelope,args.format)
+                    content,_,_=export_run(archived_report,envelope,args.format,language=args.language)
                     _write_bytes_atomic(args.output,content)
                     value={'runId':args.run_id,'path':str(args.output),'format':args.format}
                 else:
