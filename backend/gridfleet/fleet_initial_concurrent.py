@@ -614,6 +614,10 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         reachable,avoid=components[(robot,cargo.outbound_port)]
         return cargo.cell not in avoid and any(cell in reachable for cell in flow.map.neighbors(*cargo.cell))
 
+    def _some_idle_cannot_reach_charger(self,flow,proposal_cells,starts):
+        from gridfleet.charger_reachability import some_idle_cannot_reach_charger
+        return some_idle_cannot_reach_charger(flow.map,proposal_cells,starts)
+
     def _offer(self,robot,cargo,at):
         flow=self.clock.flow;c=self.config;outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
         goal=(outlet.row,outlet.col);blocked=self._other_occupied(robot,at)
@@ -642,10 +646,15 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         # and still reach a charger while avoiding this entire reserved route.
         occupied_by_proposal={item.cell for item in proposal.intervals if item.end>at}
         finish=proposal.trajectory.end_time+c.drop_time+self.clock.flow.processing_time
-        for other in self.robots:
-            if other==robot or other in self.runner.members or other in self.claims or other in flow.carriers or other in flow.busy_robots:continue
-            start=self._position_cell(other,at)
-            anchor_blocked=self._other_occupied(other,at)
+        others=[other for other in self.robots if other!=robot and other not in self.runner.members
+                and other not in self.claims and other not in flow.carriers and other not in flow.busy_robots]
+        starts={other:self._position_cell(other,at) for other in others}
+        bases={other:self._other_occupied(other,at) for other in others}
+        common=set.intersection(*bases.values()) if bases else set()
+        if self._some_idle_cannot_reach_charger(flow,occupied_by_proposal|common,starts.values()):return None
+        for other in others:
+            start=starts[other]
+            anchor_blocked=bases[other]
             anchor_blocked.discard(start)
             other_blocked=anchor_blocked|occupied_by_proposal
             other_blocked.discard(start)
