@@ -485,18 +485,27 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if cache is not None:cache[key]=frozenset(occupied)
         return occupied
     def _charger_route(self,robot,start,at,blocked,*,anchor_blocked=None):
-        c=self.config;choices=[]
-        for station in self.clock.flow.map.facilities:
+        c=self.config;choices=[];warehouse=self.clock.flow.map
+        # The fleet retains the actual map object while these identity-based
+        # keys exist. Replacing it invalidates all related path state.
+        if getattr(self,"_charge_cache_map",None) is not warehouse:
+            cache=getattr(self,"_charge_path_cache",None)
+            if cache is not None:cache.clear()
+            for name in ("_batch_outbound_anchor_paths","_batch_outbound_dynamic_planners"):
+                pending=getattr(self,name,None)
+                if pending is not None:pending.clear()
+            self._charge_cache_map=warehouse
+        for station in warehouse.facilities:
             if station.type!='CHARGING':continue
             goal=(station.row,station.col)
             allowed=frozenset(f.id for f in self.clock.flow.map.facilities if (f.row,f.col) in (start,goal))
             # Spatial paths include the full blocked set in their key.
             # Timed geometry may only be reused for the identical trajectory
             # within one batch; blocked cells and energy remain rechecked.
-            from collections import OrderedDict
+            from gridfleet.charger_cache import ChargerPathCache
             cache=getattr(self,"_charge_path_cache",None)
-            if cache is None:self._charge_path_cache=cache=OrderedDict()
-            key=(self.clock.flow.map,start,goal,frozenset(blocked))
+            if cache is None:self._charge_path_cache=cache=ChargerPathCache()
+            key=(id(warehouse),start,goal,frozenset(blocked))
             if key in cache:
                 path=cache[key];cache.move_to_end(key)
             else:
@@ -508,15 +517,15 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                             or not (0<=cell[0]<self.clock.flow.map.rows and 0<=cell[1]<self.clock.flow.map.cols)):
                         raise ValueError("invalid blocked cell")
                 missing=object();path=missing
-                for old_key,old_path in reversed(cache.items()):
-                    if old_key[:3]!=key[:3] or not old_key[3]<=key[3]:continue
+                for old_key,old_path in cache.candidates(key[:3]):
+                    if not old_key[3]<=key[3]:continue
                     if old_path is None or all(cell not in blocked for cell in old_path):
                         path=old_path;break
                 anchors=getattr(self,"_batch_outbound_anchor_paths",None)
                 if path is missing and anchors is not None and anchor_blocked is not None:
                     anchor=frozenset(anchor_blocked)
                     if not anchor<=key[3]:raise ValueError("charger anchor must be a subset of blocked cells")
-                    anchor_key=(self.clock.flow.map,start,goal,anchor)
+                    anchor_key=(id(warehouse),start,goal,anchor)
                     if anchor_key not in anchors:
                         planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
                         planner.update_blocked(add=anchor);anchors[anchor_key]=planner.path()
@@ -524,7 +533,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     if original is None or all(cell not in blocked for cell in original):path=original
                 if path is missing:
                     planners=getattr(self,"_batch_outbound_dynamic_planners",None)
-                    planner_key=(self.clock.flow.map,start,goal)
+                    planner_key=(id(warehouse),start,goal)
                     if planners is not None and planner_key in planners and planners[planner_key][3]<32:
                         planner,static,previous,updates=planners[planner_key]
                         planner.update_blocked(add=key[3]-previous,remove=(previous-key[3])-static)

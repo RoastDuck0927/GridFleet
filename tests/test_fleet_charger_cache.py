@@ -41,6 +41,27 @@ class FleetChargerPathCacheTests(unittest.TestCase):
             self.assertEqual(planner.call_count,3)
             with self.assertRaises(ValueError):fleet._charger_route(robot,start,10,expanded|{(-1,0)})
 
+    def test_replacing_map_invalidates_return_path_cache(self):
+        from gridfleet.map import WarehouseMap
+        world=initialize(Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=2,seed=1)))
+        fleet=FleetMixedConcurrentDispatcher(world);robot=fleet.robots[0];start=fleet._cell(robot,0)
+        first=fleet._charger_route(robot,start,0,set());self.assertIsNotNone(first)
+        original=world.clock.flow.map;replacement=None
+        for cell in first[2][1:-1]:
+            row,col=cell
+            if original.grid[row][col] not in 'SA':continue
+            data=original.to_dict();rows=list(data['grid']);rows[row]=rows[row][:col]+'X'+rows[row][col+1:];data['grid']=rows
+            try:replacement=WarehouseMap.from_dict(data)
+            except ValueError:continue
+            break
+        self.assertIsNotNone(replacement)
+        world.clock.flow.map=replacement
+        changed=fleet._charger_route(robot,start,0,set())
+        self.assertIs(fleet._charge_cache_map,replacement)
+        fleet._charge_path_cache.clear()
+        self.assertEqual(changed,fleet._charger_route(robot,start,0,set()))
+        self.assertNotEqual(changed,first)
+
     def test_real_mixed_run_matches_fresh_searches(self):
         work=Workload((Inbound("a",0,"in1"),Inbound("b",5,"in2")),
             (Outbound("i",0,"out1"),Outbound("j",30,"out2"),Outbound("a",80,"out1"),Outbound("b",90,"out2")),("i","j"))
