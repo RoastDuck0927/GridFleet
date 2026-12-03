@@ -100,8 +100,8 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             data=json.loads(self.rfile.read(length))
             if not isinstance(data,dict) or set(data)!={"robots","seed"}:raise ValueError("请求内容无效")
             robots,seed=data["robots"],data["seed"]
-            if type(robots) is not int or robots not in (4,6,8) or type(seed) is not int or not 1<=seed<=9999:
-                raise ValueError("请选择 4、6 或 8 辆车，种子须为 1–9999 的整数")
+            if type(robots) is not int or robots not in (4,6,8,10,12,16) or type(seed) is not int or not 1<=seed<=9999:
+                raise ValueError("请选择 4、6、8、10、12 或 16 辆车，种子须为 1–9999 的整数")
             result=self.state.start(robots,seed)
         except (ValueError,UnicodeDecodeError):return self.send_json(400,{"error":"请求内容无效"})
         except RuntimeError as error:return self.send_json(409,{"error":str(error)})

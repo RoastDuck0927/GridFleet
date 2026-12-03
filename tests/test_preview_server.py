@@ -51,3 +51,26 @@ class PreviewServerTests(unittest.TestCase):
             with self.assertRaises(HTTPError) as corrupt:urlopen(restart_base+"/api/runs/"+job["id"]+"/trace",timeout=5)
             self.assertEqual(corrupt.exception.code,500)
             restarted.shutdown();worker.join(timeout=5);restarted.server_close()
+
+    def test_sixteen_vehicle_run_produces_real_persisted_trace(self):
+        root=Path(__file__).resolve().parents[1]
+        module=runpy.run_path(str(root/"scripts"/"preview_server.py"))
+        logging=patch.object(module["PreviewHandler"],"log_message",return_value=None);logging.start();self.addCleanup(logging.stop)
+        with tempfile.TemporaryDirectory() as directory:
+            directory=Path(directory);shutil.copy(root/"preview"/"data.json",directory/"data.json")
+            server=module["make_server"](directory,0,directory/"fallback.json",directory/"state")
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+            base=f"http://127.0.0.1:{server.server_port}"
+            payload=json.dumps({"robots":16,"seed":1}).encode()
+            with urlopen(Request(base+"/api/run",data=payload,headers={"Content-Type":"application/json"}),timeout=5) as response:
+                job=json.load(response)
+            deadline=time.monotonic()+60
+            while True:
+                with urlopen(base+"/api/status",timeout=5) as response:status=json.load(response)
+                if status["state"]!="running":break
+                self.assertLess(time.monotonic(),deadline);time.sleep(.1)
+            self.assertEqual(status["state"],"completed",status)
+            with urlopen(base+"/api/runs/"+job["id"]+"/trace",timeout=5) as response:data=json.load(response)
+            self.assertEqual((data["status"],data["robots"],data["seed"],data["completed"],data["planned"]),("COMPLETED",16,1,8,8))
+            self.assertTrue(all(len(frame["robots"])==16 for frame in data["frames"]))
