@@ -53,6 +53,20 @@ class HeadlessCliTests(unittest.TestCase):
             self.assertEqual(status["cargo"]["planned_outbound"],status["cargo"]["completed_outbound"]+
                              status["cargo"]["failed_outbound"]+status["cargo"]["unfinished_outbound"])
 
+    def test_separate_processes_reproduce_the_same_simulation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);mapfile=root/"map.json";book=root/"orders.xlsx"
+            mapfile.write_text(MAP.to_json(),encoding="utf-8")
+            work=Workload((Inbound("new",0,"in1"),),(Outbound("initial",0,"out1"),Outbound("new",200,"out2")),("initial",))
+            save_template(book,work);outputs=[]
+            for index in range(2):
+                output=root/f"result-{index}.json"
+                command=[sys.executable,"-m","gridfleet","simulate",str(mapfile),str(book),str(output),"--robots","2","--seed","1"]
+                result=subprocess.run(command,capture_output=True,text=True,timeout=30)
+                self.assertEqual(result.returncode,0,result.stderr)
+                data=json.loads(output.read_text());data.pop("wallSeconds");outputs.append(data)
+            self.assertEqual(outputs[0],outputs[1])
+
     def test_empty_workload_reports_zero_denominator_without_invented_rate(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);mapfile=root/"map.json";book=root/"orders.xlsx";output=root/"report.json"
