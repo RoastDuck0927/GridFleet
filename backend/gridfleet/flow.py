@@ -148,10 +148,11 @@ class CargoFlow:
                 if item is None or item.state!='EXTERNAL_QUEUE' or item.inbound_port!=port:
                     raise ValueError('queue and cargo state disagree')
                 queued.append(cid)
-        if len(queued)!=len(set(queued)):raise ValueError('cargo appears multiple times in queues')
+        queued_ids=set(queued)
+        if len(queued)!=len(queued_ids):raise ValueError('cargo appears multiple times in queues')
         for cid,item in self.records.items():
             if item.cargo_id!=cid or item.state not in states:raise ValueError('invalid cargo record')
-            if (item.state=='EXTERNAL_QUEUE') != (cid in queued):raise ValueError('cargo missing from queue')
+            if (item.state=='EXTERNAL_QUEUE') != (cid in queued_ids):raise ValueError('cargo missing from queue')
             if item.state=='AT_INBOUND':
                 if item.inbound_port not in expected_inbound or expected_inbound[item.inbound_port] is not None:
                     raise ValueError('inbound resource duplicated')
@@ -179,24 +180,24 @@ class CargoFlow:
                 if not (0<=r<self.map.rows and 0<=c<self.map.cols) or self.map.grid[r][c]!='S':raise ValueError('illegal reservation cell')
                 expected_reservations[item.reserved_cell]=cid
             pending=(item.pending_robot,item.pending_until,item.pending_plan_version)
-            if any(v is not None for v in pending):
-                if item.state!='AT_INBOUND' or any(v is None for v in pending) or item.reserved_cell is not None:
+            if (pending[0] is not None or pending[1] is not None or pending[2] is not None):
+                if item.state!='AT_INBOUND' or (pending[0] is None or pending[1] is None or pending[2] is None) or item.reserved_cell is not None:
                     raise ValueError('invalid pending cross-dock lift')
                 if item.pending_robot in expected_busy or item.pending_robot in expected_carriers:
                     raise ValueError('robot has conflicting operation')
                 expected_busy[item.pending_robot]=cid
             inbound_pending=(item.pending_inbound_robot,item.pending_inbound_until,item.pending_inbound_version)
-            if any(v is not None for v in inbound_pending):
-                if item.state!='AT_INBOUND' or item.reserved_cell is None or any(v is None for v in inbound_pending):
+            if (inbound_pending[0] is not None or inbound_pending[1] is not None or inbound_pending[2] is not None):
+                if item.state!='AT_INBOUND' or item.reserved_cell is None or (inbound_pending[0] is None or inbound_pending[1] is None or inbound_pending[2] is None):
                     raise ValueError('invalid pending inbound lift')
                 if item.pending_inbound_robot in expected_busy or item.pending_inbound_robot in expected_carriers:
                     raise ValueError('robot has conflicting operation')
                 expected_busy[item.pending_inbound_robot]=cid
             inbound_claim=(item.claimed_inbound_robot,item.claimed_inbound_version)
-            if any(v is not None for v in inbound_claim):
+            if (inbound_claim[0] is not None or inbound_claim[1] is not None):
                 if (item.state!="AT_INBOUND" or type(item.claimed_inbound_direct) is not bool
                         or (item.claimed_inbound_direct and self.time<item.release_time)
-                        or (not item.claimed_inbound_direct and item.reserved_cell is None) or any(v is None for v in inbound_claim)
+                        or (not item.claimed_inbound_direct and item.reserved_cell is None) or (inbound_claim[0] is None or inbound_claim[1] is None)
                         or not isinstance(item.claimed_inbound_robot,str) or not item.claimed_inbound_robot
                         or type(item.claimed_inbound_version) is not int or item.claimed_inbound_version<=0
                         or item.claimed_inbound_robot in expected_inbound_claims or item.pending_robot is not None or item.pending_inbound_robot is not None):
@@ -205,24 +206,24 @@ class CargoFlow:
             elif item.claimed_inbound_direct:
                 raise ValueError("direct inbound mode requires an active claim")
             claim=(item.claimed_outbound_robot,item.claimed_outbound_version)
-            if any(v is not None for v in claim):
-                if item.state!='STORED' or any(v is None for v in claim) or item.claimed_outbound_robot in expected_claims:
+            if (claim[0] is not None or claim[1] is not None):
+                if item.state!='STORED' or (claim[0] is None or claim[1] is None) or item.claimed_outbound_robot in expected_claims:
                     raise ValueError('invalid outbound cargo claim')
                 expected_claims[item.claimed_outbound_robot]=cid
             outbound_pending=(item.pending_outbound_robot,item.pending_outbound_until,item.pending_outbound_version)
-            if any(v is not None for v in outbound_pending):
-                if item.state!='STORED' or any(v is None for v in outbound_pending):
+            if (outbound_pending[0] is not None or outbound_pending[1] is not None or outbound_pending[2] is not None):
+                if item.state!='STORED' or (outbound_pending[0] is None or outbound_pending[1] is None or outbound_pending[2] is None):
                     raise ValueError('invalid pending outbound lift')
                 if item.pending_outbound_robot in expected_busy or item.pending_outbound_robot in expected_carriers:
                     raise ValueError('robot has conflicting operation')
                 expected_busy[item.pending_outbound_robot]=cid
             delivery_pending=(item.pending_delivery_until,item.pending_delivery_version)
-            if any(v is not None for v in delivery_pending):
-                if item.state!='CARRIED_OUTBOUND' or any(v is None for v in delivery_pending) or item.outbound_port in pending_delivery_ports or self.outbound_active[item.outbound_port] is not None:
+            if (delivery_pending[0] is not None or delivery_pending[1] is not None):
+                if item.state!='CARRIED_OUTBOUND' or (delivery_pending[0] is None or delivery_pending[1] is None) or item.outbound_port in pending_delivery_ports or self.outbound_active[item.outbound_port] is not None:
                     raise ValueError('invalid pending outbound delivery')
                 pending_delivery_ports.add(item.outbound_port)
             drop_pending=(item.pending_drop_until,item.pending_drop_version)
-            if any(v is not None for v in drop_pending) and (item.state!='CARRIED_INBOUND' or any(v is None for v in drop_pending)):
+            if (drop_pending[0] is not None or drop_pending[1] is not None) and (item.state!='CARRIED_INBOUND' or (drop_pending[0] is None or drop_pending[1] is None)):
                 raise ValueError('invalid pending storage drop')
             if item.state=='CARRIED_INBOUND' and item.reserved_cell is None:
                 raise ValueError('inbound cargo lost its reservation')
