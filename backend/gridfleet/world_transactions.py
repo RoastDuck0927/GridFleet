@@ -13,6 +13,36 @@ class WorldTransactions:
             raise ValueError('world transactions require a synchronized inventory timeline')
         self.clock=clock
         self._outbound_offers={};self._inbound_offers={}
+        self._preflight_path_cache=None
+
+    def preflight_path_batch(self):
+        """Bound exact spatial-path reuse to a synchronous read-only batch."""
+        from contextlib import contextmanager
+        from collections import OrderedDict
+        @contextmanager
+        def batch():
+            if self._preflight_path_cache is not None:raise ValueError("nested path preflight batch")
+            self._preflight_path_cache=OrderedDict()
+            try:yield
+            finally:self._preflight_path_cache=None
+        return batch()
+
+    def _preflight_path(self,warehouse,start,goal,*,loaded,inventory,allowed,extra_blocked,handling=None):
+        from gridfleet.dstar import for_task,_navigation_map_is_immutable
+        cache=self._preflight_path_cache
+        key=None
+        if cache is not None and _navigation_map_is_immutable(warehouse):
+            key=(warehouse,start,goal,loaded,frozenset(inventory),allowed,frozenset(extra_blocked),handling)
+            if key in cache:
+                cache.move_to_end(key)
+                return cache[key]
+        planner=for_task(warehouse,start,goal,loaded=loaded,inventory=inventory,
+                         allowed_facilities=allowed,handling_cargo_cell=handling)
+        planner.update_blocked(add=extra_blocked);path=planner.path()
+        if key is not None:
+            cache[key]=path
+            if len(cache)>512:cache.popitem(last=False)
+        return path
 
     def begin_outbound_lift(self,cargo_id,robot,at,*,trajectory,to_charger_wh,waiting_wh,charger_reachable):
         """Commit a real outbound trajectory and lock the lift before starting."""
@@ -777,11 +807,12 @@ class WorldTransactions:
         if position!=((start[0]+.5)*size,(start[1]+.5)*size) or abs(old.trajectory.velocity_at(at))>1e-10:
             raise ValueError("robot must be stopped at a cell center")
         allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,origin))
-        empty=for_task(flow.map,start,origin,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed)
-        empty.update_blocked(add=extra_blocked);empty_path=empty.path()
+        empty_path=self._preflight_path(flow.map,start,origin,loaded=False,inventory=set(flow.inventory),
+                                        allowed=allowed,extra_blocked=extra_blocked)
         blocked_cargo=set(flow.inventory)|{cell for cell,owner in flow.reservations.items() if owner!=cargo_id}
-        loaded=for_task(flow.map,origin,target,loaded=True,inventory=blocked_cargo,allowed_facilities=frozenset({source.id,cargo.outbound_port}) if crossdock else frozenset({source.id}))
-        loaded.update_blocked(add=extra_blocked);loaded_path=loaded.path()
+        loaded_path=self._preflight_path(flow.map,origin,target,loaded=True,inventory=blocked_cargo,
+                                        allowed=frozenset({source.id,cargo.outbound_port}) if crossdock else frozenset({source.id}),
+                                        extra_blocked=extra_blocked)
         if empty_path is None or loaded_path is None:raise ValueError("empty or loaded path unavailable")
         def build(path,when):return build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=when)
         approach=build(empty_path,at);pickup=approach.end_time+config.lift_time
@@ -915,10 +946,10 @@ class WorldTransactions:
         if position!=center or abs(old.trajectory.velocity_at(at))>1e-10:raise ValueError('robot must be stopped at a cell center')
         outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port);target=(outlet.row,outlet.col)
         allowed_empty=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,cargo.cell))
-        empty=for_task(flow.map,start,cargo.cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed_empty)
-        empty.update_blocked(add=extra_blocked);empty_path=empty.path()
-        loaded=for_task(flow.map,cargo.cell,target,loaded=True,inventory=set(flow.inventory),allowed_facilities=frozenset({outlet.id}),handling_cargo_cell=cargo.cell)
-        loaded.update_blocked(add=extra_blocked);loaded_path=loaded.path()
+        empty_path=self._preflight_path(flow.map,start,cargo.cell,loaded=False,inventory=set(flow.inventory),
+                                        allowed=allowed_empty,extra_blocked=extra_blocked)
+        loaded_path=self._preflight_path(flow.map,cargo.cell,target,loaded=True,inventory=set(flow.inventory),
+                                         allowed=frozenset({outlet.id}),extra_blocked=extra_blocked,handling=cargo.cell)
         if empty_path is None or loaded_path is None:raise ValueError('empty or loaded path unavailable')
         def build(path,when):return build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=when)
         approach=build(empty_path,at);pickup=approach.end_time+config.lift_time

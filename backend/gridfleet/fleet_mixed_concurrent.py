@@ -481,7 +481,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         from collections import OrderedDict
         self._batch_inbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
         try:
-            with flow.allocation_batch(self._preflight_allocations):
+            with flow.allocation_batch(self._preflight_allocations),self.tx.preflight_path_batch():
                 for cargo in heads:
                     wait=at-cargo.arrival_time
                     score=task_priority(kind="OUTBOUND" if at>=cargo.release_time else "INBOUND",wait_seconds=wait,queue_length=len(flow.queues[cargo.inbound_port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.weights)

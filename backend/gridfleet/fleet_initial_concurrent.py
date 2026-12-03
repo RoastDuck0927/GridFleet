@@ -717,17 +717,18 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             from collections import OrderedDict
             self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
             try:
-                for cargo in ready:
-                    if cargo.cargo_id not in unlock_scores:
-                        unlock_scores[cargo.cargo_id]=SerialInitialDispatcher._unblocks(self,flow,cargo,before=components)
-                    score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
-                        inventory_fraction=len(flow.inventory)/total,unblocks=unlock_scores[cargo.cargo_id],weights=self.weights)
-                    tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
-                    if cargo.outbound_port in busy_outbound or not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
-                    for robot in free:
-                        offer=self._offer(robot,cargo,at)
-                        if offer is not None:
-                            edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+                with self.tx.preflight_path_batch():
+                    for cargo in ready:
+                        if cargo.cargo_id not in unlock_scores:
+                            unlock_scores[cargo.cargo_id]=SerialInitialDispatcher._unblocks(self,flow,cargo,before=components)
+                        score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
+                            inventory_fraction=len(flow.inventory)/total,unblocks=unlock_scores[cargo.cargo_id],weights=self.weights)
+                        tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
+                        if cargo.outbound_port in busy_outbound or not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
+                        for robot in free:
+                            offer=self._offer(robot,cargo,at)
+                            if offer is not None:
+                                edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
             finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None
             more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
             tasks.extend(more_tasks);edges.extend(more_edges);self._traffic_tasks=tuple(tasks)
