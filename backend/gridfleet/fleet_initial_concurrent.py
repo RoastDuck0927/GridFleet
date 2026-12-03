@@ -477,7 +477,13 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         p=self.clock.table.get(robot).trajectory.position_at(at);size=self.clock.flow.map.cell_size_meters
         return (int(p[0]//size),int(p[1]//size))
     def _other_occupied(self,robot,at):
-        return {item.cell for other in self.robots if other!=robot for item in self.clock.table.get(other).intervals if item.end>at}
+        # The outbound candidate batch is synchronous and never commits a
+        # reservation; its contents cannot change until the batch is cleared.
+        cache=getattr(self,"_batch_outbound_occupied",None);key=(robot,at)
+        if cache is not None and key in cache:return set(cache[key])
+        occupied={item.cell for other in self.robots if other!=robot for item in self.clock.table.get(other).intervals if item.end>at}
+        if cache is not None:cache[key]=frozenset(occupied)
+        return occupied
     def _charger_route(self,robot,start,at,blocked,*,anchor_blocked=None):
         c=self.config;choices=[]
         for station in self.clock.flow.map.facilities:
@@ -517,8 +523,19 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     original=anchors[anchor_key]
                     if original is None or all(cell not in blocked for cell in original):path=original
                 if path is missing:
-                    planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
-                    planner.update_blocked(add=blocked);path=planner.path()
+                    planners=getattr(self,"_batch_outbound_dynamic_planners",None)
+                    planner_key=(self.clock.flow.map,start,goal)
+                    if planners is not None and planner_key in planners and planners[planner_key][3]<32:
+                        planner,static,previous,updates=planners[planner_key]
+                        planner.update_blocked(add=key[3]-previous,remove=(previous-key[3])-static)
+                        planners[planner_key]=(planner,static,key[3],updates+1);planners.move_to_end(planner_key)
+                    else:
+                        planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
+                        static=frozenset(planner.blocked);planner.update_blocked(add=blocked)
+                        if planners is not None:
+                            planners[planner_key]=(planner,static,key[3],0);planners.move_to_end(planner_key)
+                            if len(planners)>64:planners.popitem(last=False)
+                    path=planner.path()
                 cache[key]=path
                 if len(cache)>256:cache.popitem(last=False)
             if path is None:continue
@@ -874,7 +891,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             ordered=sorted(tasks,key=lambda task:(0 if task.wait_seconds>=300 else 1,
                 -task.wait_seconds if task.wait_seconds>=300 else 0,-task.priority,task.id))
             from collections import OrderedDict
-            self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict();self._batch_outbound_anchor_paths={}
+            self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict();self._batch_outbound_anchor_paths={};self._batch_outbound_occupied={};self._batch_outbound_dynamic_planners=OrderedDict()
             try:
                 with self.tx.preflight_path_batch():
                     # A candidate cannot pass _offer unless this exact robot,
@@ -902,7 +919,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                         if prefix.saturated:
                             if c.assignment=='hungarian' or len(fair_nearest(free,tuple(tasks),tuple(edges)))==len(possible):
                                 break
-            finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None;self._batch_outbound_anchor_paths=None
+            finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None;self._batch_outbound_anchor_paths=None;self._batch_outbound_occupied=None;self._batch_outbound_dynamic_planners=None
             if not edges:
                 if self._on_no_task_edges(world,at,runner):continue
                 break

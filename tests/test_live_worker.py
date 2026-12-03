@@ -30,6 +30,22 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(worker.command('5','stop').result(timeout=1),stopped)
             with self.assertRaises(ValueError):worker.command('6','resume')
 
+    def test_different_speeds_preserve_actual_event_order_and_results(self):
+        from gridfleet.headless import run_headless
+        scenario=Scenario.create(MAP,Workload((Inbound('new',0,'in1'),),
+            (Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',)),ScenarioConfig(robot_count=2,seed=1))
+        expected=run_headless(scenario,record_journal=True);expected_log=expected.pop('journal');expected.pop('wallSeconds')
+        with tempfile.TemporaryDirectory() as directory:
+            for speed in (500,1000):
+                worker=LiveWorker(scenario,directory);run_id=worker.ready.result(timeout=15)
+                worker.command('speed','setSpeed',speed=speed).result(timeout=15)
+                worker.command('start','start').result(timeout=15)
+                worker.thread.join(timeout=30);self.assertFalse(worker.thread.is_alive())
+                report,journal=RunArchive(directory).load(run_id);report.pop('wallSeconds')
+                import json
+                self.assertEqual(report,json.loads(json.dumps(expected)))
+                self.assertEqual(journal['payload']['events'],json.loads(json.dumps(expected_log['payload']['events'])))
+
     def test_natural_completion_archives_without_commands(self):
         scenario=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
         with tempfile.TemporaryDirectory() as directory:
