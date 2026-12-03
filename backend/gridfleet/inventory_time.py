@@ -54,16 +54,34 @@ class InventoryTimeline:
         idx=matches[0]
         if self._items[idx].start==at:del self._items[idx]
         else:self._items[idx]=replace(self._items[idx],end=float(at))
+    def conflicts_after_pickup(self,coverage: tuple[CellInterval,...],cargo_id: str,at: float):
+        """Check a hypothetical pickup without mutating or copying the timeline."""
+        if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<self.now:
+            raise ValueError('inventory clock must be finite and monotonic')
+        matches=[i for i,item in enumerate(self._items) if item.cargo_id==cargo_id and item.start<=at<item.end]
+        if len(matches)!=1:raise ValueError('no unique stationary pallet at pickup time')
+        return self._conflicts(coverage,loaded=True,pickup=(matches[0],float(at)))
+
     def conflicts(self,coverage: tuple[CellInterval,...], *, loaded: bool):
+        return self._conflicts(coverage,loaded=loaded)
+
+    def _conflicts(self,coverage,*,loaded,pickup=None):
         if type(loaded) is not bool:raise ValueError('loaded must be boolean')
-        found=set()
+        found=set();by_cell={}
+        if loaded:
+            for index,pallet in enumerate(self._items):
+                by_cell.setdefault(pallet.cell,[]).append((index,pallet))
         for vehicle in coverage:
             if not isinstance(vehicle,CellInterval) or not isinstance(vehicle.cell,tuple) or len(vehicle.cell)!=2 or any(type(x) is not int for x in vehicle.cell) or not (0<=vehicle.cell[0]<self.map.rows and 0<=vehicle.cell[1]<self.map.cols):
                 raise ValueError('invalid vehicle cell')
             if isinstance(vehicle.start,bool) or not isinstance(vehicle.start,(int,float)) or not isfinite(vehicle.start) or vehicle.start<0 or isinstance(vehicle.end,bool) or not isinstance(vehicle.end,(int,float)) or (not isfinite(vehicle.end) and vehicle.end!=inf) or vehicle.end<=vehicle.start:
                 raise ValueError('invalid vehicle occupancy')
             if not loaded:continue
-            for pallet in self._items:
-                if vehicle.cell==pallet.cell and vehicle.start<pallet.end and pallet.start<vehicle.end:
+            for index,pallet in by_cell.get(vehicle.cell,()):
+                end=pallet.end
+                if pickup is not None and index==pickup[0]:
+                    end=pickup[1]
+                    if end==pallet.start:continue
+                if vehicle.cell==pallet.cell and vehicle.start<end and pallet.start<vehicle.end:
                     found.add((pallet.cargo_id,pallet.cell))
         return tuple(sorted(found))

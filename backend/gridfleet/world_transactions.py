@@ -932,9 +932,8 @@ class WorldTransactions:
         half_row=max(config.robot_length,config.pallet_length)/2+config.safety_margin
         half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
         proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden,half_row=half_row,half_col=half_col)
-        projected=deepcopy(timeline);projected.advance_to(pickup);projected.close_on_pickup(cargo_id,pickup)
         future=tuple(CellInterval(x.cell,max(pickup,x.start),x.end) for x in proposal.intervals if x.end>pickup)
-        if projected.conflicts(future,loaded=True):raise ValueError('loaded path intersects projected inventory')
+        if timeline.conflicts_after_pickup(future,cargo_id,pickup):raise ValueError('loaded path intersects projected inventory')
         key=id(proposal);owner=weakref.ref(self)
         def forget(ref):
             instance=owner()

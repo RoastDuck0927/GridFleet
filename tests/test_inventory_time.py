@@ -49,3 +49,39 @@ class ZeroTimePickupTests(unittest.TestCase):
         t.close_on_pickup('a',0)
         self.assertEqual(t.intervals,())
         with self.assertRaises(ValueError):t.add(PalletInterval('a',(1,3),1))
+
+class ProjectedPickupTests(unittest.TestCase):
+    def test_projection_matches_copy_and_preserves_original(self):
+        from copy import deepcopy
+        import random
+        from test_fleet_mixed import MAP as large_map
+        rng=random.Random(337)
+        cells=[(r,c) for r,row in enumerate(large_map.grid) for c,k in enumerate(row) if k=="S"]
+        for case in range(300):
+            timeline=InventoryTimeline(large_map)
+            chosen=rng.sample(cells,rng.randrange(1,len(cells)+1))
+            for index,cell in enumerate(chosen):
+                timeline.add(PalletInterval(str(index),cell,rng.choice((0,1,2,5))))
+            cargo=str(rng.randrange(len(chosen)))
+            item=next(x for x in timeline.intervals if x.cargo_id==cargo)
+            pickup=item.start+rng.choice((0,1,3))
+            coverage=[]
+            for _ in range(12):
+                start=rng.choice((0,1,2,5,8));end=start+rng.choice((.5,1,4))
+                coverage.append(CellInterval(rng.choice(cells),start,end))
+            coverage=tuple(coverage);before=timeline.intervals
+            projected=deepcopy(timeline);projected.advance_to(pickup);projected.close_on_pickup(cargo,pickup)
+            expected=tuple(sorted({(p.cargo_id,p.cell) for v in coverage for p in projected.intervals
+                                   if v.cell==p.cell and v.start<p.end and p.start<v.end}))
+            self.assertEqual(timeline.conflicts_after_pickup(coverage,cargo,pickup),expected,case)
+            self.assertEqual(projected.conflicts(coverage,loaded=True),expected,case)
+            self.assertEqual(timeline.intervals,before)
+            self.assertEqual(timeline.now,0)
+
+    def test_projection_rejects_invalid_pickup_and_coverage(self):
+        t=InventoryTimeline(MAP);t.add(PalletInterval('a',(1,2),0));t.advance_to(2)
+        with self.assertRaisesRegex(ValueError,'monotonic'):t.conflicts_after_pickup((),'a',1)
+        with self.assertRaisesRegex(ValueError,'unique'):t.conflicts_after_pickup((),'missing',2)
+        with self.assertRaisesRegex(ValueError,'occupancy'):
+            t.conflicts_after_pickup((CellInterval((1,2),float('nan'),4),),'a',2)
+        self.assertEqual(t.intervals,(PalletInterval('a',(1,2),0),))
