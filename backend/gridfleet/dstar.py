@@ -63,7 +63,15 @@ class DStarLite:
 
     def _update_vertex(self,cell):
         if cell != self.goal:
-            self.rhs[cell]=min((self._cost(cell,n)+self.g.get(n,inf) for n in self._neighbors(cell)),default=inf)
+            # Unit edge costs permit comparing neighboring g values directly.
+            # Blocked vertices and blocked neighbors retain infinite cost.
+            best=inf
+            if cell not in self.blocked:
+                for neighbor in self._neighbors(cell):
+                    if neighbor not in self.blocked:
+                        value=self.g.get(neighbor,inf)
+                        if value<best:best=value
+            self.rhs[cell]=best+1
         self._active.pop(cell,None)
         if self.g.get(cell,inf) != self.rhs.get(cell,inf): self._insert(cell)
 

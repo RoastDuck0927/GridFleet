@@ -41,6 +41,18 @@ class DStarTests(unittest.TestCase):
                 if cell in blocked: blocked.remove(cell);p.update_blocked(remove=[cell])
                 else: blocked.add(cell);p.update_blocked(add=[cell])
                 self.assert_shortest(p,blocked)
+    def test_randomized_dynamic_paths_preserve_shortest_distance(self):
+        rng=random.Random(813)
+        for _ in range(40):
+            rows,cols=7,8;goal=(6,7);cells=[(r,c) for r in range(rows) for c in range(cols)]
+            start=(0,0);blocked=set(rng.sample(cells,10))-{start,goal}
+            planner=DStarLite(rows,cols,start,goal,blocked)
+            for _ in range(3):
+                self.assert_shortest(planner,blocked)
+                changes=set(rng.sample(cells,3));add=changes-blocked-{start,goal};remove=changes & blocked
+                planner.update_blocked(add=add,remove=remove);blocked.update(add);blocked.difference_update(remove)
+                start=rng.choice([cell for cell in cells if cell not in blocked]);planner.move_start(start)
+
     def test_blocked_goal_and_start(self):
         p=DStarLite(2,2,(0,0),(1,1),{(1,1)})
         self.assertIsNone(p.path());p.update_blocked(remove=[(1,1)]);self.assert_shortest(p,set())
