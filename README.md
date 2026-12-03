@@ -50,6 +50,15 @@ uv run --locked gridfleet simulate map.json workload.xlsx result.json --seed 42 
 
 `initialize` 只计算并验证初始状态，不执行仿真；结果包含实际优化评分、货物位置、虚拟出库证据和车辆位置。`simulate` 运行真实混合车队并输出场景哈希、配置、优化布局、货物终态、未完成原因、实际能源和车辆指标；安全停滞会写入报告并以退出码 2 返回。当前调度仍可能保守停滞，默认规模尚未完成验收；完整进度与限制见 STATE。
 
+可选地保存事件边界日志并查看指定逻辑时刻：
+
+```bash
+uv run --locked gridfleet simulate map.json workload.xlsx result.json --seed 42 --robots 2 --journal run.journal.json
+uv run --locked gridfleet replay run.journal.json --time 120
+```
+
+日志包含已处理事件的时间和标识、货物及端口状态变化、真实车辆轨迹和能源状态；读取时校验完整性和运动学。回放通过记录的运动曲线和实际功率计算车辆位置与电量。当前回放覆盖这些已记录字段，尚不包含全部内部状态、WebSocket 同步或正式三维工作台，也不代表 M5 验收。
+
 ## 云端开发预览
 
 开发预览回放真实完成的 8×12 混合任务，也可在页面选择 4、6、8、10、12 或 16 辆车和随机种子重新计算；展示实际车辆位置和库存时间线。界面是二维及 Three.js 三维采样回放，不代表完整三维工作台或默认规模验收。

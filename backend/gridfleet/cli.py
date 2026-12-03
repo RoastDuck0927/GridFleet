@@ -53,13 +53,20 @@ def main() -> int:
     simulate.add_argument('--preempt-min-gain',type=int,default=500)
     simulate.add_argument('--preempt-cooldown',type=float,default=30.0)
     simulate.add_argument('--progress',action='store_true')
+    simulate.add_argument('--journal',type=Path,help='write an optional checked event and trajectory journal')
+    replay=commands.add_parser('replay',help='reconstruct recorded state at a logical time')
+    replay.add_argument('journal',type=Path);replay.add_argument('--time',type=float,required=True)
     args=parser.parse_args()
     if args.command is None:
         parser.print_help();return 0
     from gridfleet.map import WarehouseMap, default_map
     from gridfleet.workload import generate_workload, load_workload, save_template
     try:
-        if args.command=='map-default':
+        if args.command=='replay':
+            from gridfleet.journal import open_journal
+            envelope=json.loads(args.journal.read_text(encoding='utf-8'))
+            print(json.dumps(open_journal(envelope).seek(args.time),ensure_ascii=False,allow_nan=False))
+        elif args.command=='map-default':
             args.output.write_text(default_map().to_json()+'\n',encoding='utf-8')
         elif args.command=='workload-template':save_template(args.output)
         else:
@@ -72,8 +79,11 @@ def main() -> int:
                 from gridfleet.config import ScenarioConfig
                 from gridfleet.headless import run_headless
                 from gridfleet.scenario import Scenario
-                if args.output.resolve() in (args.map.resolve(),args.workbook.resolve()):
+                inputs=(args.map.resolve(),args.workbook.resolve())
+                if args.output.resolve() in inputs:
                     raise ValueError('output must differ from input files')
+                if args.journal is not None and args.journal.resolve() in (*inputs,args.output.resolve()):
+                    raise ValueError('journal must differ from input and report files')
                 workload=load_workload(args.workbook,m)
                 config=ScenarioConfig(seed=args.seed,robot_count=args.robots,assignment=args.assignment,
                     preempt_min_wait=args.preempt_min_wait,preempt_min_gain=args.preempt_min_gain,
@@ -81,7 +91,11 @@ def main() -> int:
                 scenario=Scenario.create(m,workload,config)
                 def report(p):
                     print(json.dumps(asdict(p),ensure_ascii=False),file=sys.stderr,flush=True)
-                result=run_headless(scenario,progress=report if args.progress else None)
+                result=run_headless(scenario,progress=report if args.progress else None,record_journal=args.journal is not None)
+                if args.journal is not None:
+                    journal=result.pop("journal")
+                    _write_json_atomic(args.journal,journal)
+                    result["journal"]={"path":str(args.journal),"sha256":journal["sha256"],"runId":journal["payload"]["runId"]}
                 _write_json_atomic(args.output,result)
                 state=result['status']['status']
                 print(f"{state}: {args.output}")

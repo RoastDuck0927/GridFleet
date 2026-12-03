@@ -1,0 +1,104 @@
+"""Recorded snapshots and analytic motion must match the live engine."""
+from dataclasses import asdict
+import json
+import unittest
+
+from gridfleet.config import ScenarioConfig
+from gridfleet.fleet_mixed_concurrent import FleetMixedConcurrentDispatcher
+from gridfleet.initialize import initialize
+from gridfleet.journal import RunJournal,open_journal,seal_journal
+from gridfleet.scenario import Scenario
+from gridfleet.workload import Inbound,Outbound,Workload
+from test_fleet_mixed import MAP
+
+
+class JournalTests(unittest.TestCase):
+    def run_recorded(self,initial_soc):
+        work=Workload((Inbound("new",0,"in1"),),(Outbound("initial",0,"out1"),Outbound("new",200,"out2")),("initial",))
+        scenario=Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1,initial_soc=initial_soc))
+        world=initialize(scenario);fleet=FleetMixedConcurrentDispatcher(world)
+        boundary={};between=[]
+        def capture(clock,at,runner):
+            boundary[at]={"cargo":json.loads(json.dumps({cid:asdict(item) for cid,item in clock.flow.records.items()})),
+                          "robots":{r:(m.state,clock.table.get(r).trajectory.position_at(at),m.battery.remaining_wh)
+                                    for r,m in clock.meters.items()},
+                          "carriers":dict(clock.flow.carriers)}
+        fleet.runner.add_batch_finalizer(capture)
+        journal=RunJournal(scenario,fleet.runner)
+        advance=fleet.runner.engine.advance
+        def capture_between(before,after):
+            mid=(before+after)/2;clock=fleet.clock
+            between.append((mid,{r:(m.state,clock.table.get(r).trajectory.position_at(mid),m.preview_at(mid).remaining_wh)
+                                 for r,m in clock.meters.items()},
+                            json.loads(json.dumps({cid:asdict(item) for cid,item in clock.flow.records.items()}))))
+            advance(before,after)
+        fleet.runner.engine.advance=capture_between
+        self.assertEqual(fleet.run(),"COMPLETED")
+        envelope=json.loads(json.dumps(journal.finish()))
+        return envelope,boundary,between
+
+    def test_event_boundaries_and_midpoints_match_real_engine(self):
+        for initial_soc in (1.0,.19):
+            with self.subTest(initial_soc=initial_soc):
+                envelope,boundary,between=self.run_recorded(initial_soc)
+                replay=open_journal(envelope)
+                self.assertTrue(envelope["payload"]["events"])
+                for at,expected in boundary.items():
+                    actual=replay.seek(at)
+                    self.assertEqual(actual["cargo"],expected["cargo"])
+                    self.assertEqual(actual["carriers"],expected["carriers"])
+                    for robot,(state,position,energy) in expected["robots"].items():
+                        self.assertEqual(actual["robots"][robot]["state"],state)
+                        for a,b in zip(actual["robots"][robot]["position"],position):self.assertAlmostEqual(a,b,places=9)
+                        self.assertAlmostEqual(actual["robots"][robot]["remainingWh"],energy,places=9)
+                self.assertTrue(between)
+                for at,robots,cargo in between:
+                    actual=replay.seek(at);self.assertEqual(actual["cargo"],cargo)
+                    for robot,(state,position,energy) in robots.items():
+                        self.assertEqual(actual["robots"][robot]["state"],state)
+                        for a,b in zip(actual["robots"][robot]["position"],position):self.assertAlmostEqual(a,b,places=9)
+                        self.assertAlmostEqual(actual["robots"][robot]["remainingWh"],energy,places=9)
+                if initial_soc<.2:
+                    self.assertTrue(any(any(r["state"]=="CHARGING" for r in snap["robots"].values())
+                                        for snap in envelope["payload"]["snapshots"]))
+
+    def test_optional_recording_does_not_change_simulation(self):
+        from gridfleet.headless import run_headless
+        work=Workload((Inbound("new",0,"in1"),),(Outbound("initial",0,"out1"),Outbound("new",200,"out2")),("initial",))
+        scenario=Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1))
+        without=run_headless(scenario);with_journal=run_headless(scenario,record_journal=True)
+        without.pop("wallSeconds");with_journal.pop("wallSeconds")
+        envelope=with_journal.pop("journal")
+        self.assertEqual(with_journal,without)
+        self.assertEqual(open_journal(envelope).seek(envelope["payload"]["duration"])["engineStatus"],"COMPLETED")
+
+    def test_seek_result_and_original_envelope_cannot_mutate_replay(self):
+        envelope,_,_=self.run_recorded(1.0)
+        replay=open_journal(envelope);at=replay.duration
+        expected=replay.seek(at)
+        modified=replay.seek(at)
+        modified["cargo"]["new"]["state"]="REJECTED"
+        modified["inboundPorts"].clear()
+        envelope["payload"]["snapshots"].clear()
+        self.assertEqual(replay.seek(at),expected)
+
+    def test_resealed_incomplete_or_invalid_trajectory_is_rejected(self):
+        from copy import deepcopy
+        envelope,_,_=self.run_recorded(1.0)
+        payload=deepcopy(envelope["payload"]);payload["snapshots"][-1]["time"]-=1
+        with self.assertRaises(ValueError):open_journal(seal_journal(payload))
+        payload=deepcopy(envelope["payload"]);payload["trajectories"].clear()
+        with self.assertRaises(ValueError):open_journal(seal_journal(payload))
+        payload=deepcopy(envelope["payload"])
+        key=next(key for key,trajectory in payload["trajectories"].items() if trajectory["segments"])
+        payload["trajectories"][key]["segments"][0]["profile"]["max_speed"]=-1
+        with self.assertRaises(ValueError):open_journal(seal_journal(payload))
+
+    def test_corruption_and_invalid_seek_are_explicit(self):
+        envelope,_,_=self.run_recorded(1.0)
+        replay=open_journal(envelope)
+        for at in (-1,float("nan"),replay.duration+1):
+            with self.assertRaises(ValueError):replay.seek(at)
+        envelope["payload"]["duration"]+=1
+        with self.assertRaisesRegex(ValueError,"checksum"):open_journal(envelope)
+        with self.assertRaises(ValueError):open_journal(seal_journal({"schemaVersion":1}))

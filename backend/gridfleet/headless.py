@@ -9,17 +9,21 @@ from gridfleet.metrics import fleet_resource_report,run_performance_report,run_s
 from gridfleet.scenario import Scenario
 
 
-def run_headless(scenario: Scenario, *, progress=None):
-    if not isinstance(scenario,Scenario):raise ValueError("frozen scenario required")
+def run_headless(scenario: Scenario, *, progress=None,record_journal=False):
+    if not isinstance(scenario,Scenario) or type(record_journal) is not bool:raise ValueError("frozen scenario and journal flag required")
     started=monotonic()
     world=initialize(scenario,progress=progress)
     fleet=FleetMixedConcurrentDispatcher(world)
+    journal=None
+    if record_journal:
+        from gridfleet.journal import RunJournal
+        journal=RunJournal(scenario,fleet.runner)
     status=fleet.run()
     elapsed=monotonic()-started
     world.flow.validate()
     report=run_status_report(fleet.runner)
     if report.status!=status:raise ValueError("engine status and report disagree")
-    return {
+    result={
         "schemaVersion":1,
         "engineVersion":__version__,
         "scenarioHash":scenario.content_hash,
@@ -38,3 +42,5 @@ def run_headless(scenario: Scenario, *, progress=None):
         "performance":asdict(run_performance_report(fleet.runner)),
         "robots":[asdict(item) for item in fleet_resource_report(world.clock)],
     }
+    if journal is not None:result["journal"]=journal.finish()
+    return result
