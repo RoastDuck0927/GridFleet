@@ -2,11 +2,15 @@
 
 所有接口本地使用，无账户/鉴权系统；建议默认绑定127.0.0.1。JSON字段命名与版本统一，错误返回 code/message/details/requestId，前端显示实际诊断。API路径和字段可在实现中细化并更新本文。
 
-## 已实现的历史运行只读接口
+## 已实现的运行与历史接口
 
 运行 `uv run --locked gridfleet serve --archive runs-data --port 8766`，服务只绑定 `127.0.0.1`。`GET /api/runs` 列出档案，`GET /api/runs/{id}` 与 `/report` 分别返回配置摘要及真实报告；`GET /api/runs/{id}/events?after=-1&limit=100` 按事件索引分页；`GET /api/runs/{id}/replay?time=秒` 重建指定时刻的记录状态。响应为实际归档数据，读取前校验报告、事件轨迹文件和场景哈希。
 
-`/ws/runs/{id}` 连接后发送时间 0 的 `SNAPSHOT`，客户端发送 `{"type":"SEEK","time":秒}` 后返回指定时刻的一致 `SNAPSHOT`；`seq` 为该时刻最后处理的事件索引（无事件时为 -1）。断线后重新连接和 SEEK 可恢复状态。该接口仅回放已归档运行，不提供实时运行、控制、状态增量或命令确认；日志也尚不包含所有内部事件载荷。以下其他接口仍为待实现契约。
+`/ws/runs/{id}` 连接后发送时间 0 的 `SNAPSHOT`，客户端发送 `{"type":"SEEK","time":秒}` 后返回指定时刻的一致 `SNAPSHOT`；`seq` 为该时刻最后处理的事件索引（无事件时为 -1）。断线后重新连接和 SEEK 可恢复状态。已归档运行使用该 SEEK 回放协议。日志尚不包含所有内部事件载荷。
+
+实时运行可通过 `POST /api/runs` 提交 JSON：`map` 为地图 JSON、`workload` 含 `inbound`、`outbound`、`initial` 数组（字段名与 Python 数据模型一致）、`config` 为可选配置。服务验证并冻结场景，完成真实优化初始化后返回 runId；`GET /api/live`、`GET /api/runs/{id}` 和 `/snapshot` 返回实时一致快照。每次仅允许一个活动运行。
+
+`POST /api/runs/{id}/commands` 接收 `commandId` 和 `command`，支持 `start`、`pause`、`resume`、`stop`、`step`、`setSpeed`（后者附 `speed`，范围 0.1–1000）。同一 commandId 与内容幂等；同一 ID 不同内容被拒绝。命令在事件边界处理，长时间计算中先返回 `PENDING`，可用 `GET /api/runs/{id}/commands/{commandId}` 查询确认。倍速控制逻辑时钟推进的节奏，不改变算法结果。终态自动归档。实时 `/ws/runs/{id}` 重连发送最新一致快照，包含真实运动轨迹和版本，不发送虚构插值；当前按事件边界发送快照，尚无增量事件流。
 
 ## REST
 | 方法 | 路径 | 语义 |

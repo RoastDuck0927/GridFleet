@@ -61,7 +61,7 @@ def main() -> int:
     archive_report.add_argument('archive',type=Path);archive_report.add_argument('run_id')
     archive_replay=commands.add_parser('archive-replay',help='replay an archived run')
     archive_replay.add_argument('archive',type=Path);archive_replay.add_argument('run_id');archive_replay.add_argument('--time',type=float,required=True)
-    serve=commands.add_parser('serve',help='serve the local archive API on loopback')
+    serve=commands.add_parser('serve',help='serve the local simulation API on loopback')
     serve.add_argument('--archive',type=Path,required=True);serve.add_argument('--port',type=int,default=8766)
     replay=commands.add_parser('replay',help='reconstruct recorded state at a logical time')
     replay.add_argument('journal',type=Path);replay.add_argument('--time',type=float,required=True)

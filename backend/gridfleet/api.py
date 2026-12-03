@@ -3,10 +3,14 @@
 The archive endpoints are read-only; live run management is not yet provided.
 """
 from bisect import bisect_right
+from concurrent.futures import TimeoutError as FutureTimeout
+from dataclasses import asdict
+import asyncio
+import threading
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -16,6 +20,7 @@ from gridfleet.run_archive import RunArchive
 
 def create_app(archive_root):
     archive=RunArchive(Path(archive_root))
+    live_lock=threading.Lock();live={"worker":None}
     app=FastAPI(title='GridFleet',version='0.1.0')
 
     def error(code,message,status):
@@ -29,12 +34,81 @@ def create_app(archive_root):
     async def validation_error(request:Request,exc:RequestValidationError):
         return error('INVALID_REQUEST','Invalid request parameters',422)
 
+    def worker_for(run_id):
+        with live_lock:
+            worker=live['worker']
+        if worker is None or not worker.ready.done() or worker.ready.exception() is not None:
+            return None
+        return worker if worker.ready.result()==run_id else None
+
+    @app.post('/api/runs')
+    def create_run(data:dict=Body(...)):
+        from gridfleet.config import ScenarioConfig
+        from gridfleet.live_worker import LiveWorker
+        from gridfleet.map import WarehouseMap
+        from gridfleet.scenario import Scenario
+        from gridfleet.workload import Inbound,Outbound,Workload
+        try:
+            raw=data['workload'];config=dict(data.get('config',{}))
+            if 'inbound_queue_capacities' in config:
+                config['inbound_queue_capacities']=tuple(tuple(x) for x in config['inbound_queue_capacities'])
+            work=Workload(tuple(Inbound(**x) for x in raw['inbound']),tuple(Outbound(**x) for x in raw['outbound']),tuple(raw['initial']))
+            scenario=Scenario.create(WarehouseMap.from_dict(data['map']),work,ScenarioConfig(**config))
+        except (KeyError,TypeError,AttributeError) as exc:raise ValueError('invalid scenario input') from exc
+        with live_lock:
+            current=live['worker']
+            if current is not None and current.thread.is_alive():raise ValueError('another run is active')
+            worker=LiveWorker(scenario,archive_root);live['worker']=worker
+        run_id=worker.ready.result()
+        return {'schemaVersion':1,'runId':run_id,'scenarioHash':scenario.content_hash,'actualState':'CREATED'}
+
+    @app.get('/api/live')
+    def active_run():
+        with live_lock:worker=live['worker']
+        if worker is None:return {'schemaVersion':1,'run':None}
+        if not worker.ready.done():return {'schemaVersion':1,'run':{'engineStatus':'INITIALIZING'}}
+        return {'schemaVersion':1,'run':worker.snapshot()}
+
+    @app.post('/api/runs/{run_id}/commands')
+    def command(run_id:str,data:dict=Body(...)):
+        worker=worker_for(run_id)
+        if worker is None:raise ValueError('active run not found')
+        future=worker.command(data.get('commandId'),data.get('command'),speed=data.get('speed'))
+        try:result=future.result(timeout=.1)
+        except FutureTimeout:return {'schemaVersion':1,'commandId':data['commandId'],'state':'PENDING'}
+        return {'schemaVersion':1,'commandId':data['commandId'],'state':'ACKNOWLEDGED',**result}
+
+    @app.get('/api/runs/{run_id}/commands/{command_id}')
+    def command_status(run_id:str,command_id:str):
+        worker=worker_for(run_id)
+        if worker is None:raise ValueError('active run not found')
+        with worker.lock:entry=worker.responses.get(command_id)
+        if entry is None:raise ValueError('command not found')
+        future=entry[1]
+        if not future.done():return {'schemaVersion':1,'commandId':command_id,'state':'PENDING'}
+        return {'schemaVersion':1,'commandId':command_id,'state':'ACKNOWLEDGED',**future.result()}
+
+    @app.get('/api/runs/{run_id}/snapshot')
+    def live_snapshot(run_id:str):
+        worker=worker_for(run_id)
+        if worker is None:raise ValueError('active run not found')
+        return worker.snapshot()
+
     @app.get('/api/runs')
     def runs():
-        return {'schemaVersion':1,'runs':archive.list()}
+        records=archive.list() if archive.database.is_file() else []
+        with live_lock:worker=live['worker']
+        current=worker.snapshot() if worker is not None and worker.ready.done() and worker.thread.is_alive() else None
+        return {'schemaVersion':1,'runs':records,'activeRun':current}
 
     @app.get('/api/runs/{run_id}')
     def run(run_id:str):
+        worker=worker_for(run_id)
+        if worker is not None and worker.thread.is_alive():
+            snapshot=worker.snapshot()
+            return {'schemaVersion':1,'runId':run_id,'scenarioHash':worker.scenario.content_hash,
+                    'status':snapshot['engineStatus'],'duration':snapshot['time'],
+                    'config':asdict(worker.scenario.config),'algorithms':asdict(worker.scenario.algorithms)}
         report,envelope=archive.load(run_id)
         payload=envelope['payload']
         return {'schemaVersion':1,'runId':run_id,'scenarioHash':payload['scenarioHash'],
@@ -61,6 +135,21 @@ def create_app(archive_root):
     async def replay_socket(socket:WebSocket,run_id:str):
         await socket.accept()
         try:
+            worker=worker_for(run_id)
+            if worker is not None and worker.thread.is_alive():
+                previous=None
+                while True:
+                    state=worker.snapshot()
+                    marker=(state['lastSeq'],state['engineStatus'],state['time'])
+                    if marker!=previous:
+                        await socket.send_json({'schemaVersion':1,'runId':run_id,'seq':state['lastSeq'],
+                            'simTime':state['time'],'type':'SNAPSHOT','payload':state})
+                        previous=marker
+                    if not worker.thread.is_alive():return
+                    try:
+                        incoming=await asyncio.wait_for(socket.receive(),timeout=.1)
+                        if incoming['type']=='websocket.disconnect':return
+                    except asyncio.TimeoutError:pass
             _,envelope=archive.load(run_id);replay=open_journal(envelope)
             async def send_snapshot(at):
                 state=replay.seek(at)

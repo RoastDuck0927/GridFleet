@@ -70,13 +70,13 @@ uv run --locked gridfleet archive-replay runs-data RUN_ID --time 120
 
 安全停滞的运行同样存档并保留退出码 2；报告及单独日志路径须位于档案目录之外。读取时校验报告、日志和完整冻结场景的哈希。档案仍不包含全部内部事件载荷，不能替代完整实时服务或 M5 验收。
 
-启动只读档案 API（默认只监听服务器回环地址）：
+启动运行与档案 API（默认只监听服务器回环地址）：
 
 ```bash
 uv run --locked gridfleet serve --archive runs-data --port 8766
 ```
 
-接口包括历史记录、报告、事件分页、按时间回放及重连后按时间查询的 WebSocket；详见 [API 文档](docs/API.md)。实时运行控制和完整应用界面尚未实现。
+接口包括真实运行创建、事件边界控制、实时快照、历史记录和回放；详见 [API 文档](docs/API.md)。完整应用界面和所有内部事件载荷尚未实现。
 
 ## 云端开发预览
 

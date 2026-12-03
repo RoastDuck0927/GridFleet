@@ -59,7 +59,8 @@ class LiveExecution:
                 'engineStatus':self.engine.status,'time':at,'lastSeq':len(self.engine.processed)-1,
                 'cargo':{cid:asdict(cargo) for cid,cargo in sorted(clock.flow.records.items())},
                 'robots':{robot:{'state':meter.state,'position':clock.table.get(robot).trajectory.position_at(at),
-                                 'remainingWh':meter.battery.remaining_wh,'trajectoryVersion':clock.table.get(robot).version}
+                                 'remainingWh':meter.battery.remaining_wh,'trajectoryVersion':clock.table.get(robot).version,
+                                 'trajectory':asdict(clock.table.get(robot).trajectory)}
                           for robot,meter in sorted(clock.meters.items())},
                 'inboundPorts':dict(clock.flow.inbound_active),'outboundPorts':dict(clock.flow.outbound_active),
                 'queues':{port:list(queue) for port,queue in clock.flow.queues.items()},'carriers':dict(clock.flow.carriers),
