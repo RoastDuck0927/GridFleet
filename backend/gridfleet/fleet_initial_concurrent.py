@@ -478,7 +478,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         return (int(p[0]//size),int(p[1]//size))
     def _other_occupied(self,robot,at):
         return {item.cell for other in self.robots if other!=robot for item in self.clock.table.get(other).intervals if item.end>at}
-    def _charger_route(self,robot,start,at,blocked):
+    def _charger_route(self,robot,start,at,blocked,*,anchor_blocked=None):
         c=self.config;choices=[]
         for station in self.clock.flow.map.facilities:
             if station.type!='CHARGING':continue
@@ -506,6 +506,16 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     if old_key[:3]!=key[:3] or not old_key[3]<=key[3]:continue
                     if old_path is None or all(cell not in blocked for cell in old_path):
                         path=old_path;break
+                anchors=getattr(self,"_batch_outbound_anchor_paths",None)
+                if path is missing and anchors is not None and anchor_blocked is not None:
+                    anchor=frozenset(anchor_blocked)
+                    if not anchor<=key[3]:raise ValueError("charger anchor must be a subset of blocked cells")
+                    anchor_key=(self.clock.flow.map,start,goal,anchor)
+                    if anchor_key not in anchors:
+                        planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
+                        planner.update_blocked(add=anchor);anchors[anchor_key]=planner.path()
+                    original=anchors[anchor_key]
+                    if original is None or all(cell not in blocked for cell in original):path=original
                 if path is missing:
                     planner=for_task(self.clock.flow.map,start,goal,loaded=False,inventory=set(),allowed_facilities=allowed)
                     planner.update_blocked(add=blocked);path=planner.path()
@@ -609,9 +619,13 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         for other in self.robots:
             if other==robot or other in self.runner.members or other in self.claims or other in flow.carriers or other in flow.busy_robots:continue
             start=self._position_cell(other,at)
-            other_blocked=self._other_occupied(other,at)|occupied_by_proposal
+            anchor_blocked=self._other_occupied(other,at)
+            anchor_blocked.discard(start)
+            other_blocked=anchor_blocked|occupied_by_proposal
             other_blocked.discard(start)
-            safe=self._charger_route(other,start,finish,other_blocked)
+            if getattr(self,"_batch_outbound_anchor_paths",None) is not None:
+                safe=self._charger_route(other,start,finish,other_blocked,anchor_blocked=anchor_blocked)
+            else:safe=self._charger_route(other,start,finish,other_blocked)
             if safe is None:return None
             other_wh=safe[0]+queue_wh
             required=max(self.floors[other],c.energy_reserve*c.battery_capacity_wh+other_wh)
@@ -860,7 +874,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             ordered=sorted(tasks,key=lambda task:(0 if task.wait_seconds>=300 else 1,
                 -task.wait_seconds if task.wait_seconds>=300 else 0,-task.priority,task.id))
             from collections import OrderedDict
-            self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
+            self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict();self._batch_outbound_anchor_paths={}
             try:
                 with self.tx.preflight_path_batch():
                     # A candidate cannot pass _offer unless this exact robot,
@@ -888,7 +902,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                         if prefix.saturated:
                             if c.assignment=='hungarian' or len(fair_nearest(free,tuple(tasks),tuple(edges)))==len(possible):
                                 break
-            finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None
+            finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None;self._batch_outbound_anchor_paths=None
             if not edges:
                 if self._on_no_task_edges(world,at,runner):continue
                 break
