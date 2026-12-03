@@ -74,6 +74,7 @@ class PlanningError(ValueError):
 def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell]) -> tuple[Cell, ...] | None:
     queue = deque([start])
     parents: dict[Cell, Cell | None] = {start: None}
+    standard=type(m) is WarehouseMap
     while queue:
         p = queue.popleft()
         if p == destination:
@@ -82,10 +83,14 @@ def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell]) 
                 result.append(p)
                 p = parents[p]
             return tuple(reversed(result))
-        for q in m.neighbors(*p):
-            if q in parents or q in occupied:
+        row,col=p
+        # Keep the map's documented neighbor order, avoiding a generator call
+        # for every expanded cell on the standard immutable map.
+        neighbors=((row-1,col),(row,col-1),(row,col+1),(row+1,col)) if standard else m.neighbors(*p)
+        for q in neighbors:
+            r,c=q
+            if (standard and not (0<=r<m.rows and 0<=c<m.cols)) or q in parents or q in occupied:
                 continue
-            r, c = q
             if q != destination and m.grid[r][c] not in 'SA':
                 continue
             parents[q] = p
