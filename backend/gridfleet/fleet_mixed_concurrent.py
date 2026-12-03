@@ -273,7 +273,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                 if self.clock.meters[other].battery.remaining_wh<required+energy_for(c.idle_power,finish-at):return None
             return proposal,target,arrival,pickup,budget,set(protected),bound,direct
         except ReservationConflict as exc:
-            if exc.holder is not None:self._candidate_conflicts[(robot,cargo.cargo_id)]=exc
+            if exc.holder is not None:self._remember_candidate_conflict(robot,cargo.cargo_id,exc)
             return None
         except ValueError:
             return None

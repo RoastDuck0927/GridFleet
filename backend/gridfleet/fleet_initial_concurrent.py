@@ -449,6 +449,15 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if protected & blocked:continue
             choices.append((wh,station.id,path,protected))
         return None if not choices else min(choices)
+    def _remember_candidate_conflict(self,robot,cargo_id,conflict):
+        # Persist only the wait-graph diagnostics. Keeping the raised
+        # exception itself would retain its traceback, candidate trajectory,
+        # planners and world frames for every conflicting candidate.
+        self._candidate_conflicts[(robot,cargo_id)]=ReservationConflict(
+            str(conflict),cell=conflict.cell,holder=conflict.holder,
+            expected_release=conflict.expected_release,holder_version=conflict.holder_version,
+            requester_version=conflict.requester_version)
+
     def _offer(self,robot,cargo,at):
         flow=self.clock.flow;c=self.config;outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
         goal=(outlet.row,outlet.col);blocked=self._other_occupied(robot,at)
@@ -470,7 +479,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         avoid=set().union(*(entry[0] for other,entry in self.protected.items() if other!=robot)) if self.protected else set()
         try:proposal,arrival,pickup,bound=self.tx.propose_outbound_trip(cargo.cargo_id,robot,at,to_charger_wh=budget,waiting_wh=0,charger_reachable=True,extra_blocked=avoid)
         except ReservationConflict as exc:
-            if exc.holder is not None:self._candidate_conflicts[(robot,cargo.cargo_id)]=exc
+            if exc.holder is not None:self._remember_candidate_conflict(robot,cargo.cargo_id,exc)
             return None
         except ValueError:return None
         # Other currently idle robots must be able to wait through this task
