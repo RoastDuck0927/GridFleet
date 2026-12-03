@@ -1,6 +1,12 @@
-# API 与输入输出契约（建议设计，尚未实现）
+# API 与输入输出契约
 
 所有接口本地使用，无账户/鉴权系统；建议默认绑定127.0.0.1。JSON字段命名与版本统一，错误返回 code/message/details/requestId，前端显示实际诊断。API路径和字段可在实现中细化并更新本文。
+
+## 已实现的历史运行只读接口
+
+运行 `uv run --locked gridfleet serve --archive runs-data --port 8766`，服务只绑定 `127.0.0.1`。`GET /api/runs` 列出档案，`GET /api/runs/{id}` 与 `/report` 分别返回配置摘要及真实报告；`GET /api/runs/{id}/events?after=-1&limit=100` 按事件索引分页；`GET /api/runs/{id}/replay?time=秒` 重建指定时刻的记录状态。响应为实际归档数据，读取前校验报告、事件轨迹文件和场景哈希。
+
+`/ws/runs/{id}` 连接后发送时间 0 的 `SNAPSHOT`，客户端发送 `{"type":"SEEK","time":秒}` 后返回指定时刻的一致 `SNAPSHOT`；`seq` 为该时刻最后处理的事件索引（无事件时为 -1）。断线后重新连接和 SEEK 可恢复状态。该接口仅回放已归档运行，不提供实时运行、控制、状态增量或命令确认；日志也尚不包含所有内部事件载荷。以下其他接口仍为待实现契约。
 
 ## REST
 | 方法 | 路径 | 语义 |

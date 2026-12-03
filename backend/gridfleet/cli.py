@@ -61,6 +61,8 @@ def main() -> int:
     archive_report.add_argument('archive',type=Path);archive_report.add_argument('run_id')
     archive_replay=commands.add_parser('archive-replay',help='replay an archived run')
     archive_replay.add_argument('archive',type=Path);archive_replay.add_argument('run_id');archive_replay.add_argument('--time',type=float,required=True)
+    serve=commands.add_parser('serve',help='serve the local archive API on loopback')
+    serve.add_argument('--archive',type=Path,required=True);serve.add_argument('--port',type=int,default=8766)
     replay=commands.add_parser('replay',help='reconstruct recorded state at a logical time')
     replay.add_argument('journal',type=Path);replay.add_argument('--time',type=float,required=True)
     args=parser.parse_args()
@@ -69,7 +71,12 @@ def main() -> int:
     from gridfleet.map import WarehouseMap, default_map
     from gridfleet.workload import generate_workload, load_workload, save_template
     try:
-        if args.command in ('archive-list','archive-report','archive-replay'):
+        if args.command=='serve':
+            if not 1<=args.port<=65535:raise ValueError('invalid port')
+            import uvicorn
+            from gridfleet.api import create_app
+            uvicorn.run(create_app(args.archive),host='127.0.0.1',port=args.port)
+        elif args.command in ('archive-list','archive-report','archive-replay'):
             from gridfleet.run_archive import RunArchive
             archive=RunArchive(args.archive)
             if args.command=='archive-list':value=archive.list()
