@@ -31,6 +31,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         self._reposition_states=set();self._reposition_attempts=0
         self._candidate_conflicts={};self._traffic_tasks=();self._traffic_signature=None;self._traffic_failed_signature=None;self._traffic_defer_until=None;self.traffic_cycles=[]
         self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None
+        self._unlock_cache_key=None;self._unlock_cache={}
         # If an otherwise charged idle vehicle cannot safely wait for the
         # initial charging queue, include it in the queue before time advances.
         if low:
@@ -59,6 +60,20 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
         self.traffic_waits=ReservationWaitTracker(self.clock.table,threshold=self.config.deadlock_wait)
         self.traffic_waits.bind_runner(self.runner,self._recover_traffic_cycle)
+    def _unlock_scores_for_state(self,flow):
+        # Scores depend only on static map, occupied cells, and stored cargo
+        # cells/outlets; release time and robot traffic do not affect them.
+        from gridfleet.dstar import _navigation_map_is_immutable
+        if not _navigation_map_is_immutable(flow.map):
+            self._unlock_cache_key=None;self._unlock_cache={}
+            return self._unlock_cache
+        stored=tuple((cargo.cargo_id,cargo.cell,cargo.outbound_port)
+                     for cargo in flow.records.values() if cargo.state=="STORED")
+        key=(flow.map,frozenset(flow.inventory),stored)
+        if key!=self._unlock_cache_key:
+            self._unlock_cache_key=key;self._unlock_cache={}
+        return self._unlock_cache
+
     def _recovery_robot_order(self,positions,at):
         return self.robots
 
@@ -685,12 +700,15 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             self._candidate_conflicts={}
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
             components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in flow.records.values() if cargo.state=="STORED"})
+            unlock_scores=self._unlock_scores_for_state(flow)
             from collections import OrderedDict
             self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
             try:
                 for cargo in ready:
+                    if cargo.cargo_id not in unlock_scores:
+                        unlock_scores[cargo.cargo_id]=SerialInitialDispatcher._unblocks(self,flow,cargo,before=components)
                     score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
-                        inventory_fraction=len(flow.inventory)/total,unblocks=SerialInitialDispatcher._unblocks(self,flow,cargo,before=components),weights=self.weights)
+                        inventory_fraction=len(flow.inventory)/total,unblocks=unlock_scores[cargo.cargo_id],weights=self.weights)
                     tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
                     if not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
                     for robot in free:
