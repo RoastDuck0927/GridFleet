@@ -1,0 +1,40 @@
+"""Exercise one-owner commands, real pacing, and archive persistence."""
+import tempfile
+import time
+import unittest
+
+from gridfleet.config import ScenarioConfig
+from gridfleet.live_worker import LiveWorker
+from gridfleet.run_archive import RunArchive
+from gridfleet.scenario import Scenario
+from gridfleet.workload import Inbound,Outbound,Workload
+from test_fleet_mixed import MAP
+
+class WorkerTests(unittest.TestCase):
+    def test_commands_are_idempotent_and_only_step_while_paused(self):
+        scenario=Scenario.create(MAP,Workload((Inbound('new',0,'in1'),),
+            (Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',)),ScenarioConfig(robot_count=2,seed=1))
+        with tempfile.TemporaryDirectory() as directory:
+            worker=LiveWorker(scenario,directory);run_id=worker.ready.result(timeout=15)
+            start=worker.command('1','start');self.assertEqual(start.result(timeout=15)['actualState'],'RUNNING')
+            self.assertIs(worker.command('1','start'),start)
+            with self.assertRaises(ValueError):worker.command('1','pause')
+            paused=worker.command('2','pause').result(timeout=15);self.assertEqual(paused['actualState'],'PAUSED')
+            before=worker.snapshot();time.sleep(.05);self.assertEqual(before,worker.snapshot())
+            stepped=worker.command('3','step').result(timeout=15)
+            self.assertGreaterEqual(stepped['simTime'],before['time']);self.assertEqual(stepped['actualState'],'PAUSED')
+            worker.command('4','setSpeed',speed=10).result(timeout=15)
+            stopped=worker.command('5','stop').result(timeout=15);self.assertEqual(stopped['actualState'],'STOPPED')
+            worker.thread.join(timeout=5);self.assertFalse(worker.thread.is_alive())
+            self.assertEqual(RunArchive(directory).load(run_id)[0]['status']['status'],'STOPPED')
+            self.assertEqual(worker.command('5','stop').result(timeout=1),stopped)
+            with self.assertRaises(ValueError):worker.command('6','resume')
+
+    def test_natural_completion_archives_without_commands(self):
+        scenario=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
+        with tempfile.TemporaryDirectory() as directory:
+            worker=LiveWorker(scenario,directory);run_id=worker.ready.result(timeout=15)
+            worker.command('start','start').result(timeout=15)
+            worker.thread.join(timeout=15);self.assertFalse(worker.thread.is_alive())
+            self.assertEqual(worker.snapshot()['engineStatus'],'COMPLETED')
+            self.assertEqual(RunArchive(directory).load(run_id)[0]['status']['status'],'COMPLETED')

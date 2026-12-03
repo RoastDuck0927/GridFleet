@@ -20,10 +20,16 @@ def run_headless(scenario: Scenario, *, progress=None,record_journal=False):
         journal=RunJournal(scenario,fleet.runner)
     status=fleet.run()
     elapsed=monotonic()-started
+    result=make_report(scenario,world,fleet,elapsed)
+    if result["status"]["status"]!=status:raise ValueError("engine status and report disagree")
+    if journal is not None:result["journal"]=journal.finish()
+    return result
+
+
+def make_report(scenario,world,fleet,elapsed):
     world.flow.validate()
     report=run_status_report(fleet.runner)
-    if report.status!=status:raise ValueError("engine status and report disagree")
-    result={
+    return {
         "schemaVersion":1,
         "engineVersion":__version__,
         "scenarioHash":scenario.content_hash,
@@ -42,5 +48,3 @@ def run_headless(scenario: Scenario, *, progress=None,record_journal=False):
         "performance":asdict(run_performance_report(fleet.runner)),
         "robots":[asdict(item) for item in fleet_resource_report(world.clock)],
     }
-    if journal is not None:result["journal"]=journal.finish()
-    return result
