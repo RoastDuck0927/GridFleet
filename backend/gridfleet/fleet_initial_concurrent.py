@@ -707,7 +707,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if not free:
                 self._clear_traffic_waits();break
             self._candidate_conflicts={}
-            total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
+            total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[]
             components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in flow.records.values() if cargo.state=="STORED"})
             unlock_scores=self._unlock_scores_for_state(flow)
             busy_outbound=self._unavailable_outbound_ports(flow)
@@ -724,7 +724,6 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     for robot in free:
                         offer=self._offer(robot,cargo,at)
                         if offer is not None:
-                            offers[(robot,cargo.cargo_id)]=offer
                             edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
             finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None
             more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
@@ -741,7 +740,12 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             if (robot,cid) in more_offers:
                 self._commit_additional_offer(world,at,runner,robot,cid,more_offers[(robot,cid)])
                 continue
-            proposal,arrival,pickup,budget,protected,bound=offers[(robot,cid)]
+            # The batch stores only feasible edge costs. Rebuild the chosen
+            # proposal against the unchanged world before atomic commitment,
+            # instead of retaining every candidate trajectory in memory.
+            selected=self._offer(robot,flow.records[cid],at)
+            if selected is None:raise ValueError("selected outbound offer failed revalidation")
+            proposal,arrival,pickup,budget,protected,bound=selected
             plan=self.tx.commit_outbound_trip(proposal,at)
             self.claims[robot]=(cid,arrival,pickup,budget);self.protected[robot]=(protected,budget)
             self.assignments.append((at,robot,cid));self.paths[robot].append(plan.trajectory);self._recovery_attempted.clear();self._reposition_states.clear();self._reposition_attempts=0
