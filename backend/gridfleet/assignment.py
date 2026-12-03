@@ -96,6 +96,36 @@ def fair_nearest(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
     return tuple(sorted(assigned))
 
 
+class SaturatingPrefix:
+    """Incremental bipartite matching for tasks already visited in rank order."""
+    def __init__(self,robots):
+        self.robots=frozenset(robots);self.neighbors={};self.robot_match={};self.task_match={}
+
+    def add(self,task_id,robots):
+        from collections import deque
+        if task_id in self.neighbors:raise ValueError("duplicate prefix task")
+        self.neighbors[task_id]=tuple(sorted(set(robots)&self.robots))
+        queue=deque([task_id]);seen_tasks={task_id};parent_robot={}
+        while queue:
+            current=queue.popleft()
+            for robot in self.neighbors[current]:
+                if robot in parent_robot:continue
+                parent_robot[robot]=current
+                previous=self.robot_match.get(robot)
+                if previous is None:
+                    while robot is not None:
+                        task=parent_robot[robot];old_robot=self.task_match.get(task)
+                        self.robot_match[robot]=task;self.task_match[task]=robot
+                        robot=old_robot
+                    return
+                if previous not in seen_tasks:
+                    seen_tasks.add(previous);queue.append(previous)
+
+    @property
+    def saturated(self):
+        return len(self.robot_match)==len(self.robots)
+
+
 def fair_hungarian(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
                    edges: tuple[FeasibleEdge,...], *, aging_seconds: float = 300.0):
     """Maximum cardinality, then lexicographic task rank, then travel cost.
@@ -136,7 +166,10 @@ def fair_hungarian(robots: tuple[str,...], tasks: tuple[WaitingTask,...],
         if len(matching)==cardinality and required <= {task_id for _,task_id in matching}:
             selected=required
     if len(selected)!=cardinality:raise RuntimeError('failed to construct maximum feasible task set')
-    selected_tasks=tuple(sorted(selected)); max_time=max(costs.values()) or 1
+    selected_tasks=tuple(sorted(selected))
+    # Lower-ranked, unselected edges must not alter floating-point tie
+    # resolution for the selected task set.
+    max_time=max(cost for (robot,task),cost in costs.items() if task in selected) or 1
     # Every selected task must be matched. A selected set is admitted only after
     # the feasibility checks above; an infeasible edge has a dominating cost.
     matrix=[[costs[(r,t)]/max_time if (r,t) in costs else n+1 for r in robots] for t in selected_tasks]

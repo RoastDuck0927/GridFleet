@@ -4,7 +4,7 @@ Only initial inventory is supported. Charging runs between cargo batches.
 Bounded idle-vehicle repositioning can clear some blockers; conservative static
 protection can still report STALLED.
 """
-from gridfleet.assignment import FeasibleEdge,WaitingTask,fair_hungarian,fair_nearest
+from gridfleet.assignment import FeasibleEdge,WaitingTask,SaturatingPrefix,fair_hungarian,fair_nearest
 from gridfleet.dstar import for_task
 from gridfleet.energy import energy_for,trajectory_energy,charge_required
 from gridfleet.reservations import ReservationConflict
@@ -542,6 +542,21 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             expected_release=conflict.expected_release,holder_version=conflict.holder_version,
             requester_version=conflict.requester_version)
 
+    def _outbound_eligible_robots(self,flow,free,at,ports):
+        """Find a conservative robot upper bound using mandatory charger checks."""
+        exits={f.id:(f.row,f.col) for f in flow.map.facilities if f.id in ports}
+        result={}
+        for port,goal in sorted(exits.items()):
+            eligible=[]
+            for robot in free:
+                blocked=self._other_occupied(robot,at)
+                key=(robot,goal,at,frozenset(blocked))
+                if key not in self._batch_outbound_charger_routes:
+                    self._batch_outbound_charger_routes[key]=self._charger_route(robot,goal,at,blocked)
+                if self._batch_outbound_charger_routes[key] is not None:eligible.append(robot)
+            result[port]=tuple(eligible)
+        return result
+
     def _offer(self,robot,cargo,at):
         flow=self.clock.flow;c=self.config;outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
         goal=(outlet.row,outlet.col);blocked=self._other_occupied(robot,at)
@@ -808,24 +823,49 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in flow.records.values() if cargo.state=="STORED"})
             unlock_scores=self._unlock_scores_for_state(flow)
             busy_outbound=self._unavailable_outbound_ports(flow)
+            ready_by_id={cargo.cargo_id:cargo for cargo in ready}
+            for cargo in ready:
+                if cargo.cargo_id not in unlock_scores:
+                    unlock_scores[cargo.cargo_id]=SerialInitialDispatcher._unblocks(self,flow,cargo,before=components)
+                score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
+                    inventory_fraction=len(flow.inventory)/total,unblocks=unlock_scores[cargo.cargo_id],weights=self.weights)
+                tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
+            # Inbound preflight is read-only; retain its already verified edges
+            # and visit all task types in the same fair rank used by matching.
+            more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
+            tasks.extend(more_tasks);self._traffic_tasks=tuple(tasks)
+            inbound_edges={}
+            for edge in more_edges:inbound_edges.setdefault(edge.task,[]).append(edge)
+            ordered=sorted(tasks,key=lambda task:(0 if task.wait_seconds>=300 else 1,
+                -task.wait_seconds if task.wait_seconds>=300 else 0,-task.priority,task.id))
             from collections import OrderedDict
             self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
             try:
                 with self.tx.preflight_path_batch():
-                    for cargo in ready:
-                        if cargo.cargo_id not in unlock_scores:
-                            unlock_scores[cargo.cargo_id]=SerialInitialDispatcher._unblocks(self,flow,cargo,before=components)
-                        score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
-                            inventory_fraction=len(flow.inventory)/total,unblocks=unlock_scores[cargo.cargo_id],weights=self.weights)
-                        tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
-                        if cargo.outbound_port in busy_outbound or not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
-                        for robot in free:
-                            offer=self._offer(robot,cargo,at)
-                            if offer is not None:
-                                edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+                    # A candidate cannot pass _offer unless this exact robot,
+                    # exit and blocked-set charger route exists. Inbound edges
+                    # were already preflighted above.
+                    ports={cargo.outbound_port for cargo in ready
+                           if cargo.outbound_port not in busy_outbound
+                           and SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components)}
+                    outbound_robots=self._outbound_eligible_robots(flow,free,at,ports)
+                    possible=set(edge.robot for edge in more_edges)
+                    possible.update(robot for robots in outbound_robots.values() for robot in robots)
+                    prefix=SaturatingPrefix(possible)
+                    for task in ordered:
+                        cargo=ready_by_id.get(task.id);current=[]
+                        if cargo is None:
+                            current=inbound_edges.get(task.id,[])
+                        elif cargo.outbound_port not in busy_outbound and SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):
+                            for robot in outbound_robots.get(cargo.outbound_port,()):
+                                offer=self._offer(robot,cargo,at)
+                                if offer is not None:
+                                    current.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
+                        edges.extend(current);prefix.add(task.id,(edge.robot for edge in current))
+                        if prefix.saturated:
+                            if c.assignment=='hungarian' or len(fair_nearest(free,tuple(tasks),tuple(edges)))==len(possible):
+                                break
             finally:self._batch_outbound_charger_routes=None;self._batch_outbound_coverage=None
-            more_tasks,more_edges,more_offers=self._additional_offers(world,at,free)
-            tasks.extend(more_tasks);edges.extend(more_edges);self._traffic_tasks=tuple(tasks)
             if not edges:
                 if self._on_no_task_edges(world,at,runner):continue
                 break

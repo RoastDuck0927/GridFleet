@@ -57,12 +57,13 @@ class UnblockConnectivityTests(unittest.TestCase):
         from gridfleet.scenario import Scenario
         from gridfleet.workload import Outbound,Workload
         from test_storage import MAP as corridor
+        from test_ranked_prefix_dispatch import NeverSaturates
         def run(filtered):
             work=Workload((),tuple(Outbound(x,0,"out") for x in ("a","b","c")),("a","b","c"))
             world=initialize(Scenario.create(corridor,work,ScenarioConfig(robot_count=1,seed=1)))
             fleet=FleetInitialConcurrentDispatcher(world)
             disabled=patch.object(SerialInitialDispatcher,"_static_outbound_reachable",return_value=True) if not filtered else nullcontext()
-            with patch.object(fleet,"_offer",wraps=fleet._offer) as calls,disabled:
+            with patch.object(fleet,"_offer",wraps=fleet._offer) as calls,disabled,patch("gridfleet.fleet_initial_concurrent.SaturatingPrefix",NeverSaturates):
                 status=fleet.run();count=calls.call_count
             return (status,fleet.assignments,fleet.paths,fleet.workload_events.events,
                     tuple((c.cargo_id,c.state,c.departed_time) for c in world.flow.records.values()),
