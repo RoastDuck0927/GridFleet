@@ -85,3 +85,23 @@ class ProjectedPickupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'occupancy'):
             t.conflicts_after_pickup((CellInterval((1,2),float('nan'),4),),'a',2)
         self.assertEqual(t.intervals,(PalletInterval('a',(1,2),0),))
+
+class ProjectionCopyTests(unittest.TestCase):
+    def test_projection_mutations_leave_original_unchanged(self):
+        original=InventoryTimeline(MAP);original.add(PalletInterval('a',(1,2),0))
+        fork=original.copy_for_projection()
+        self.assertIsNot(fork,original);self.assertIs(fork.map,original.map)
+        fork.advance_to(2);fork.close_on_pickup('a',2);fork.add(PalletInterval('b',(1,3),2))
+        self.assertEqual(original.now,0)
+        self.assertEqual(original.intervals,(PalletInterval('a',(1,2),0),))
+        with self.assertRaises(ValueError):original.add(PalletInterval('a',(1,4),2))
+
+    def test_mutable_map_uses_full_copy(self):
+        from dataclasses import replace
+        mutable=replace(MAP,grid=list(MAP.grid))
+        original=InventoryTimeline(mutable);original.add(PalletInterval('a',(1,2),0))
+        fork=original.copy_for_projection()
+        self.assertIsNot(fork.map,original.map)
+        fork.map.grid[0]="XXXXXX"
+        self.assertNotEqual(fork.map.grid,original.map.grid)
+        self.assertEqual(original.intervals,(PalletInterval('a',(1,2),0),))

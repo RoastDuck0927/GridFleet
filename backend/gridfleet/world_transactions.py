@@ -48,7 +48,7 @@ class WorldTransactions:
         half_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
         proposal=table.propose_at_stop(robot,trajectory,at,blocked_cells=forbidden,half_row=half_row,
                                        half_col=half_col,locked_until=lift_end)
-        trial=deepcopy(timeline);trial.advance_to(lift_end);trial.close_on_pickup(cargo_id,lift_end)
+        trial=timeline.copy_for_projection();trial.advance_to(lift_end);trial.close_on_pickup(cargo_id,lift_end)
         future=tuple(CellInterval(x.cell,max(lift_end,x.start),x.end) for x in proposal.intervals if x.end>lift_end)
         if trial.conflicts(future,loaded=True):raise ValueError('loaded trajectory intersects projected inventory')
         battery_after_lift=meter.battery.consume(energy_for(config.lift_drop_power,config.lift_time))
@@ -98,7 +98,7 @@ class WorldTransactions:
         required_col=max(config.robot_width,config.pallet_width)/2+config.safety_margin
         if plan.half_row<required_row or plan.half_col<required_col:raise ValueError('loaded envelope too small')
         # Work on copies until every stock, route and energy condition passes.
-        trial_timeline=deepcopy(timeline);trial_timeline.close_on_pickup(cargo_id,at)
+        trial_timeline=timeline.copy_for_projection();trial_timeline.close_on_pickup(cargo_id,at)
         future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in plan.intervals if x.end>at)
         if trial_timeline.conflicts(future,loaded=True):raise ValueError('loaded trajectory intersects projected inventory')
         forbidden={(r,c) for r,row in enumerate(flow.map.grid) for c,k in enumerate(row)
@@ -141,7 +141,7 @@ class WorldTransactions:
         if old_plan is None or old_plan.trajectory.position_at(at)!=target or abs(old_plan.trajectory.velocity_at(at))>1e-10:
             raise ValueError('robot must stop at its reserved storage cell')
         trial_flow=deepcopy(flow);trial_flow.store(cargo_id,finish)
-        trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,finish))
+        trial_timeline=timeline.copy_for_projection();trial_timeline.add(PalletInterval(cargo_id,cell,finish))
         for other in table.robot_ids()-{robot}:
             if trial_timeline.conflicts(table.get(other).intervals,loaded=True):
                 # Existing pallets may overlap an empty robot; only this new
@@ -181,7 +181,7 @@ class WorldTransactions:
         def clear_pending(target_flow):
             item=target_flow.records[cargo_id];item.pending_drop_until=None;item.pending_drop_version=None
         trial_flow=deepcopy(flow);clear_pending(trial_flow);trial_flow.store(cargo_id,at)
-        trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,at))
+        trial_timeline=timeline.copy_for_projection();trial_timeline.add(PalletInterval(cargo_id,cell,at))
         for other in table.robot_ids()-{robot}:
             if (cargo_id,cell) in trial_timeline.conflicts(table.get(other).intervals,loaded=True):
                 raise ValueError('new pallet conflicts with an existing vehicle reservation')
@@ -456,7 +456,7 @@ class WorldTransactions:
         try:
             future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in proposal.intervals if x.end>at)
             if timeline.conflicts(future,loaded=True):raise ValueError('retarget route intersects projected inventory')
-            trial_timeline=deepcopy(timeline);trial_timeline.add(PalletInterval(cargo_id,cell,trajectory.end_time+config.drop_time))
+            trial_timeline=timeline.copy_for_projection();trial_timeline.add(PalletInterval(cargo_id,cell,trajectory.end_time+config.drop_time))
             for other in table.robot_ids()-{robot}:
                 if (cargo_id,cell) in trial_timeline.conflicts(table.get(other).intervals,loaded=True):
                     raise ValueError('new pallet conflicts with an existing vehicle reservation')
@@ -689,7 +689,7 @@ class WorldTransactions:
             future=tuple(CellInterval(x.cell,max(at,x.start),x.end) for x in proposal.intervals if x.end>at)
             if timeline.conflicts(future,loaded=True):raise ValueError("replanned loaded route intersects projected inventory")
             if cargo.state=="CARRIED_INBOUND":
-                trial=deepcopy(timeline);trial.add(PalletInterval(cargo.cargo_id,target,trajectory.end_time+config.drop_time))
+                trial=timeline.copy_for_projection();trial.add(PalletInterval(cargo.cargo_id,target,trajectory.end_time+config.drop_time))
                 for other in table.robot_ids()-{robot}:
                     if (cargo.cargo_id,target) in trial.conflicts(table.get(other).intervals,loaded=True):
                         raise ValueError("replanned storage conflicts with another vehicle reservation")
@@ -958,7 +958,7 @@ class WorldTransactions:
             raise ValueError('outbound port is no longer available')
         if not meter.battery.can_accept(bound,to_charger_wh,waiting_wh,meter.config.energy_reserve,charger_reachable=reachable):
             raise ValueError('outbound energy budget changed')
-        projected=deepcopy(timeline);projected.advance_to(pickup);projected.close_on_pickup(cargo_id,pickup)
+        projected=timeline.copy_for_projection();projected.advance_to(pickup);projected.close_on_pickup(cargo_id,pickup)
         future=tuple(CellInterval(x.cell,max(pickup,x.start),x.end) for x in proposal.intervals if x.end>pickup)
         if projected.conflicts(future,loaded=True):raise ValueError('outbound path now conflicts with inventory')
         old_plan=table.get(robot);old_flow=deepcopy(flow.__dict__)

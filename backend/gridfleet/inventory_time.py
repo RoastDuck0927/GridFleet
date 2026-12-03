@@ -18,6 +18,27 @@ class PalletInterval:
 class InventoryTimeline:
     def __init__(self,warehouse_map: WarehouseMap):
         warehouse_map.validate();self.map=warehouse_map;self._items=[];self._ever_stored=set();self.now=0.0
+    def copy_for_projection(self):
+        """Copy mutable timeline containers while sharing verified immutable values."""
+        from copy import deepcopy
+        from gridfleet.dstar import _navigation_map_is_immutable
+        standard=(type(self) is InventoryTimeline
+                  and set(self.__dict__)=={"map","_items","_ever_stored","now"}
+                  and _navigation_map_is_immutable(self.map)
+                  and type(self._items) is list and type(self._ever_stored) is set
+                  and type(self.now) in (int,float)
+                  and all(type(cid) is str for cid in self._ever_stored)
+                  and all(type(item) is PalletInterval and type(item.cargo_id) is str
+                          and type(item.cell) is tuple and len(item.cell)==2
+                          and all(type(v) is int for v in item.cell)
+                          and type(item.start) in (int,float) and type(item.end) in (int,float)
+                          for item in self._items))
+        if not standard:return deepcopy(self)
+        result=object.__new__(InventoryTimeline)
+        result.map=self.map;result._items=self._items.copy()
+        result._ever_stored=self._ever_stored.copy();result.now=self.now
+        return result
+
     def advance_to(self,at: float):
         if isinstance(at,bool) or not isinstance(at,(int,float)) or not isfinite(at) or at<self.now:
             raise ValueError('inventory clock must be finite and monotonic')
