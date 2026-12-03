@@ -35,6 +35,9 @@ class ScenarioConfig:
     energy_reserve: float = 0.05
     storage_candidate_batch: int = 20
     deadlock_wait: float = 10.0
+    preempt_min_wait: float = 300.0
+    preempt_min_gain: int = 500
+    preempt_cooldown: float = 30.0
     max_local_recovery_attempts: int = 10
     initial_avoid_radius: int = 5
     outbound_processing_time: float = 2.0
@@ -46,6 +49,8 @@ class ScenarioConfig:
         integer_fields = ('robot_count', 'storage_candidate_batch', 'max_local_recovery_attempts', 'initial_avoid_radius')
         if type(self.seed) is not int or any(type(getattr(self, n)) is not int or getattr(self, n) <= 0 for n in integer_fields):
             raise ValueError('seed must be integer and counts positive integers')
+        if type(self.preempt_min_gain) is not int or not 1<=self.preempt_min_gain<=10000:
+            raise ValueError('preemption gain must be an integer in [1,10000]')
         if self.inbound_queue_capacity is not None and (type(self.inbound_queue_capacity) is not int or self.inbound_queue_capacity < 0):
             raise ValueError('inbound queue capacity must be nonnegative or unlimited')
         if not isinstance(self.inbound_queue_capacities,tuple):
@@ -60,7 +65,7 @@ class ScenarioConfig:
             seen.add(port)
         if self.assignment not in ('hungarian', 'nearest'):
             raise ValueError('unknown assignment strategy')
-        excluded = set(integer_fields) | {'seed', 'assignment', 'inbound_queue_capacity', 'inbound_queue_capacities'}
+        excluded = set(integer_fields) | {'seed', 'assignment', 'preempt_min_gain', 'inbound_queue_capacity', 'inbound_queue_capacities'}
         for item in fields(self):
             if item.name in excluded:
                 continue
@@ -73,7 +78,7 @@ class ScenarioConfig:
         if any(getattr(self, n) <= 0 for n in strictly_positive):
             raise ValueError('physical dimensions, speeds, capacity and safety buffer must be positive')
         nonnegative = ('direction_change_time', 'lift_time', 'drop_time', 'lift_height', 'safety_margin',
-                       'empty_power', 'loaded_power', 'idle_power', 'lift_drop_power', 'deadlock_wait', 'outbound_processing_time')
+                       'empty_power', 'loaded_power', 'idle_power', 'lift_drop_power', 'deadlock_wait', 'preempt_min_wait', 'preempt_cooldown', 'outbound_processing_time')
         if any(getattr(self, n) < 0 for n in nonnegative):
             raise ValueError('time, power and margin parameters must be nonnegative')
         if not 0 <= self.charge_low < self.charge_target <= 1 or not 0 <= self.energy_reserve < 1 or not 0 <= self.initial_soc <= 1:

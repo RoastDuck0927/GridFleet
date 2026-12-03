@@ -26,6 +26,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         super().__init__(initialized,allow_low_soc=bool(low),allow_inbound=allow_inbound)
         self.claims={};self.protected={};self.task_intervals=[];self.charge_runner=None
         self.preempt_pending=set();self.cancelled_claims=[];self.repositions=[];self.recovery_active=False
+        self.auto_preemptions=[];self._auto_preempt_attempts=set();self._auto_preempt_last=None
         self.loaded_wait_pending={};self.loaded_waiting={};self.loaded_holds={};self.empty_holds={};self.loaded_waits=[];self.post_drop_waits=[];self.loaded_wait_rejections=[]
         self.loaded_replan_pending={};self.loaded_replans=[];self.loaded_replan_rejections=[]
         self._reposition_states=set();self._reposition_attempts=0
@@ -143,6 +144,89 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 self.recovery_active=True;self.runner.add(MotionExecution(world,robot,minimums=self.runner.minimums))
                 return True
         return False
+    def _auto_preemption_claims(self):
+        return {robot:claim[0] for robot,claim in self.claims.items()}
+
+    @staticmethod
+    def _preemption_outranks(wait,points,cargo_id,victim_wait,victim_points,victim_id,min_gain):
+        task_rank=(0 if wait>=300 else 1,-wait if wait>=300 else 0,-points,cargo_id)
+        victim_rank=(0 if victim_wait>=300 else 1,-victim_wait if victim_wait>=300 else 0,-victim_points,victim_id)
+        if task_rank>=victim_rank:return False
+        aged_advantage=wait>=300 and (victim_wait<300 or wait>victim_wait)
+        return aged_advantage or points>=victim_points+min_gain
+
+    def _consider_auto_preemption(self,world,at,runner):
+        """Request one bounded empty-claim cancellation for a higher-ranked task."""
+        from gridfleet.motion_execution import MotionExecution
+        flow=world.flow;c=self.config
+        if self._auto_preempt_last is not None and at-self._auto_preempt_last<c.preempt_cooldown:return
+        claims={}
+        for robot,cid in self._auto_preemption_claims().items():
+            member=runner.members.get(robot)
+            if (isinstance(member,MotionExecution) and not member.loaded and robot not in self.preempt_pending
+                    and robot not in getattr(self,"inbound_preempt_pending",set())):
+                claims[robot]=cid
+        if not claims:return
+        busy_ports=self._unavailable_outbound_ports(flow)
+        stored=[item for item in flow.records.values() if item.state=="STORED"]
+        components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{item.outbound_port for item in stored})
+        unlock=self._unlock_scores_for_state(flow)
+        total=sum(row.count("S") for row in flow.map.grid)
+        def score(item):
+            inbound=item.state=="AT_INBOUND"
+            wait=at-(item.arrival_time if inbound else item.release_time)
+            kind="OUTBOUND" if not inbound or at>=item.release_time else "INBOUND"
+            if inbound:
+                queue=len(flow.queues[item.inbound_port])+1;unblocks=0
+            else:
+                queue=0
+                if item.cargo_id not in unlock:
+                    unlock[item.cargo_id]=SerialInitialDispatcher._unblocks(self,flow,item,before=components)
+                unblocks=unlock[item.cargo_id]
+            points=task_priority(kind=kind,wait_seconds=wait,queue_length=queue,
+                inventory_fraction=len(flow.inventory)/total,unblocks=unblocks,weights=self.weights).points
+            return wait,points
+        waiting=[]
+        for item in flow.records.values():
+            if item.state=="STORED" and item.claimed_outbound_robot is None and item.pending_outbound_robot is None and at>=item.release_time:
+                if item.outbound_port in busy_ports or not SerialInitialDispatcher._static_outbound_reachable(flow,item,components):continue
+            elif item.state=="AT_INBOUND" and item.claimed_inbound_robot is None and item.pending_inbound_robot is None and item.pending_robot is None:
+                if at>=item.release_time and item.outbound_port in busy_ports:continue
+            else:continue
+            waiting_since=item.arrival_time if item.state=="AT_INBOUND" else item.release_time
+            if at-waiting_since<c.preempt_min_wait:continue
+            if item.state=="AT_INBOUND":
+                if at<item.release_time and item.reserved_cell is None:
+                    try:allocation=flow._allocation(item)
+                    except ValueError:continue
+                    if allocation.cell is None:continue
+                elif at>=item.release_time:
+                    source=next(f for f in flow.map.facilities if f.id==item.inbound_port)
+                    outlet=next(f for f in flow.map.facilities if f.id==item.outbound_port)
+                    planner=for_task(flow.map,(source.row,source.col),(outlet.row,outlet.col),loaded=True,
+                        inventory=set(flow.inventory),allowed_facilities=frozenset({source.id,outlet.id}))
+                    if planner.path() is None:continue
+            wait,points=score(item)
+            waiting.append((item,wait,points))
+        waiting_ids={item.cargo_id for item,_,_ in waiting}
+        self._auto_preempt_attempts={key for key in self._auto_preempt_attempts if key[0] in waiting_ids}
+        waiting.sort(key=lambda row:(0 if row[1]>=300 else 1,-row[1] if row[1]>=300 else 0,-row[2],row[0].cargo_id))
+        for item,wait,points in waiting:
+            victims=[]
+            for robot,cid in claims.items():
+                victim=flow.records[cid]
+                victim_wait,victim_points=score(victim)
+                if not self._preemption_outranks(wait,points,item.cargo_id,
+                                                  victim_wait,victim_points,cid,c.preempt_min_gain):continue
+                key=(item.cargo_id,robot,cid)
+                if key not in self._auto_preempt_attempts:victims.append((victim_points,victim_wait,robot,cid,key))
+            if not victims:continue
+            _,_,robot,cid,key=min(victims)
+            self.request_claim_preemption(robot,at)
+            self._auto_preempt_attempts.add(key);self._auto_preempt_last=at
+            self.auto_preemptions.append((at,robot,cid,item.cargo_id))
+            return
+
     def request_claim_preemption(self,robot,at):
         """Request cancellation at the next safe full stop.
 
@@ -717,6 +801,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             free=tuple(r for r in self.robots if r not in runner.members and r not in self.claims and r not in flow.carriers and r not in flow.busy_robots and r not in flow.charging_robots and r not in flow.outbound_claims and r not in flow.inbound_claims and r not in self.empty_holds)
             ready=[x for x in flow.records.values() if x.state=='STORED' and x.claimed_outbound_robot is None and x.pending_outbound_robot is None and at>=x.release_time]
             if not free:
+                self._consider_auto_preemption(world,at,runner)
                 self._clear_traffic_waits();break
             self._candidate_conflicts={}
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[]

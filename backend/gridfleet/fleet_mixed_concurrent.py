@@ -278,6 +278,11 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         except ValueError:
             return None
 
+    def _auto_preemption_claims(self):
+        claims=super()._auto_preemption_claims()
+        claims.update((robot,job[0]) for robot,job in self.inbound_jobs.items())
+        return claims
+
     def request_claim_preemption(self,robot,at):
         if robot not in self.inbound_jobs:
             return super().request_claim_preemption(robot,at)
