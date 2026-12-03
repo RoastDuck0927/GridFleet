@@ -1,4 +1,4 @@
-"""CLI for implemented input operations; simulation is not yet exposed."""
+"""CLI for validated inputs and real single-scenario headless simulation."""
 import argparse
 from dataclasses import asdict
 import json
@@ -45,6 +45,14 @@ def main() -> int:
     init.add_argument('map',type=Path);init.add_argument('workbook',type=Path);init.add_argument('output',type=Path)
     init.add_argument('--seed',type=int,default=42);init.add_argument('--robots',type=int,default=30)
     init.add_argument('--progress',action='store_true')
+    simulate=commands.add_parser('simulate',help='run one real headless scenario and write a JSON report')
+    simulate.add_argument('map',type=Path);simulate.add_argument('workbook',type=Path);simulate.add_argument('output',type=Path)
+    simulate.add_argument('--seed',type=int,default=42);simulate.add_argument('--robots',type=int,default=30)
+    simulate.add_argument('--assignment',choices=('hungarian','nearest'),default='hungarian')
+    simulate.add_argument('--preempt-min-wait',type=float,default=300.0)
+    simulate.add_argument('--preempt-min-gain',type=int,default=500)
+    simulate.add_argument('--preempt-cooldown',type=float,default=30.0)
+    simulate.add_argument('--progress',action='store_true')
     args=parser.parse_args()
     if args.command is None:
         parser.print_help();return 0
@@ -60,6 +68,24 @@ def main() -> int:
             elif args.command=='workload-validate':
                 w=load_workload(args.workbook,m)
                 print(f'Valid workload: {len(w.initial)} initial, {len(w.inbound)} inbound, {len(w.outbound)} outbound')
+            elif args.command=='simulate':
+                from gridfleet.config import ScenarioConfig
+                from gridfleet.headless import run_headless
+                from gridfleet.scenario import Scenario
+                if args.output.resolve() in (args.map.resolve(),args.workbook.resolve()):
+                    raise ValueError('output must differ from input files')
+                workload=load_workload(args.workbook,m)
+                config=ScenarioConfig(seed=args.seed,robot_count=args.robots,assignment=args.assignment,
+                    preempt_min_wait=args.preempt_min_wait,preempt_min_gain=args.preempt_min_gain,
+                    preempt_cooldown=args.preempt_cooldown)
+                scenario=Scenario.create(m,workload,config)
+                def report(p):
+                    print(json.dumps(asdict(p),ensure_ascii=False),file=sys.stderr,flush=True)
+                result=run_headless(scenario,progress=report if args.progress else None)
+                _write_json_atomic(args.output,result)
+                state=result['status']['status']
+                print(f"{state}: {args.output}")
+                if state!='COMPLETED':return 2
             elif args.command=='initialize':
                 from gridfleet.config import ScenarioConfig
                 from gridfleet.initialize import initialize
