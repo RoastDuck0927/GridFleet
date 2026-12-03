@@ -60,6 +60,15 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         if low:self.charge_runner=FleetChargingRunner(self.clock,tuple(sorted(low)),runner=self.runner)
         self.traffic_waits=ReservationWaitTracker(self.clock.table,threshold=self.config.deadlock_wait)
         self.traffic_waits.bind_runner(self.runner,self._recover_traffic_cycle)
+    @staticmethod
+    def _unavailable_outbound_ports(flow):
+        # Both outbound and direct cross-dock proposals reject these states
+        # before reserving any route. Evaluate once per synchronous batch.
+        busy={port for port,cargo_id in flow.outbound_active.items() if cargo_id is not None}
+        busy.update(cargo.outbound_port for cargo in flow.records.values()
+                    if cargo.pending_delivery_until is not None)
+        return busy
+
     def _unlock_scores_for_state(self,flow):
         # Scores depend only on static map, occupied cells, and stored cargo
         # cells/outlets; release time and robot traffic do not affect them.
@@ -701,6 +710,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             total=sum(row.count('S') for row in flow.map.grid);tasks=[];edges=[];offers={}
             components=SerialInitialDispatcher._outbound_components(flow,set(flow.inventory),{cargo.outbound_port for cargo in flow.records.values() if cargo.state=="STORED"})
             unlock_scores=self._unlock_scores_for_state(flow)
+            busy_outbound=self._unavailable_outbound_ports(flow)
             from collections import OrderedDict
             self._batch_outbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
             try:
@@ -710,7 +720,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                     score=task_priority(kind='OUTBOUND',wait_seconds=at-cargo.release_time,queue_length=0,
                         inventory_fraction=len(flow.inventory)/total,unblocks=unlock_scores[cargo.cargo_id],weights=self.weights)
                     tasks.append(WaitingTask(cargo.cargo_id,score.points,at-cargo.release_time))
-                    if not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
+                    if cargo.outbound_port in busy_outbound or not SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):continue
                     for robot in free:
                         offer=self._offer(robot,cargo,at)
                         if offer is not None:

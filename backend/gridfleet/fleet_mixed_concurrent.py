@@ -415,6 +415,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         flow=world.flow;c=self.config;tasks=[];edges=[];offers={}
         heads=[flow.records[cid] for cid in flow.inbound_active.values() if cid is not None and flow.records[cid].claimed_inbound_robot is None and flow.records[cid].pending_inbound_robot is None]
         total=sum(row.count("S") for row in flow.map.grid)
+        busy_outbound=self._unavailable_outbound_ports(flow)
         from collections import OrderedDict
         self._batch_inbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
         try:
@@ -423,6 +424,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                     wait=at-cargo.arrival_time
                     score=task_priority(kind="OUTBOUND" if at>=cargo.release_time else "INBOUND",wait_seconds=wait,queue_length=len(flow.queues[cargo.inbound_port])+1,inventory_fraction=len(flow.inventory)/total,unblocks=0,weights=self.weights)
                     tasks.append(WaitingTask(cargo.cargo_id,score.points,wait))
+                    if at>=cargo.release_time and cargo.outbound_port in busy_outbound:continue
                     for robot in free:
                         offer=self._offer_inbound(robot,cargo,at)
                         if offer is not None:
