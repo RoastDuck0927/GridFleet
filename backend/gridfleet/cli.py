@@ -54,6 +54,13 @@ def main() -> int:
     simulate.add_argument('--preempt-cooldown',type=float,default=30.0)
     simulate.add_argument('--progress',action='store_true')
     simulate.add_argument('--journal',type=Path,help='write an optional checked event and trajectory journal')
+    simulate.add_argument('--archive',type=Path,help='store the run and complete event journal in an archive')
+    archive_list=commands.add_parser('archive-list',help='list archived runs')
+    archive_list.add_argument('archive',type=Path)
+    archive_report=commands.add_parser('archive-report',help='read an archived report')
+    archive_report.add_argument('archive',type=Path);archive_report.add_argument('run_id')
+    archive_replay=commands.add_parser('archive-replay',help='replay an archived run')
+    archive_replay.add_argument('archive',type=Path);archive_replay.add_argument('run_id');archive_replay.add_argument('--time',type=float,required=True)
     replay=commands.add_parser('replay',help='reconstruct recorded state at a logical time')
     replay.add_argument('journal',type=Path);replay.add_argument('--time',type=float,required=True)
     args=parser.parse_args()
@@ -62,7 +69,18 @@ def main() -> int:
     from gridfleet.map import WarehouseMap, default_map
     from gridfleet.workload import generate_workload, load_workload, save_template
     try:
-        if args.command=='replay':
+        if args.command in ('archive-list','archive-report','archive-replay'):
+            from gridfleet.run_archive import RunArchive
+            archive=RunArchive(args.archive)
+            if args.command=='archive-list':value=archive.list()
+            else:
+                archived_report,envelope=archive.load(args.run_id)
+                if args.command=='archive-report':value=archived_report
+                else:
+                    from gridfleet.journal import open_journal
+                    value=open_journal(envelope).seek(args.time)
+            print(json.dumps(value,ensure_ascii=False,allow_nan=False))
+        elif args.command=='replay':
             from gridfleet.journal import open_journal
             envelope=json.loads(args.journal.read_text(encoding='utf-8'))
             print(json.dumps(open_journal(envelope).seek(args.time),ensure_ascii=False,allow_nan=False))
@@ -84,6 +102,13 @@ def main() -> int:
                     raise ValueError('output must differ from input files')
                 if args.journal is not None and args.journal.resolve() in (*inputs,args.output.resolve()):
                     raise ValueError('journal must differ from input and report files')
+                if args.archive is not None:
+                    archive_root=args.archive.resolve()
+                    destinations=(args.output,) if args.journal is None else (args.output,args.journal)
+                    if any(path.resolve().is_relative_to(archive_root) for path in destinations):
+                        raise ValueError("report and journal must be outside the archive directory")
+                    if archive_root.joinpath("runs.sqlite3") in inputs:
+                        raise ValueError("archive database must differ from input files")
                 workload=load_workload(args.workbook,m)
                 config=ScenarioConfig(seed=args.seed,robot_count=args.robots,assignment=args.assignment,
                     preempt_min_wait=args.preempt_min_wait,preempt_min_gain=args.preempt_min_gain,
@@ -91,9 +116,14 @@ def main() -> int:
                 scenario=Scenario.create(m,workload,config)
                 def report(p):
                     print(json.dumps(asdict(p),ensure_ascii=False),file=sys.stderr,flush=True)
-                result=run_headless(scenario,progress=report if args.progress else None,record_journal=args.journal is not None)
-                if args.journal is not None:
+                result=run_headless(scenario,progress=report if args.progress else None,record_journal=args.journal is not None or args.archive is not None)
+                if args.journal is not None or args.archive is not None:
                     journal=result.pop("journal")
+                if args.archive is not None:
+                    from gridfleet.run_archive import RunArchive
+                    run_id=RunArchive(args.archive).store(result,journal)
+                    result["archive"]={"directory":str(args.archive),"runId":run_id}
+                if args.journal is not None:
                     _write_json_atomic(args.journal,journal)
                     result["journal"]={"path":str(args.journal),"sha256":journal["sha256"],"runId":journal["payload"]["runId"]}
                 _write_json_atomic(args.output,result)

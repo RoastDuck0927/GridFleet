@@ -27,7 +27,7 @@ def open_journal(envelope):
     if not isinstance(envelope["sha256"],str) or sha256(_canonical(envelope["payload"])).hexdigest()!=envelope["sha256"]:
         raise ValueError("journal checksum mismatch")
     payload=envelope["payload"]
-    if not isinstance(payload,dict) or payload.get("schemaVersion")!=1:
+    if not isinstance(payload,dict) or type(payload.get("schemaVersion")) is not int or payload["schemaVersion"] not in (1,2):
         raise ValueError("unsupported journal payload")
     return ReplayJournal(deepcopy(payload))
 
@@ -73,8 +73,9 @@ class RunJournal:
         events=[{"index":i,"time":event.time,"priority":event.priority,"sequence":event.sequence,
                  "kind":event.kind,"entity":event.entity,"version":event.version}
                 for i,event in enumerate(engine.processed)]
-        return seal_journal({"schemaVersion":1,"runId":self.run_id,"scenarioHash":self.scenario.content_hash,
+        return seal_journal({"schemaVersion":2,"runId":self.run_id,"scenarioHash":self.scenario.content_hash,
             "map":self.scenario.warehouse_map.to_dict(),"config":asdict(self.scenario.config),
+            "algorithms":asdict(self.scenario.algorithms),"workload":asdict(self.scenario.workload),
             "status":engine.status,"reason":engine.failure,"duration":engine.time,
             "events":events,"snapshots":self.snapshots,"trajectories":self.trajectories})
 
@@ -114,6 +115,11 @@ class ReplayJournal:
                     or event_times!=sorted(event_times)
                     or any(event["index"]!=i for i,event in enumerate(events))):
                 raise ValueError("invalid journal events")
+            if payload["schemaVersion"]==2:
+                scenario={"schemaVersion":1,"map":payload["map"],"config":payload["config"],
+                          "algorithms":payload["algorithms"],"workload":payload["workload"]}
+                if sha256(_canonical(scenario)).hexdigest()!=payload["scenarioHash"]:
+                    raise ValueError("journal scenario hash mismatch")
             config=dict(payload["config"])
             config["inbound_queue_capacities"]=tuple(tuple(item) for item in config["inbound_queue_capacities"])
             config=ScenarioConfig(**config)

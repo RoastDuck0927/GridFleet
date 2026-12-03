@@ -59,6 +59,17 @@ uv run --locked gridfleet replay run.journal.json --time 120
 
 日志包含已处理事件的时间和标识、货物及端口状态变化、真实车辆轨迹和能源状态；读取时校验完整性和运动学。回放通过记录的运动曲线和实际功率计算车辆位置与电量。当前回放覆盖这些已记录字段，尚不包含全部内部状态、WebSocket 同步或正式三维工作台，也不代表 M5 验收。
 
+可将实际运行报告及包含完整冻结场景的事件轨迹存入本地 SQLite 索引和校验文件，并在新进程中查询：
+
+```bash
+uv run --locked gridfleet simulate map.json workload.xlsx result.json --seed 42 --robots 2 --archive runs-data
+uv run --locked gridfleet archive-list runs-data
+uv run --locked gridfleet archive-report runs-data RUN_ID
+uv run --locked gridfleet archive-replay runs-data RUN_ID --time 120
+```
+
+安全停滞的运行同样存档并保留退出码 2；报告及单独日志路径须位于档案目录之外。读取时校验报告、日志和完整冻结场景的哈希。档案仍不包含全部内部事件载荷，不能替代完整实时服务或 M5 验收。
+
 ## 云端开发预览
 
 开发预览回放真实完成的 8×12 混合任务，也可在页面选择 4、6、8、10、12 或 16 辆车和随机种子重新计算；展示实际车辆位置和库存时间线。界面是二维及 Three.js 三维采样回放，不代表完整三维工作台或默认规模验收。

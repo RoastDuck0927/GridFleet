@@ -82,6 +82,18 @@ class JournalTests(unittest.TestCase):
         envelope["payload"]["snapshots"].clear()
         self.assertEqual(replay.seek(at),expected)
 
+    def test_complete_scenario_hash_and_legacy_payload(self):
+        from copy import deepcopy
+        envelope,_,_=self.run_recorded(1.0)
+        payload=deepcopy(envelope["payload"])
+        self.assertEqual(payload["schemaVersion"],2)
+        self.assertEqual(len(payload["workload"]["inbound"]),1)
+        payload["workload"]["inbound"][0]["arrival_time"]+=1
+        with self.assertRaisesRegex(ValueError,"scenario hash"):open_journal(seal_journal(payload))
+        legacy=deepcopy(envelope["payload"]);legacy["schemaVersion"]=1
+        del legacy["workload"];del legacy["algorithms"]
+        self.assertEqual(open_journal(seal_journal(legacy)).seek(legacy["duration"])["engineStatus"],"COMPLETED")
+
     def test_resealed_incomplete_or_invalid_trajectory_is_rejected(self):
         from copy import deepcopy
         envelope,_,_=self.run_recorded(1.0)
