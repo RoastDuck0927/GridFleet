@@ -70,6 +70,14 @@ uv run --locked gridfleet archive-replay runs-data RUN_ID --time 120
 
 安全停滞的运行同样存档并保留退出码 2；报告及单独日志路径须位于档案目录之外。读取时校验报告、日志和完整冻结场景的哈希。档案仍不包含全部内部事件载荷，不能替代完整实时服务或 M5 验收。
 
+可导出真实归档的报告和事件（CSV 为包含多张表的 ZIP）：
+
+```bash
+uv run --locked gridfleet archive-export runs-data RUN_ID report.xlsx --format xlsx
+uv run --locked gridfleet archive-export runs-data RUN_ID report.zip --format csv
+uv run --locked gridfleet archive-export runs-data RUN_ID report.json --format json
+```
+
 启动运行与档案 API（默认只监听服务器回环地址）：
 
 ```bash

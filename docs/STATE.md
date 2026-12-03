@@ -1048,3 +1048,6 @@ M2 的安全越库/卸货需要后续连续轨迹和预约，按 ROADMAP 允许�
 
 - 将单写入者真实运行控制接入 FastAPI：`POST /api/runs` 验证冻结地图、工作计划与配置，执行真实优化初始化；`/commands` 支持带 commandId 的启动、暂停、恢复、停止、单步及倍速，重复命令幂等，长批次返回 PENDING 并可查询确认。每次只允许一个活动运行，终态自动保存档案；实时快照和 WebSocket 断线重连只读取工作线程发布的实际状态、预约轨迹与版本。
 - 独立 Uvicorn 进程经真实回环 HTTP 和 WebSocket 完成双车运行创建、启动、暂停、停止及归档；应用测试验证重连、单步、倍速、并发运行拒绝和无效场景拒绝。云端 `OPENBLAS_NUM_THREADS=1 uv run --locked --offline python -m unittest discover -s tests -q` 实测 563 项通过，`git diff --check` 通过。实时 WS 当前发送事件边界完整快照，不提供增量事件流；初始化和单事件批次较长时响应会延迟，正式前端、全事件载荷及 M4–M7 验收仍未完成。
+
+- 新增真实归档导出：CLI `archive-export` 和 `GET /api/runs/{id}/exports` 支持 JSON、CSV ZIP 和 Excel。JSON 含真实报告和校验日志；表格包含运行元数据、真实汇总、终态货物、车辆及已记录事件，保留 runId；表格文本防止被解析为公式，导出文件不能覆盖档案目录。PNG 图表及完整内部事件载荷尚未实现。
+- 真实出库场景逐项校验 JSON 报告和事件日志、CSV/Excel 货物与事件数量、命令行和 HTTP 导出、公式样式文本处理及档案保护；`OPENBLAS_NUM_THREADS=1 uv run --locked --offline python -m unittest discover -s tests -q` 实测 565 项通过，此后新增公式边界测试并执行导出专项 2 项通过；`git diff --check` 通过。当前不代表 T27 或 M5 验收。

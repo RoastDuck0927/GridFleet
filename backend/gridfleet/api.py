@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from fastapi import Body, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from gridfleet.journal import open_journal
 from gridfleet.run_archive import RunArchive
@@ -118,6 +118,13 @@ def create_app(archive_root):
     @app.get('/api/runs/{run_id}/report')
     def report(run_id:str):
         return archive.load(run_id)[0]
+
+    @app.get('/api/runs/{run_id}/exports')
+    def exports(run_id:str,format:str=Query(pattern='^(json|csv|xlsx)$')):
+        from gridfleet.exports import export_run
+        report,envelope=archive.load(run_id)
+        content,mime,extension=export_run(report,envelope,format)
+        return Response(content,media_type=mime,headers={'Content-Disposition':f'attachment; filename="gridfleet-{run_id}.{extension}"'})
 
     @app.get('/api/runs/{run_id}/replay')
     def replay(run_id:str,time:float=Query(ge=0)):

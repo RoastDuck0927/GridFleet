@@ -24,6 +24,17 @@ def _write_json_atomic(path: Path, data: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='wb',dir=path.parent,prefix='.gridfleet-',delete=False) as file:
+            temporary=Path(file.name)
+            file.write(data);file.flush();os.fsync(file.fileno())
+        os.replace(temporary,path);temporary=None
+    finally:
+        if temporary is not None:temporary.unlink(missing_ok=True)
+
+
 def main() -> int:
     parser=argparse.ArgumentParser(prog='gridfleet',description='GridFleet warehouse simulation')
     parser.add_argument('--version',action='version',version=f'%(prog)s {__version__}')
@@ -59,6 +70,9 @@ def main() -> int:
     archive_list.add_argument('archive',type=Path)
     archive_report=commands.add_parser('archive-report',help='read an archived report')
     archive_report.add_argument('archive',type=Path);archive_report.add_argument('run_id')
+    archive_export=commands.add_parser('archive-export',help='export verified archived data')
+    archive_export.add_argument('archive',type=Path);archive_export.add_argument('run_id');archive_export.add_argument('output',type=Path)
+    archive_export.add_argument('--format',choices=('json','csv','xlsx'),required=True)
     archive_replay=commands.add_parser('archive-replay',help='replay an archived run')
     archive_replay.add_argument('archive',type=Path);archive_replay.add_argument('run_id');archive_replay.add_argument('--time',type=float,required=True)
     serve=commands.add_parser('serve',help='serve the local simulation API on loopback')
@@ -76,13 +90,20 @@ def main() -> int:
             import uvicorn
             from gridfleet.api import create_app
             uvicorn.run(create_app(args.archive),host='127.0.0.1',port=args.port)
-        elif args.command in ('archive-list','archive-report','archive-replay'):
+        elif args.command in ('archive-list','archive-report','archive-replay','archive-export'):
             from gridfleet.run_archive import RunArchive
             archive=RunArchive(args.archive)
             if args.command=='archive-list':value=archive.list()
             else:
                 archived_report,envelope=archive.load(args.run_id)
                 if args.command=='archive-report':value=archived_report
+                elif args.command=='archive-export':
+                    if args.output.resolve().is_relative_to(args.archive.resolve()):
+                        raise ValueError('export output must be outside archive directory')
+                    from gridfleet.exports import export_run
+                    content,_,_=export_run(archived_report,envelope,args.format)
+                    _write_bytes_atomic(args.output,content)
+                    value={'runId':args.run_id,'path':str(args.output),'format':args.format}
                 else:
                     from gridfleet.journal import open_journal
                     value=open_journal(envelope).seek(args.time)
