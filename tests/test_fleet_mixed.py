@@ -452,16 +452,28 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
     def test_extended_recovery_completes_eight_car_seed_three(self):
         self._assert_real_recovery(8,seed=3)
 
+    def test_alternative_yield_recovers_previously_stalled_eight_car_run(self):
+        class ObservedFleet(FleetMixedConcurrentDispatcher):
+            def __init__(self,initialized):
+                self.alternative_orders=0
+                super().__init__(initialized)
+            def _recovery_target_order(self,robot,start,candidates,positions,at):
+                if self._alternative_recovery_active:self.alternative_orders+=1
+                return super()._recovery_target_order(robot,start,candidates,positions,at)
+        fleet=self._assert_real_recovery(8,seed=7,runner_class=ObservedFleet)
+        self.assertGreater(fleet.alternative_orders,0)
+        self.assertFalse(fleet._alternative_recovery_active)
+
     def test_stored_only_recovery_in_eight_car_run(self):
         self._assert_real_recovery(8,seed=8)
 
-    def _assert_real_recovery(self,robot_count,seed=1):
+    def _assert_real_recovery(self,robot_count,seed=1,runner_class=FleetMixedConcurrentDispatcher):
         from test_fleet_motion import independent_loaded_pallet_collision
         work=Workload((Inbound("a",0,"in1"),Inbound("b",0,"in2")),
             (Outbound("i",0,"out1"),Outbound("j",0,"out2"),Outbound("k",0,"out1"),Outbound("l",0,"out2"),
              Outbound("a",90,"out1"),Outbound("b",90,"out2")),("i","j","k","l"))
         initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=robot_count,seed=seed)))
-        runner=FleetMixedConcurrentDispatcher(initial)
+        runner=runner_class(initial)
         self.assertEqual(runner.run(),"COMPLETED")
         self.assertGreaterEqual(len({move[1] for move in runner.repositions}),2)
         histories={r:Trajectory(tuple(s for path in runner.paths[r] for s in path.segments),runner.initial_positions[r],0) for r in runner.robots}
@@ -476,6 +488,7 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
         self.assertTrue(all(c.departed_time is None or c.departed_time>=c.release_time for c in initial.flow.records.values()))
         self.assertTrue(all(m.battery.remaining_wh>=m.config.energy_reserve*m.battery.capacity_wh for m in initial.clock.meters.values()))
         initial.flow.validate()
+        return runner
 
     def test_atomic_storage_drop_blocks_new_outbound_work(self):
         from test_fleet_motion import independent_loaded_pallet_collision

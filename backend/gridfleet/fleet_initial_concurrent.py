@@ -89,6 +89,9 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
     def _recovery_target_order(self,robot,start,candidates,positions,at):
         return candidates
 
+    def _reset_alternative_recovery(self):
+        pass
+
     def _clear_idle_blocker(self):
         """Bounded empty-vehicle reposition from a fully idle fleet.
 
@@ -749,6 +752,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             plan=self.tx.commit_outbound_trip(proposal,at)
             self.claims[robot]=(cid,arrival,pickup,budget);self.protected[robot]=(protected,budget)
             self.assignments.append((at,robot,cid));self.paths[robot].append(plan.trajectory);self._recovery_attempted.clear();self._reposition_states.clear();self._reposition_attempts=0
+            self._reset_alternative_recovery()
             self.task_intervals.append((cid,robot,at,arrival,pickup,plan.trajectory.end_time))
             runner.add(MotionExecution(world,robot,minimums=runner.minimums,end_at=arrival))
         remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]

@@ -22,6 +22,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.inbound_preempt_pending=set();self.cancelled_inbound_claims=[]
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
         self.storage_retargets=[];self.auto_storage_retarget_attempts={}
+        self._alternative_recovery_active=False;self._alternative_recovery_tried=False
         from collections import OrderedDict
         self._preflight_allocations=OrderedDict();self._batch_inbound_charger_routes=None
         super().__init__(initialized,allow_inbound=True)
@@ -68,6 +69,18 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.storage_retargets.append((at,robot,cid,original_cell,choice.cell,charge[1]))
         return choice.cell
 
+    def _clear_idle_blocker(self):
+        if super()._clear_idle_blocker():return True
+        if self.runner.engine.status=="CREATED" or self._alternative_recovery_tried:return False
+        # Preserve all previously visited configurations while trying one
+        # further bounded search with an alternative candidate ordering.
+        self._alternative_recovery_tried=True;self._alternative_recovery_active=True
+        self._reposition_attempts=0
+        return super()._clear_idle_blocker()
+
+    def _reset_alternative_recovery(self):
+        self._alternative_recovery_active=False;self._alternative_recovery_tried=False
+
     def _recovery_robot_order(self,positions,at):
         flow=self.clock.flow;targets=[];heads=[]
         for cid in flow.inbound_active.values():
@@ -94,6 +107,55 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             min((abs(positions[r][0]-x)+abs(positions[r][1]-y) for x,y in targets),default=0),r)))
 
     def _recovery_target_order(self,robot,start,candidates,positions,at):
+        """Rank safe-yield candidates by blockers on real spatial task paths."""
+        flow=self.clock.flow
+        base=self._base_recovery_target_order(robot,start,candidates,positions,at)
+        if not self._alternative_recovery_active:return base
+        limit=min(len(base),self.config.max_local_recovery_attempts*3)
+        tasks=[]
+        ready=[cargo for cargo in flow.records.values()
+               if cargo.state in ("STORED","AT_INBOUND") and at>=cargo.release_time]
+        ready.sort(key=lambda cargo:(-max(0,at-(cargo.release_time if cargo.state=="STORED" else cargo.arrival_time)),cargo.cargo_id))
+        for cargo in ready[:self.config.max_local_recovery_attempts]:
+            if cargo.state=="STORED":
+                outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
+                origin=cargo.cell;goal=(outlet.row,outlet.col)
+                path=for_task(flow.map,origin,goal,loaded=True,inventory=set(flow.inventory),
+                    allowed_facilities=frozenset({outlet.id}),handling_cargo_cell=origin).path()
+                if path is not None:tasks.append((origin,set(path)))
+            elif cargo.state=="AT_INBOUND":
+                source=next(f for f in flow.map.facilities if f.id==cargo.inbound_port)
+                outlet=next(f for f in flow.map.facilities if f.id==cargo.outbound_port)
+                origin=(source.row,source.col);goal=(outlet.row,outlet.col)
+                path=for_task(flow.map,origin,goal,loaded=True,inventory=set(flow.inventory),
+                    allowed_facilities=frozenset({source.id,outlet.id})).path()
+                if path is not None:tasks.append((origin,set(path)))
+        if not tasks:return base
+        scored=[];empty_paths={}
+        for rank,target in enumerate(base[:limit]):
+            future=dict(positions);future[robot]=target
+            others={cell for other,cell in positions.items() if other!=robot}
+            charge=self._charger_route(robot,target,at,others)
+            if charge is None:continue
+            protected={other:set(value[0]) for other,value in self.protected.items()}
+            protected[robot]=set(charge[3]);best=10**9
+            for origin,loaded in tasks:
+                for executor in self.robots:
+                    cell=future[executor]
+                    key=(cell,origin)
+                    if key not in empty_paths:
+                        allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (cell,origin))
+                        empty_paths[key]=for_task(flow.map,cell,origin,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed).path()
+                    empty=empty_paths[key]
+                    if empty is None:continue
+                    blocked={p for other,p in future.items() if other!=executor}
+                    blocked.update(*(value for other,value in protected.items() if other!=executor))
+                    best=min(best,len((loaded|set(empty))&blocked))
+            scored.append((best,rank,target))
+        selected=[entry[2] for entry in sorted(scored)]
+        return selected+[cell for cell in base if cell not in selected]
+
+    def _base_recovery_target_order(self,robot,start,candidates,positions,at):
         flow=self.clock.flow;routes=set();heads=[]
         for cid in flow.inbound_active.values():
             if cid is None:continue
@@ -441,6 +503,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         (self.crossdock_assignments if direct else self.inbound_assignments).append((at,robot,cid,target));self.paths[robot].append(plan.trajectory)
         self.inbound_intervals.append((cid,robot,at,arrival,pickup,plan.trajectory.end_time))
         self._recovery_attempted.clear();self._reposition_states.clear();self._reposition_attempts=0
+        self._reset_alternative_recovery()
         runner.add(MotionExecution(world,robot,minimums=runner.minimums,end_at=arrival))
 
     def _on_no_task_edges(self,world,at,runner):
