@@ -2,6 +2,12 @@
 
 所有接口本地使用，无账户/鉴权系统；建议默认绑定127.0.0.1。JSON字段命名与版本统一，错误返回 code/message/details/requestId，前端显示实际诊断。API路径和字段可在实现中细化并更新本文。
 
+## 已实现的地图和工作计划输入
+
+`GET /api/maps/default` 返回默认地图 JSON，`POST /api/maps/validate` 接收地图 JSON 并返回尺寸、存储格和设施数量；非法地图给出实际校验错误。`GET /api/workloads/template` 下载真实 XLSX 模板。`POST /api/workloads/import` 使用 multipart 表单字段 `map_json`（地图 JSON 字符串）与 `workbook`（XLSX 文件），返回验证后的计划或带 sheet、行号和原因的错误。上传的 XLSX 限 10 MiB、解压后限 64 MiB、最多 2048 个条目；完整 multipart 流在解析前也受限，不接受加密 XLSX。
+
+`POST /api/workloads/generate` 接收 `{"map":地图JSON,"options":{"seed":42,"initial_count":2,"inbound_count":3}}`，返回真实可复现的计划和 Base64 编码 XLSX。options 可使用生成器的间隔、存储时间范围、库存率和端口权重；初始计划只包含货物 ID，货位仍由运行初始化优化计算。生成器单次初始及入库计数各限 100000；无真实运行时不会生成仿真指标。
+
 ## 已实现的运行与历史接口
 
 运行 `uv run --locked gridfleet serve --archive runs-data --port 8766`，服务只绑定 `127.0.0.1`。`GET /api/runs` 列出档案，`GET /api/runs/{id}` 与 `/report` 分别返回配置摘要及真实报告；`GET /api/runs/{id}/events?after=-1&limit=100` 按事件索引分页；`GET /api/runs/{id}/replay?time=秒` 重建指定时刻的记录状态。响应为实际归档数据，读取前校验报告、事件轨迹文件和场景哈希。

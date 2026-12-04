@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import Body, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, Form, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
@@ -22,6 +22,8 @@ def create_app(archive_root):
     archive=RunArchive(Path(archive_root))
     live_lock=threading.Lock();live={"worker":None}
     app=FastAPI(title='GridFleet',version='0.1.0')
+    from gridfleet.input_api import LimitWorkbookRequest
+    app.add_middleware(LimitWorkbookRequest)
 
     def error(code,message,status):
         return JSONResponse(status_code=status,content={'code':code,'message':message,'details':None,'requestId':uuid4().hex})
@@ -30,9 +32,64 @@ def create_app(archive_root):
     async def value_error(request:Request,exc:ValueError):
         return error('INVALID_ARCHIVE_REQUEST',str(exc),400)
 
+    from gridfleet.workload import WorkloadError
+    @app.exception_handler(WorkloadError)
+    async def workload_error(request:Request,exc:WorkloadError):
+        return JSONResponse(status_code=400,content={'code':'INVALID_WORKLOAD','message':str(exc),
+            'details':[asdict(issue) for issue in exc.issues],'requestId':uuid4().hex})
+
     @app.exception_handler(RequestValidationError)
     async def validation_error(request:Request,exc:RequestValidationError):
         return error('INVALID_REQUEST','Invalid request parameters',422)
+
+    @app.get('/api/maps/default')
+    def map_default():
+        from gridfleet.map import default_map
+        return default_map().to_dict()
+
+    @app.post('/api/maps/validate')
+    def map_validate(data:dict=Body(...)):
+        from gridfleet.map import WarehouseMap
+        warehouse=WarehouseMap.from_dict(data)
+        return {'schemaVersion':1,'valid':True,'rows':warehouse.rows,'cols':warehouse.cols,
+                'storageCells':sum(row.count('S') for row in warehouse.grid),'facilities':len(warehouse.facilities)}
+
+    @app.get('/api/workloads/template')
+    def workload_template():
+        from gridfleet.input_api import workbook_bytes
+        return Response(workbook_bytes(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        headers={'Content-Disposition':'attachment; filename="gridfleet-template.xlsx"'})
+
+    @app.post('/api/workloads/import')
+    async def workload_import(map_json:str=Form(...),workbook:UploadFile=File(...)):
+        import json
+        from gridfleet.input_api import MAX_WORKBOOK_BYTES,parse_workbook
+        from gridfleet.map import WarehouseMap
+        if len(map_json.encode('utf-8'))>2*1024*1024:raise ValueError('map exceeds upload size limit')
+        warehouse=WarehouseMap.from_json(map_json)
+        try:data=await workbook.read(MAX_WORKBOOK_BYTES+1)
+        finally:await workbook.close()
+        work=parse_workbook(data,warehouse)
+        return {'schemaVersion':1,'workload':asdict(work),
+                'counts':{'initial':len(work.initial),'inbound':len(work.inbound),'outbound':len(work.outbound)}}
+
+    @app.post('/api/workloads/generate')
+    def workload_generate(data:dict=Body(...)):
+        import base64
+        from gridfleet.input_api import workbook_bytes
+        from gridfleet.map import WarehouseMap
+        from gridfleet.workload import generate_workload
+        try:
+            warehouse=WarehouseMap.from_dict(data['map']);options=dict(data['options'])
+            if 'initial_count' not in options and 'initial_storage_rate' not in options:options['initial_count']=0
+            if type(options.get('inbound_count')) is not int or not 0<=options['inbound_count']<=100000:
+                raise ValueError('inbound_count must be an integer between 0 and 100000')
+            if 'initial_count' in options and (type(options['initial_count']) is not int or not 0<=options['initial_count']<=100000):
+                raise ValueError('initial_count must be an integer between 0 and 100000')
+            work=generate_workload(warehouse,**options)
+        except (KeyError,TypeError,AttributeError) as exc:raise ValueError('invalid workload generator input') from exc
+        return {'schemaVersion':1,'workload':asdict(work),
+                'workbookBase64':base64.b64encode(workbook_bytes(work)).decode('ascii')}
 
     def worker_for(run_id):
         with live_lock:

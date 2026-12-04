@@ -16,6 +16,7 @@ dependencies = [
     "websockets==15.0.1",
     "httpx==0.28.1",
     "pillow==11.2.1",
+    "python-multipart==0.0.20",
 ]
 
 [project.scripts]
