@@ -82,9 +82,11 @@ with sync_playwright() as p:
     slider=page.get_by_role('slider',name='时间')
     panel=page.locator('.events-panel');panel.get_by_text('运行事件').wait_for();panel.locator('.event-item').first.wait_for()
     assert '#0' in panel.locator('.event-item').first.inner_text()
-    panel.get_by_label('筛选已加载事件').fill('N-000000');page.wait_for_timeout(200);assert panel.locator('.event-item').count()>0
+    panel.get_by_label('搜索全部事件').fill('\"index\": 25')
+    panel.get_by_text('#25',exact=False).wait_for();assert panel.locator('.event-item').count()==1
+    panel.get_by_label('搜索全部事件').fill('N-000000');page.wait_for_function("() => {const x=document.querySelector('.event-item code');return x && x.textContent.includes('N-000000')}")
     panel.locator('.event-item').first.click();page.wait_for_timeout(300);assert float(slider.input_value())>=0
-    panel.get_by_label('筛选已加载事件').fill('no-such-event-#-identifier');panel.get_by_text('已加载事件中没有匹配项。').wait_for();panel.get_by_label('筛选已加载事件').fill('')
+    panel.get_by_label('搜索全部事件').fill('no-such-event-#-identifier');panel.get_by_text('没有匹配的事件。').wait_for();panel.get_by_label('搜索全部事件').fill('');panel.locator('.event-item').first.wait_for()
     if panel.get_by_role('button',name='加载更多').count():
         before=panel.locator('.event-item').count();panel.get_by_role('button',name='加载更多').click();page.wait_for_function('n => document.querySelectorAll(".event-item").length > n',arg=before)
     slider=page.get_by_role('slider',name='时间');slider.fill('0');page.wait_for_timeout(500)

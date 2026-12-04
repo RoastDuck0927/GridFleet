@@ -33,6 +33,17 @@ class ArchiveApiTests(unittest.TestCase):
                     events.extend(page['events']);after=page['nextAfter']
                     if not page['hasMore']:break
                 self.assertEqual(events,envelope['payload']['events'])
+                import json
+                for query in ('new','MOVE','R-0001','no-such-event'):
+                    found=[];after=-1
+                    while True:
+                        page=client.get(f'/api/runs/{run_id}/events',params={'after':after,'limit':2,'search':query}).json()
+                        found.extend(page['events']);after=page['nextAfter']
+                        if not page['hasMore']:break
+                    expected=[e for e in events if query.casefold() in json.dumps(e,ensure_ascii=False,sort_keys=True).casefold()]
+                    self.assertEqual(found,expected)
+                self.assertEqual(client.get(f'/api/runs/{run_id}/events',params={'search':'x'*129}).status_code,422)
+                self.assertEqual(client.get(f'/api/runs/{run_id}/events',params={'after':10**30}).json()['events'],[])
                 for _ in range(2):
                     with client.websocket_connect(f'/ws/runs/{run_id}') as socket:
                         initial=socket.receive_json();self.assertEqual(initial['simTime'],0)

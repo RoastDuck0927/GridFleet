@@ -10,7 +10,7 @@
 
 ## 已实现的运行与历史接口
 
-运行 `uv run --locked gridfleet serve --archive runs-data --port 8766`，服务只绑定 `127.0.0.1`。`GET /api/runs` 列出档案，`GET /api/runs/{id}` 与 `/report` 分别返回配置摘要及真实报告；`GET /api/runs/{id}/events?after=-1&limit=100` 按事件索引分页；`GET /api/runs/{id}/replay?time=秒` 重建指定时刻的记录状态，返回该快照的 `lastSeq` 和各车辆当时真实记录的已提交轨迹。响应为实际归档数据，读取前校验报告、事件轨迹文件和场景哈希。
+运行 `uv run --locked gridfleet serve --archive runs-data --port 8766`，服务只绑定 `127.0.0.1`。`GET /api/runs` 列出档案，`GET /api/runs/{id}` 与 `/report` 分别返回配置摘要及真实报告；`GET /api/runs/{id}/events?after=-1&limit=100` 按事件索引分页，可用 `search` 在实际事件字段和已记录载荷中不区分大小写地搜索，并对匹配项分页；`GET /api/runs/{id}/replay?time=秒` 重建指定时刻的记录状态，返回该快照的 `lastSeq` 和各车辆当时真实记录的已提交轨迹。响应为实际归档数据，读取前校验报告、事件轨迹文件和场景哈希。
 
 `/ws/runs/{id}` 连接后发送时间 0 的 `SNAPSHOT`，客户端发送 `{"type":"SEEK","time":秒}` 后返回指定时刻的一致 `SNAPSHOT`；`seq` 为该时刻最后处理的事件索引（无事件时为 -1）。断线后重新连接和 SEEK 可恢复状态。已归档运行使用该 SEEK 回放协议。日志尚不包含所有内部事件载荷。
 

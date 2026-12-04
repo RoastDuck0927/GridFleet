@@ -242,11 +242,18 @@ def create_app(archive_root):
         return open_journal(envelope).seek(time)
 
     @app.get('/api/runs/{run_id}/events')
-    def events(run_id:str,after:int=Query(default=-1,ge=-1),limit:int=Query(default=100,ge=1,le=1000)):
+    def events(run_id:str,after:int=Query(default=-1,ge=-1),limit:int=Query(default=100,ge=1,le=1000),
+               search:str=Query(default='',max_length=128)):
+        import json
+        from itertools import islice
         _,envelope=archive.load(run_id)
-        records=envelope['payload']['events'];selected=records[after+1:after+1+limit]
+        records=envelope['payload']['events'];needle=search.strip().casefold()
+        candidates=islice(records,min(after+1,len(records)),None)
+        if needle:
+            candidates=(event for event in candidates if needle in json.dumps(event,ensure_ascii=False,sort_keys=True).casefold())
+        matches=list(islice(candidates,limit+1));selected=matches[:limit]
         return {'schemaVersion':1,'runId':run_id,'events':selected,
-                'nextAfter':selected[-1]['index'] if selected else after,'hasMore':after+1+len(selected)<len(records)}
+                'nextAfter':selected[-1]['index'] if selected else after,'hasMore':len(matches)>limit}
 
     @app.websocket('/ws/runs/{run_id}')
     async def replay_socket(socket:WebSocket,run_id:str,mode:str='replay'):
