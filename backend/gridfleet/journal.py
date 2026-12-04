@@ -10,7 +10,7 @@ from uuid import uuid4
 from gridfleet.energy import energy_for
 from gridfleet.motion import MotionProfile,StraightSegment,Trajectory,validate_kinematics
 from gridfleet.scenario import Scenario
-from gridfleet.shared_execution import SharedExecution
+from gridfleet.shared_execution import RecordedEventDetail,RecordedWorldAction,SharedExecution
 
 
 def _canonical(data):
@@ -70,9 +70,12 @@ class RunJournal:
         if engine.status not in ("COMPLETED","STALLED","STOPPED","FAILED"):
             raise ValueError("cannot finalize an active journal")
         self._capture(self.runner.clock,engine.time,self.runner);self.finished=True
-        events=[{"index":i,"time":event.time,"priority":event.priority,"sequence":event.sequence,
-                 "kind":event.kind,"entity":event.entity,"version":event.version}
-                for i,event in enumerate(engine.processed)]
+        events=[]
+        for i,event in enumerate(engine.processed):
+            record={"index":i,"time":event.time,"priority":event.priority,"sequence":event.sequence,
+                    "kind":event.kind,"entity":event.entity,"version":event.version}
+            if isinstance(event.payload,(RecordedWorldAction,RecordedEventDetail)):record['detail']=event.payload.details
+            events.append(record)
         return seal_journal({"schemaVersion":2,"runId":self.run_id,"scenarioHash":self.scenario.content_hash,
             "map":self.scenario.warehouse_map.to_dict(),"config":asdict(self.scenario.config),
             "algorithms":asdict(self.scenario.algorithms),"workload":asdict(self.scenario.workload),
@@ -115,6 +118,13 @@ class ReplayJournal:
                     or event_times!=sorted(event_times)
                     or any(event["index"]!=i for i,event in enumerate(events))):
                 raise ValueError("invalid journal events")
+            for event in events:
+                if 'detail' in event:
+                    detail=event['detail']
+                    if (not isinstance(detail,dict) or set(detail)!={'kind','payload'}
+                            or not isinstance(detail['kind'],str) or not detail['kind'] or not isinstance(detail['payload'],dict)
+                            or (event['kind']!='WORLD_ACTION' and detail['kind']!=event['kind'])):
+                        raise ValueError("invalid journal event detail")
             if payload["schemaVersion"]==2:
                 scenario={"schemaVersion":1,"map":payload["map"],"config":payload["config"],
                           "algorithms":payload["algorithms"],"workload":payload["workload"]}

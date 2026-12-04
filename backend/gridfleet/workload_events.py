@@ -31,9 +31,11 @@ class WorkloadEvents:
         # arrivals and after previously scheduled operation completions.
         for item in workload.outbound:
             key='release:'+item.cargo_id;runner.engine.set_version(key,1)
-            runner.schedule_action(item.release_time,10,lambda world,at,run,cid=item.cargo_id:self._release(world,at,cid),entity=key,version=1)
+            runner.schedule_action(item.release_time,10,lambda world,at,run,cid=item.cargo_id:self._release(world,at,cid),entity=key,version=1,
+                event_kind='RELEASE',event_payload={'cargoId':item.cargo_id,'outboundPort':item.outbound_port})
         for item in workload.inbound:
-            runner.schedule_action(item.arrival_time,11,lambda world,at,run,cid=item.cargo_id:self._arrive(world,at,cid))
+            runner.schedule_action(item.arrival_time,11,lambda world,at,run,cid=item.cargo_id:self._arrive(world,at,cid),
+                event_kind='ARRIVE',event_payload={'cargoId':item.cargo_id,'inboundPort':item.inbound_port})
     def _cancel_terminal(self,world,at,runner):
         for cid,cargo in world.flow.records.items():
             if cargo.state in ('REJECTED','DEPARTED'):
@@ -45,7 +47,8 @@ class WorkloadEvents:
             if cargo_id is not None and cargo_id not in self._departures:
                 cargo=world.flow.records[cargo_id];when=cargo.outbound_started+world.flow.processing_time
                 self._departures.add(cargo_id)
-                runner.schedule_action(when,0,lambda current,time,run,cid=cargo_id:self._depart(current,time,cid))
+                runner.schedule_action(when,0,lambda current,time,run,cid=cargo_id:self._depart(current,time,cid),
+                    event_kind='DEPART',event_payload={'cargoId':cargo_id,'outboundPort':cargo.outbound_port})
     def _depart(self,world,at,cargo_id):
         world.flow.depart(cargo_id,at);self.events.append((at,'DEPART',cargo_id))
     def _admit(self,world,at,runner):

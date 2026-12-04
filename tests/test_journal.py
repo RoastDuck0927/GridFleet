@@ -62,6 +62,70 @@ class JournalTests(unittest.TestCase):
                     self.assertTrue(any(any(r["state"]=="CHARGING" for r in snap["robots"].values())
                                         for snap in envelope["payload"]["snapshots"]))
 
+    def test_workload_details_match_actual_processed_business_events(self):
+        work=Workload((Inbound('new',0,'in1'),),(Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',))
+        scenario=Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1))
+        fleet=FleetMixedConcurrentDispatcher(initialize(scenario));journal=RunJournal(scenario,fleet.runner)
+        self.assertEqual(fleet.run(),'COMPLETED');envelope=journal.finish()
+        details=[(event['time'],event['detail']['kind'],event['detail']['payload']['cargoId'])
+                 for event in envelope['payload']['events'] if 'detail' in event and event['detail']['kind'] in ('ARRIVE','RELEASE','DEPART')]
+        expected=[(at,kind,cargo) for at,kind,cargo in fleet.workload_events.events if kind in ('ARRIVE','RELEASE','DEPART')]
+        self.assertEqual(details,expected)
+        ports={x.cargo_id:x.outbound_port for x in work.outbound}
+        ports_in={x.cargo_id:x.inbound_port for x in work.inbound}
+        for event in envelope['payload']['events']:
+            if 'detail' not in event or event['detail']['kind'] not in ('ARRIVE','RELEASE','DEPART'):continue
+            detail=event['detail'];payload=detail['payload'];cid=payload['cargoId']
+            if detail['kind']=='ARRIVE':self.assertEqual(payload['inboundPort'],ports_in[cid])
+            else:self.assertEqual(payload['outboundPort'],ports[cid])
+        self.assertEqual(open_journal(envelope).seek(envelope['payload']['duration'])['engineStatus'],'COMPLETED')
+        from copy import deepcopy
+        damaged=deepcopy(envelope['payload']);event=next(x for x in damaged['events'] if 'detail' in x)
+        del event['detail']['payload']
+        with self.assertRaisesRegex(ValueError,'event detail'):open_journal(seal_journal(damaged))
+
+    def test_motion_and_cargo_operation_details_match_actual_members(self):
+        work=Workload((Inbound('new',0,'in1'),),(Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',))
+        scenario=Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1))
+        fleet=FleetMixedConcurrentDispatcher(initialize(scenario));journal=RunJournal(scenario,fleet.runner)
+        self.assertEqual(fleet.run(),'COMPLETED');events=journal.finish()['payload']['events']
+        operations={'CROSSDOCK_LIFT','INBOUND_LIFT','OUTBOUND_LIFT','STORAGE_DROP','DELIVERY_DROP'}
+        motion={'MOVE','WAIT','FINISH'};seen_operations=set();seen_motion=set()
+        for event in events:
+            if event['kind'] not in operations|motion:continue
+            detail=event['detail'];payload=detail['payload']
+            self.assertEqual(detail['kind'],event['kind']);self.assertEqual(payload['robotId'],event['entity'])
+            self.assertEqual(payload['reservationVersion'],event['version'])
+            if event['kind'] in operations:
+                seen_operations.add(event['kind']);self.assertIn(payload['cargoId'],('initial','new'))
+            else:
+                seen_motion.add(event['kind']);self.assertIs(type(payload['loaded']),bool)
+                if payload['loaded']:self.assertIn(payload['cargoId'],('initial','new'))
+                else:self.assertIsNone(payload['cargoId'])
+        self.assertTrue(seen_operations);self.assertTrue(seen_motion)
+
+    def test_charging_details_match_real_completed_sessions(self):
+        work=Workload((Inbound('new',0,'in1'),),(Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',))
+        scenario=Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1,initial_soc=.19))
+        fleet=FleetMixedConcurrentDispatcher(initialize(scenario));journal=RunJournal(scenario,fleet.runner)
+        self.assertEqual(fleet.run(),'COMPLETED');events=journal.finish()['payload']['events']
+        actual=[(event['time'],event['detail']['payload']['robotId'],event['detail']['payload']['stationId'])
+                for event in events if event.get('detail',{}).get('kind')=='CHARGE_COMPLETE']
+        expected=[(end,robot,station) for robot,station,start,end,before,after in fleet.charge_runner.sessions]
+        self.assertTrue(expected);self.assertEqual(actual,expected)
+        releases=[event for event in events if event.get('detail',{}).get('kind')=='CHARGE_STATION_RELEASED']
+        self.assertTrue(releases)
+        self.assertTrue(all(event['detail']['payload']['stationId'] in {s[2] for s in expected} for event in releases))
+
+    def test_recorded_action_copies_its_input(self):
+        from gridfleet.shared_execution import RecordedWorldAction
+        data={'cargoId':'a','nested':{'value':1}}
+        action=RecordedWorldAction(lambda world,at,runner:None,'ARRIVE',data)
+        data['nested']['value']=2;self.assertEqual(action.details['payload']['nested']['value'],1)
+        result=action.details;result['payload']['nested']['value']=3
+        self.assertEqual(action.details['payload']['nested']['value'],1)
+        with self.assertRaises(ValueError):RecordedWorldAction(lambda w,t,r:None,'ARRIVE',{'invalid':float('nan')})
+
     def test_optional_recording_does_not_change_simulation(self):
         from gridfleet.headless import run_headless
         work=Workload((Inbound("new",0,"in1"),),(Outbound("initial",0,"out1"),Outbound("new",200,"out2")),("initial",))

@@ -117,7 +117,8 @@ class ChargingCoordinator:
             runner.engine.set_version(key,version);self._session_versions[robot]=version
             self._scheduled[robot]=(runner,key,version)
             def finish(world,when,shared):self.stop(robot,when,exit_budget=exit_budget)
-            return runner.schedule_action(at+duration,0,finish,entity=key,version=version)
+            return runner.schedule_action(at+duration,0,finish,entity=key,version=version,
+                event_kind='CHARGE_COMPLETE',event_payload={'robotId':robot,'stationId':station_id,'targetSoc':target_soc})
         except Exception:
             self._scheduled.pop(robot,None)
             if entered:

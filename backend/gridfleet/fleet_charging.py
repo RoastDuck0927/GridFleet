@@ -104,7 +104,8 @@ class FleetChargingRunner:
                 self.phase[robot]='EXITING';self.paths[robot].append(plan.trajectory)
                 runner.add(MotionExecution(world,robot,minimums=runner.minimums))
                 def clear(current,when,shared,r=robot,sid=station_id,b=budget):self.coordinator.release_after_exit(r,sid,when,exit_budget=b)
-                runner.schedule_action(clearance,0,clear);break
+                runner.schedule_action(clearance,0,clear,event_kind='CHARGE_STATION_RELEASED',
+                    event_payload={'robotId':robot,'stationId':station_id});break
         newly_done=False
         for robot in self.robots:
             if self.phase[robot]=='EXITING' and robot not in runner.members and robot not in world.flow.charging_robots:

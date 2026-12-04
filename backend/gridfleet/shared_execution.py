@@ -4,6 +4,35 @@ from gridfleet.motion_execution import MotionExecution
 from gridfleet.operation_execution import OperationExecution
 from gridfleet.world_clock import WorldClock
 
+class RecordedEventDetail:
+    """Immutable JSON-compatible detail attached to an actual engine event."""
+    def __init__(self,kind,payload):
+        import json
+        if not isinstance(kind,str) or not kind or not isinstance(payload,dict):raise ValueError('invalid event detail')
+        try:self._encoded=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+        except (TypeError,ValueError) as exc:raise ValueError('invalid event detail') from exc
+        self.kind=kind
+    @property
+    def details(self):
+        import json
+        return {'kind':self.kind,'payload':json.loads(self._encoded)}
+
+
+class RecordedWorldAction:
+    """A real callback paired with immutable JSON-compatible event details."""
+    def __init__(self,action,kind,payload):
+        import json
+        if not callable(action) or not isinstance(kind,str) or not kind or not isinstance(payload,dict):
+            raise ValueError('invalid recorded world action')
+        try:self._encoded=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+        except (TypeError,ValueError) as exc:raise ValueError('invalid recorded action payload') from exc
+        self.action=action;self.kind=kind
+    def __call__(self,world,at,runner):return self.action(world,at,runner)
+    @property
+    def details(self):
+        import json
+        return {'kind':self.kind,'payload':json.loads(self._encoded)}
+
 class SharedExecution:
     def __init__(self,clock: WorldClock,executions,*,minimums: dict[str,float],continue_after_lift=False):
         if not isinstance(clock,WorldClock) or not isinstance(executions,(tuple,list)):
@@ -20,7 +49,13 @@ class SharedExecution:
             raise ValueError('execution must be fresh, synchronized and unique per robot')
         self.members[member.robot]=member;self.engine.set_version(member.robot,member.version)
         for event in sorted(member.engine._queue):
-            self.engine.schedule(event.time,event.priority,event.kind,entity=member.robot,version=member.version)
+            detail={'robotId':member.robot,'reservationVersion':member.version}
+            if isinstance(member,OperationExecution):detail['cargoId']=member.cargo_id
+            else:
+                detail['loaded']=member.loaded
+                detail['cargoId']=self.clock.flow.carriers.get(member.robot) if member.loaded else None
+            self.engine.schedule(event.time,event.priority,event.kind,entity=member.robot,version=member.version,
+                                 payload=RecordedEventDetail(event.kind,detail))
     def _advance(self,before,after):
         for member in self.members.values():
             if isinstance(member,MotionExecution):member._current()
@@ -68,8 +103,10 @@ class SharedExecution:
         if not callable(action) or self.engine.status not in ('CREATED','RUNNING','PAUSED'):
             raise ValueError('invalid batch finalizer')
         self.batch_finalizers.append(action)
-    def schedule_action(self,at,priority,action,*,entity=None,version=None):
+    def schedule_action(self,at,priority,action,*,entity=None,version=None,event_kind=None,event_payload=None):
         if not callable(action):raise ValueError('world action must be callable')
+        if event_kind is not None:action=RecordedWorldAction(action,event_kind,event_payload)
+        elif event_payload is not None:raise ValueError('recorded payload requires an event kind')
         return self.engine.schedule(at,priority,'WORLD_ACTION',entity=entity,version=version,payload=action)
     def add(self,member):
         if self.engine.status not in ('CREATED','RUNNING','PAUSED'):
