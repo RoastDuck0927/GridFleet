@@ -87,7 +87,7 @@ PNG 图表默认中文，可用 `--language en` 切换英文；中文渲染需�
 uv run --locked gridfleet serve --archive runs-data --port 8766
 ```
 
-接口包括地图校验、Excel 模板/导入、可复现工作计划生成、真实运行创建、事件边界控制、实时快照、历史记录和回放；详见 [API 文档](docs/API.md)。工作台已支持真实运行的基本控制、二维/三维展示和历史回放；地图编辑、完整图层和所有内部事件载荷尚未实现。
+接口包括地图校验、Excel 模板/导入、可复现工作计划生成、真实运行创建、事件边界控制、实时快照、历史记录和回放；详见 [API 文档](docs/API.md)。工作台已支持真实运行的基本控制、二维/三维展示和历史回放；地图编辑已支持新建、尺寸调整、设施命名、批量涂格、校验和 JSON 导出；完整图层和所有内部事件载荷尚未实现。
 
 ## 云端开发预览
 
@@ -112,7 +112,7 @@ cd ..
 OPENBLAS_NUM_THREADS=1 uv run --locked gridfleet serve --archive runs-data --port 8791
 ```
 
-当前云端工作目录为 `/root/GridFleet`；Node 18 的 npm CLI 位于 `/root/.local/lib/gridfleet-node/package/bin/npm-cli.js`，例如 `node /root/.local/lib/gridfleet-node/package/bin/npm-cli.js --prefix frontend run build`。现有工作台服务仅监听云端回环地址；本机建立 `ssh -L 8791:127.0.0.1:8791 root@39.97.225.16` 后访问 `http://127.0.0.1:8791/`。工作台显示真实运行和归档；界面能力与规模验收的限制见 STATE。
+当前云端工作目录为 `/root/GridFleet`；Node 18 的 npm CLI 位于 `/root/.local/lib/gridfleet-node/package/bin/npm-cli.js`，例如 `node /root/.local/lib/gridfleet-node/package/bin/npm-cli.js --prefix frontend run build`。现有工作台服务仅监听云端回环地址；本机建立 `ssh -L 8791:127.0.0.1:8791 root@39.97.225.16` 后访问 `http://127.0.0.1:8791/`。工作台显示真实运行和归档。地图编辑器的变更在通过服务端校验后应用，应用新地图会清除当前工作计划；界面能力与规模验收的限制见 STATE。
 
 浏览器回归会创建并停止真实运行，必须使用隔离的测试服务与档案：
 
