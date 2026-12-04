@@ -1,5 +1,5 @@
 import {Canvas, useFrame, useThree} from '@react-three/fiber';
-import {Html, OrbitControls} from '@react-three/drei';
+import {Html, Line, OrbitControls} from '@react-three/drei';
 import {Component,useEffect, useLayoutEffect, useMemo, useRef} from 'react';
 import * as THREE from 'three';
 import type {OrbitControls as OrbitControlsImpl} from 'three-stdlib';
@@ -8,7 +8,7 @@ import type {Cargo,Cell,Robot,Snapshot,WarehouseMap} from './types';
 
 export type Selection={kind:'robot'|'cargo';id:string};
 export type ClockAnchor={snapshot:Snapshot;receivedAt:number};
-type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;selected:Selection|null;follow:boolean;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
+type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;showPaths:boolean;selected:Selection|null;follow:boolean;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
 const tileColors:Record<string,string>={A:'#274555',S:'#385562',I:'#347f91',O:'#b67a50',C:'#a68648',X:'#172938'};
 
 class SceneBoundary extends Component<{children:React.ReactNode;fallback:React.ReactNode},{failed:boolean}> {
@@ -107,7 +107,7 @@ function FixedCargo({cargo,map,onSelect}:{cargo:Cargo;map:WarehouseMap;onSelect:
   const size=map.cellSizeMeters;const [x,z]=worldPosition([(cell[0]+.5)*size,(cell[1]+.5)*size],map);
   return <group position={[x,0,z]}><Pallet id={cargo.cargo_id} carried={false} onSelect={onSelect}/></group>;
 }
-export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,selected,follow,onSelect,lang}:Props) {
+export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,showPaths,selected,follow,onSelect,lang}:Props) {
   const fixed=useMemo(()=>Object.values(snapshot?.cargo||{}).filter(c=>['STORED','AT_INBOUND','AT_OUTBOUND'].includes(c.state)),[snapshot]);
   const extent=Math.max(map.rows,map.cols)*map.cellSizeMeters;
   const fallback=<div className="empty-scene">{lang==='zh'?'当前浏览器不支持三维，请切换俯视图。':'3D is unavailable in this browser; switch to top view.'}</div>;
@@ -119,6 +119,9 @@ export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,se
       <Html style={{pointerEvents:'none'}} center position={[0,.35,0]} distanceFactor={10}><span className="scene-label facility-label">{f.id}</span></Html>
     </group>})}
     {showCargo&&fixed.map(c=><FixedCargo key={c.cargo_id} cargo={c} map={map} onSelect={()=>onSelect({kind:'cargo',id:c.cargo_id})}/>)}
+    {showPaths&&Object.entries(snapshot?.robots||{}).map(([id,robot])=>{const path=robot.trajectory;if(!path?.segments.length)return null;
+      const points:[number,number,number][]=[path.initial,...path.segments.map(segment=>segment.end)].map(position=>{const [x,z]=worldPosition(position,map);return [x,.07,z]});
+      return <Line key={id} points={points} color="#75e4cd" lineWidth={2} transparent opacity={.8}/>;})}
     {showRobots&&Object.entries(snapshot?.robots||{}).map(([id,robot])=><RobotModel key={id} id={id} robot={robot} map={map} anchor={anchor}
       cargo={showCargo ? snapshot?.carriers?.[id]||null : null} onSelect={()=>onSelect({kind:'robot',id})} onCargo={cargo=>onSelect({kind:'cargo',id:cargo})}/>)}
   </Canvas></SceneBoundary>;

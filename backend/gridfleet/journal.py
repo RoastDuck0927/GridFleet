@@ -166,8 +166,9 @@ class ReplayJournal:
                 else:
                     remaining=record["remainingWh"]-energy_for(config[powers[state]],dt)
                 robots[robot]={"state":state,"position":trajectory.position_at(at),"velocity":trajectory.velocity_at(at),
-                               "remainingWh":remaining}
-            return {"time":float(at),"engineStatus":snapshot["engineStatus"],"cargo":deepcopy(cargo),"robots":robots,
+                               "remainingWh":remaining,"trajectory":asdict(trajectory)}
+            return {"time":float(at),"engineStatus":snapshot["engineStatus"],"lastSeq":snapshot["eventCount"]-1,
+                    "cargo":deepcopy(cargo),"robots":robots,
                     "inboundPorts":deepcopy(snapshot["inboundPorts"]),"outboundPorts":deepcopy(snapshot["outboundPorts"]),
                     "queues":deepcopy(snapshot["queues"]),"carriers":deepcopy(snapshot["carriers"]),
                     "reservations":deepcopy(snapshot["reservations"]),"chargingRobots":deepcopy(snapshot["chargingRobots"])}

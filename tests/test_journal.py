@@ -47,7 +47,10 @@ class JournalTests(unittest.TestCase):
                     actual=replay.seek(at)
                     self.assertEqual(actual["cargo"],expected["cargo"])
                     self.assertEqual(actual["carriers"],expected["carriers"])
+                    snap=replay.snapshots[__import__("bisect").bisect_right(replay.times,at)-1]
+                    self.assertEqual(actual["lastSeq"],snap["eventCount"]-1)
                     for robot,(state,position,energy) in expected["robots"].items():
+                        self.assertEqual(actual["robots"][robot]["trajectory"],asdict(replay.trajectories[snap["robots"][robot]["trajectory"]]))
                         self.assertEqual(actual["robots"][robot]["state"],state)
                         for a,b in zip(actual["robots"][robot]["position"],position):self.assertAlmostEqual(a,b,places=9)
                         self.assertAlmostEqual(actual["robots"][robot]["remainingWh"],energy,places=9)
@@ -143,6 +146,8 @@ class JournalTests(unittest.TestCase):
         modified=replay.seek(at)
         modified["cargo"]["new"]["state"]="REJECTED"
         modified["inboundPorts"].clear()
+        robot=next(iter(modified["robots"]))
+        modified["robots"][robot]["trajectory"]["initial"]=(999,999)
         envelope["payload"]["snapshots"].clear()
         self.assertEqual(replay.seek(at),expected)
 

@@ -77,6 +77,7 @@ with sync_playwright() as p:
     page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='停止')?.disabled",timeout=15000)
     page.get_by_role('button',name='停止',exact=True).click();page.get_by_role('link',name='XLSX').wait_for(timeout=20000)
     page.get_by_role('button',name=run_id[:8]).click()
+    page.wait_for_function('id => document.querySelector("footer").innerText.includes(id)',arg=run_id)
     assert page.get_by_label('任务分配策略').input_value()=='nearest' and json.loads(page.get_by_label('高级仿真参数',exact=True).input_value())['max_speed']==1.5
     slider=page.get_by_role('slider',name='时间')
     panel=page.locator('.events-panel');panel.get_by_text('运行事件').wait_for();panel.locator('.event-item').first.wait_for()
@@ -95,6 +96,15 @@ with sync_playwright() as p:
     assert svg.get_attribute('viewBox')!=zoomed
     robot.focus();page.keyboard.press('Enter');assert page.locator('.detail-content h3').inner_text().startswith('R-')
     page.locator('svg [role=button][aria-label^="货物 "]').first.click();assert page.locator('.detail-content h3').is_visible()
+    events=page.request.get(base+f'/api/runs/{run_id}/events?limit=100').json()['events'];sample=None
+    for event in events:
+        candidate=page.request.get(base+f'/api/runs/{run_id}/replay',params={'time':event['time']}).json()
+        if any(robot.get('trajectory',{}).get('segments') for robot in candidate['robots'].values()):sample=(event['time'],candidate);break
+    assert sample;at,state=sample;slider.fill(format(at,'.2f').rstrip('0').rstrip('.') if at else '0');page.get_by_label('已提交路径').check();page.wait_for_function('() => document.querySelectorAll("svg.map-2d polyline").length > 0')
+    expected={tuple(' '.join(f"{p[1]},{p[0]}" for p in [robot['trajectory']['initial']]+[segment['end'] for segment in robot['trajectory']['segments']]).split()) for robot in state['robots'].values() if robot.get('trajectory',{}).get('segments')}
+    actual={tuple(element.get_attribute('points').split()) for element in page.locator('svg.map-2d polyline').all()};assert actual==expected,(actual,expected)
+    page.get_by_role('button',name='三维',exact=True).click();page.wait_for_timeout(500);assert not errors,errors
+    page.get_by_role('button',name='俯视').click();page.get_by_label('已提交路径').uncheck();assert page.locator('svg.map-2d polyline').count()==0
     with page.expect_download() as download:page.get_by_role('link',name='XLSX').click()
     assert download.value.suggested_filename.endswith('.xlsx')
     archived=page.request.get(base+'/api/runs').json()['runs'];other=next(x for x in archived if x['run_id']!=run_id and x['status']=='COMPLETED')
