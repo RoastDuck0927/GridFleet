@@ -214,6 +214,17 @@ def create_app(archive_root):
                 'status':payload['status'],'duration':payload['duration'],
                 'engineVersion':report['engineVersion'],'config':payload['config'],'algorithms':payload['algorithms']}
 
+    @app.get('/api/runs/{run_id}/scenario')
+    def run_scenario(run_id:str):
+        worker=worker_for(run_id)
+        if worker is not None and worker.thread.is_alive():
+            scenario=worker.scenario
+            return {'schemaVersion':1,'scenarioHash':scenario.content_hash,'map':scenario.warehouse_map.to_dict(),
+                    'config':asdict(scenario.config),'algorithms':asdict(scenario.algorithms),'workload':asdict(scenario.workload)}
+        _,envelope=archive.load(run_id);payload=envelope['payload']
+        return {'schemaVersion':1,'scenarioHash':payload['scenarioHash'],'map':payload['map'],
+                'config':payload['config'],'algorithms':payload['algorithms'],'workload':payload['workload']}
+
     @app.get('/api/runs/{run_id}/report')
     def report(run_id:str):
         return archive.load(run_id)[0]
@@ -238,7 +249,7 @@ def create_app(archive_root):
                 'nextAfter':selected[-1]['index'] if selected else after,'hasMore':after+1+len(selected)<len(records)}
 
     @app.websocket('/ws/runs/{run_id}')
-    async def replay_socket(socket:WebSocket,run_id:str):
+    async def replay_socket(socket:WebSocket,run_id:str,mode:str='replay'):
         await socket.accept()
         try:
             worker=worker_for(run_id)
@@ -251,11 +262,21 @@ def create_app(archive_root):
                         await socket.send_json({'schemaVersion':1,'runId':run_id,'seq':state['lastSeq'],
                             'simTime':state['time'],'type':'SNAPSHOT','payload':state})
                         previous=marker
-                    if not worker.thread.is_alive():return
+                    if not worker.thread.is_alive():
+                        await socket.close(code=1000);return
                     try:
                         incoming=await asyncio.wait_for(socket.receive(),timeout=.1)
                         if incoming['type']=='websocket.disconnect':return
                     except asyncio.TimeoutError:pass
+            if mode=='live':
+                if worker is not None:
+                    state=worker.snapshot();sequence=state['lastSeq']
+                else:
+                    _,finished=archive.load(run_id);reader=open_journal(finished)
+                    state=reader.seek(reader.duration);sequence=len(finished['payload']['events'])-1
+                await socket.send_json({'schemaVersion':1,'runId':run_id,'seq':sequence,
+                    'simTime':state['time'],'type':'SNAPSHOT','payload':state})
+                await socket.close(code=1000);return
             _,envelope=archive.load(run_id);replay=open_journal(envelope)
             async def send_snapshot(at):
                 state=replay.seek(at)
@@ -279,4 +300,8 @@ def create_app(archive_root):
                 'payload':{'code':'INVALID_ARCHIVE_REQUEST','message':str(exc)}})
             await socket.close(code=1008)
 
+    frontend=Path(__file__).resolve().parents[2]/'frontend'/'dist'
+    if frontend.is_dir():
+        from fastapi.staticfiles import StaticFiles
+        app.mount('/',StaticFiles(directory=frontend,html=True),name='workbench')
     return app

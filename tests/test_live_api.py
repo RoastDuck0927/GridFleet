@@ -1,5 +1,6 @@
 """Drive actual live simulation through HTTP and WebSocket APIs."""
 from dataclasses import asdict
+import json
 import tempfile
 import time
 import unittest
@@ -18,6 +19,9 @@ class LiveApiTests(unittest.TestCase):
             with TestClient(create_app(directory)) as client:
                 created=client.post('/api/runs',json=data);self.assertEqual(created.status_code,200,created.text)
                 run_id=created.json()['runId']
+                frozen=client.get(f'/api/runs/{run_id}/scenario');self.assertEqual(frozen.status_code,200)
+                self.assertEqual(frozen.json()['map'],data['map']);self.assertEqual(frozen.json()['workload'],json.loads(json.dumps(data['workload'])))
+                self.assertEqual(client.get(f'/api/runs/{run_id}/snapshot').json()['nextEventTime'],0)
                 self.assertEqual(client.post('/api/runs',json=data).status_code,400)
                 def command(command_id,action,**extra):
                     response=client.post(f'/api/runs/{run_id}/commands',json={'commandId':command_id,'command':action,**extra})
@@ -41,6 +45,7 @@ class LiveApiTests(unittest.TestCase):
                 self.assertEqual(command('stop','stop')['actualState'],'STOPPED')
                 saved=client.get(f'/api/runs/{run_id}/report');self.assertEqual(saved.status_code,200,saved.text)
                 self.assertEqual(saved.json()['status']['status'],'STOPPED')
+                archived=client.get(f'/api/runs/{run_id}/scenario');self.assertEqual(archived.json(),frozen.json())
                 replay=client.get(f'/api/runs/{run_id}/replay',params={'time':snapshot['time']})
                 self.assertEqual(replay.status_code,200,replay.text)
 
@@ -87,6 +92,29 @@ class LiveApiTests(unittest.TestCase):
                 process.terminate()
                 try:process.wait(timeout=10)
                 except subprocess.TimeoutExpired:process.kill();process.wait()
+
+    def test_live_websocket_sends_terminal_snapshot_and_closes_on_reconnect(self):
+        from starlette.websockets import WebSocketDisconnect
+        work=Workload((),(),())
+        with tempfile.TemporaryDirectory() as directory:
+            with TestClient(create_app(directory)) as client:
+                created=client.post('/api/runs',json={'map':MAP.to_dict(),'workload':asdict(work),'config':{'robot_count':1}})
+                self.assertEqual(created.status_code,200,created.text);run_id=created.json()['runId']
+                with client.websocket_connect(f'/ws/runs/{run_id}?mode=live') as socket:
+                    self.assertEqual(socket.receive_json()['payload']['engineStatus'],'CREATED')
+                    self.assertEqual(client.post(f'/api/runs/{run_id}/commands',json={'commandId':'headless','command':'headless'}).status_code,200)
+                    self.assertEqual(client.post(f'/api/runs/{run_id}/commands',json={'commandId':'start','command':'start'}).status_code,200)
+                    while True:
+                        message=socket.receive_json()
+                        if message['payload']['engineStatus']=='COMPLETED':break
+                    with self.assertRaises(WebSocketDisconnect):socket.receive_json()
+                with client.websocket_connect(f'/ws/runs/{run_id}?mode=live') as socket:
+                    self.assertEqual(socket.receive_json()['payload']['engineStatus'],'COMPLETED')
+                    with self.assertRaises(WebSocketDisconnect):socket.receive_json()
+            with TestClient(create_app(directory)) as restarted:
+                with restarted.websocket_connect(f'/ws/runs/{run_id}?mode=live') as socket:
+                    self.assertEqual(socket.receive_json()['payload']['engineStatus'],'COMPLETED')
+                    with self.assertRaises(WebSocketDisconnect):socket.receive_json()
 
     def test_bad_scenario_rejected_without_starting_worker(self):
         with tempfile.TemporaryDirectory() as directory:

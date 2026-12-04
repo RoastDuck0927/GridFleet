@@ -35,7 +35,7 @@ uv run --locked gridfleet --help
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-当前 CLI 提供地图与 Excel 输入、初始库存优化及车辆初始化，尚不能运行仿真。各阶段进度、实际测试结果和限制见 [开发状态](docs/STATE.md)。
+CLI 支持真实混合仿真、归档和回放；默认规模性能与完整应用仍待验收。各阶段进度、实际测试结果和限制见 [开发状态](docs/STATE.md)。
 
 
 ```bash
@@ -57,7 +57,7 @@ uv run --locked gridfleet simulate map.json workload.xlsx result.json --seed 42 
 uv run --locked gridfleet replay run.journal.json --time 120
 ```
 
-日志包含已处理事件的时间和标识、可用的实际业务载荷、货物及端口状态变化、真实车辆轨迹和能源状态；读取时校验完整性和运动学。回放通过记录的运动曲线和实际功率计算车辆位置与电量。当前回放覆盖这些已记录字段，尚不包含全部内部状态、WebSocket 同步或正式三维工作台，也不代表 M5 验收。
+日志包含已处理事件的时间和标识、可用的实际业务载荷、货物及端口状态变化、真实车辆轨迹和能源状态；读取时校验完整性和运动学。回放通过记录的运动曲线和实际功率计算车辆位置与电量。当前回放覆盖这些已记录字段，尚不包含全部内部状态；实时 WebSocket 和工作台已有增量实现，尚不代表 M5、M6 验收。
 
 可将实际运行报告及包含完整冻结场景的事件轨迹存入本地 SQLite 索引和校验文件，并在新进程中查询：
 
@@ -87,7 +87,7 @@ PNG 图表默认中文，可用 `--language en` 切换英文；中文渲染需�
 uv run --locked gridfleet serve --archive runs-data --port 8766
 ```
 
-接口包括地图校验、Excel 模板/导入、可复现工作计划生成、真实运行创建、事件边界控制、实时快照、历史记录和回放；详见 [API 文档](docs/API.md)。完整应用界面和所有内部事件载荷尚未实现。
+接口包括地图校验、Excel 模板/导入、可复现工作计划生成、真实运行创建、事件边界控制、实时快照、历史记录和回放；详见 [API 文档](docs/API.md)。工作台已支持真实运行的基本控制、二维/三维展示和历史回放；地图编辑、完整图层和所有内部事件载荷尚未实现。
 
 ## 云端开发预览
 
@@ -99,3 +99,26 @@ OPENBLAS_NUM_THREADS=1 uv run --locked --offline python scripts/preview_server.p
 ```
 
 在本地建立 `ssh -L 8765:127.0.0.1:8765 root@39.97.225.16`，然后访问 `http://127.0.0.1:8765/`。进度与限制见 [开发状态](docs/STATE.md)。
+
+## 云端工作台
+
+构建工作台后，由同一服务提供页面和 API：
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+OPENBLAS_NUM_THREADS=1 uv run --locked gridfleet serve --archive runs-data --port 8791
+```
+
+当前云端工作目录为 `/root/GridFleet`；Node 18 的 npm CLI 位于 `/root/.local/lib/gridfleet-node/package/bin/npm-cli.js`，例如 `node /root/.local/lib/gridfleet-node/package/bin/npm-cli.js --prefix frontend run build`。现有工作台服务仅监听云端回环地址；本机建立 `ssh -L 8791:127.0.0.1:8791 root@39.97.225.16` 后访问 `http://127.0.0.1:8791/`。工作台显示真实运行和归档；界面能力与规模验收的限制见 STATE。
+
+浏览器回归会创建并停止真实运行，必须使用隔离的测试服务与档案：
+
+```bash
+# 云端另起隔离服务
+OPENBLAS_NUM_THREADS=1 uv run --locked gridfleet serve --archive /tmp/gridfleet-ui-test --port 8792
+# 本机转发 8792，并在已安装 Python Playwright 和 Chromium 的环境执行
+ssh root@39.97.225.16 cat /root/GridFleet/frontend/tests/browser_workbench.py | GRIDFLEET_BASE_URL=http://127.0.0.1:8792 GRIDFLEET_ALLOW_TEST_RUNS=1 python3 -
+```

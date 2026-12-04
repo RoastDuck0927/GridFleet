@@ -57,7 +57,7 @@ class LiveExecution:
     def snapshot(self):
         clock=self.world.clock;at=self.engine.time
         return {'runId':self.journal.run_id,'scenarioHash':self.scenario.content_hash,
-                'engineStatus':self.engine.status,'time':at,'lastSeq':len(self.engine.processed)-1,
+                'engineStatus':self.engine.status,'time':at,'nextEventTime':self.engine.next_time,'lastSeq':len(self.engine.processed)-1,
                 'cargo':{cid:asdict(cargo) for cid,cargo in sorted(clock.flow.records.items())},
                 'robots':{robot:{'state':meter.state,'position':clock.table.get(robot).trajectory.position_at(at),
                                  'remainingWh':meter.battery.remaining_wh,'trajectoryVersion':clock.table.get(robot).version,

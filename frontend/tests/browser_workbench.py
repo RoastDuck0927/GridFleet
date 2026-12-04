@@ -1,0 +1,93 @@
+"""Run against an isolated, real GridFleet service; no mocked simulation data."""
+import base64,json,os,time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+base=os.environ.get('GRIDFLEET_BASE_URL')
+if not base or os.environ.get('GRIDFLEET_ALLOW_TEST_RUNS')!='1':
+    raise SystemExit('Set GRIDFLEET_BASE_URL to an isolated service and GRIDFLEET_ALLOW_TEST_RUNS=1')
+screens=Path(os.environ.get('GRIDFLEET_SCREENSHOT_DIR','/tmp'));screens.mkdir(parents=True,exist_ok=True)
+warehouse={'schemaVersion':1,'rows':5,'cols':7,'cellSizeMeters':1,'grid':['IAAAAAO','ASSSSSA','AAAAAAA','ASSSSSA','IAACAAO'],'facilities':[{'id':'in1','row':0,'col':0,'type':'INBOUND'},{'id':'in2','row':4,'col':0,'type':'INBOUND'},{'id':'out1','row':0,'col':6,'type':'OUTBOUND'},{'id':'out2','row':4,'col':6,'type':'OUTBOUND'},{'id':'ch','row':4,'col':3,'type':'CHARGING'}]}
+with sync_playwright() as p:
+    browser=p.chromium.launch(headless=True,args=['--enable-webgl','--ignore-gpu-blocklist'])
+    page=browser.new_page(viewport={'width':1440,'height':960},device_scale_factor=1)
+    errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+    # Ensure there is a separate real completed run for the stale-replay test.
+    existing=page.request.get(base+'/api/runs').json()['runs']
+    if not any(item['status']=='COMPLETED' for item in existing):
+        baseline=page.request.post(base+'/api/workloads/generate',data={'map':warehouse,'options':{'seed':1,'initial_count':1,'inbound_count':1}}).json()['workload']
+        created=page.request.post(base+'/api/runs',data={'map':warehouse,'workload':baseline,'config':{'robot_count':2,'seed':1}})
+        assert created.ok,created.text();baseline_id=created.json()['runId']
+        page.request.post(base+f'/api/runs/{baseline_id}/commands',data={'commandId':'mode','command':'headless'})
+        page.request.post(base+f'/api/runs/{baseline_id}/commands',data={'commandId':'start','command':'start'})
+        deadline=time.monotonic()+90
+        while time.monotonic()<deadline:
+            result=page.request.get(base+f'/api/runs/{baseline_id}/report')
+            if result.ok:break
+            time.sleep(.2)
+        assert result.ok and result.json()['status']['status']=='COMPLETED'
+    page.goto(base,wait_until='networkidle',timeout=30000)
+    page.locator('input[type=file]').nth(0).set_input_files({'name':'small-map.json','mimeType':'application/json','buffer':json.dumps(warehouse).encode()})
+    page.get_by_text('地图已校验。').wait_for(timeout=15000)
+    generated=page.request.post(base+'/api/workloads/generate',data={'map':warehouse,'options':{'seed':1,'initial_count':1,'inbound_count':1}})
+    assert generated.ok,generated.text()
+    workbook=base64.b64decode(generated.json()['workbookBase64'])
+    page.locator('input[type=file]').nth(1).set_input_files({'name':'actual-workload.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':workbook})
+    page.get_by_text('工作计划校验通过。').wait_for(timeout=15000)
+    page.get_by_label('车辆数量').fill('2');page.get_by_label('随机种子').fill('1')
+    page.get_by_role('button',name='创建运行').click()
+    page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='开始')?.disabled",timeout=30000)
+    run=page.request.get(base+'/api/live').json()['run'];run_id=run['runId'];assert run['engineStatus']=='CREATED'
+    page.screenshot(path=str(screens/'gridfleet-workbench-created.png'),full_page=True)
+    for selector,expected in (('.robot-label','车辆'),('.cargo-label','货物')):
+        item=page.locator(selector).first;box=item.bounding_box();assert box
+        page.mouse.click(box['x']+box['width']/2,box['y']+box['height']/2)
+        page.get_by_text(expected,exact=True).last.wait_for(timeout=5000)
+        assert page.locator('.detail-content h3').is_visible()
+    page.get_by_role('button',name='开始',exact=True).click()
+    page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='暂停')?.disabled",timeout=15000)
+    page.get_by_role('button',name='暂停',exact=True).click()
+    page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='单步')?.disabled",timeout=15000)
+    paused=page.request.get(base+f'/api/runs/{run_id}/snapshot').json();assert paused['engineStatus']=='PAUSED'
+    page.get_by_role('button',name='单步',exact=True).click();page.wait_for_timeout(500)
+    stepped=page.request.get(base+f'/api/runs/{run_id}/snapshot').json();assert stepped['time']>=paused['time']
+    page.get_by_label('运行速度').select_option('headless');page.get_by_role('button',name='继续',exact=True).click()
+    deadline=time.monotonic()+90
+    while time.monotonic()<deadline:
+        response=page.request.get(base+f'/api/runs/{run_id}/report')
+        if response.ok:break
+        time.sleep(.2)
+    assert response.ok,response.text();report=response.json();assert report['status']['status']=='COMPLETED'
+    assert report['status']['cargo']['planned_outbound']==2 and report['status']['cargo']['completed_outbound']==2
+    page.get_by_role('link',name='XLSX').wait_for(timeout=20000)
+    page.get_by_role('button',name='重置',exact=True).click();page.get_by_text('已保留旧运行并创建新运行。').wait_for(timeout=30000)
+    newer=page.request.get(base+'/api/live').json()['run'];assert newer['runId']!=run_id and newer['engineStatus']=='CREATED'
+    page.get_by_role('button',name='开始',exact=True).click()
+    page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='停止')?.disabled",timeout=15000)
+    page.get_by_role('button',name='停止',exact=True).click();page.get_by_role('link',name='XLSX').wait_for(timeout=20000)
+    page.get_by_role('button',name=run_id[:8]).click()
+    slider=page.get_by_role('slider',name='时间');slider.fill('0');page.wait_for_timeout(500)
+    page.get_by_role('button',name='俯视').click();robot=page.locator('svg [role=button][aria-label^="车辆 "]').first
+    svg=page.locator('svg.map-2d');before=svg.get_attribute('viewBox');box=svg.bounding_box();assert box
+    page.mouse.move(box['x']+box['width']*.5,box['y']+box['height']*.5);page.mouse.wheel(0,-400);page.wait_for_timeout(150)
+    zoomed=svg.get_attribute('viewBox');assert zoomed!=before,(before,zoomed)
+    page.mouse.move(box['x']+12,box['y']+12);page.mouse.down();page.mouse.move(box['x']+65,box['y']+55,steps=5);page.mouse.up();page.wait_for_timeout(150)
+    assert svg.get_attribute('viewBox')!=zoomed
+    robot.focus();page.keyboard.press('Enter');assert page.locator('.detail-content h3').inner_text().startswith('R-')
+    page.locator('svg [role=button][aria-label^="货物 "]').first.click();assert page.locator('.detail-content h3').is_visible()
+    with page.expect_download() as download:page.get_by_role('link',name='XLSX').click()
+    assert download.value.suggested_filename.endswith('.xlsx')
+    archived=page.request.get(base+'/api/runs').json()['runs'];other=next(x for x in archived if x['run_id']!=run_id and x['status']=='COMPLETED')
+    page.evaluate("""id => {const original=window.fetch;window.fetch=(...args)=>{const url=String(args[0]);const promise=original(...args);return url.includes('/api/runs/'+id+'/replay?time=0')?promise.then(r=>new Promise(resolve=>setTimeout(()=>resolve(r),1400))):promise}}""",run_id)
+    slider.fill('0');page.get_by_role('button',name=other['run_id'][:8]).click();page.wait_for_timeout(1800)
+    assert other['run_id'] in page.locator('footer').inner_text()
+    assert page.locator('.timeline-header .mono').inner_text().strip().startswith(f"{other['duration']:.2f}")
+    page.get_by_role('button',name='EN',exact=True).click();assert page.get_by_text('Simulation workbench').is_visible()
+    page.set_viewport_size({'width':390,'height':844});page.screenshot(path=str(screens/'gridfleet-workbench-mobile.png'),full_page=True)
+    assert not page.evaluate('document.documentElement.scrollWidth > innerWidth');assert not errors,errors
+    print('real run',run_id,'outbound',report['status']['cargo']['completed_outbound'],'reset',newer['runId'],'browser errors',errors)
+    browser.close()
+    no_gl=p.chromium.launch(headless=True,args=['--disable-webgl'])
+    page=no_gl.new_page(viewport={'width':1000,'height':800});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+    page.goto(base,wait_until='networkidle',timeout=30000);page.get_by_text('当前浏览器不支持三维，请切换俯视图。').wait_for(timeout=10000)
+    page.get_by_role('button',name='俯视').click();assert page.locator('svg.map-2d').is_visible();assert not errors,errors
+    print('WebGL fallback: 2D available');no_gl.close()

@@ -14,6 +14,8 @@
 
 `/ws/runs/{id}` 连接后发送时间 0 的 `SNAPSHOT`，客户端发送 `{"type":"SEEK","time":秒}` 后返回指定时刻的一致 `SNAPSHOT`；`seq` 为该时刻最后处理的事件索引（无事件时为 -1）。断线后重新连接和 SEEK 可恢复状态。已归档运行使用该 SEEK 回放协议。日志尚不包含所有内部事件载荷。
 
+`GET /api/runs/{id}/scenario` 返回该运行的实际冻结地图、工作计划和配置，活动运行和已归档运行均可读取。实时快照的 `nextEventTime` 为下一事件的逻辑时间（没有下一事件时为 null）；仅用于限制显示插值的边界。`/ws/runs/{id}?mode=live` 明确订阅实时状态：终态发送最终快照并关闭；重连已完成运行时发送最终快照并关闭。默认已归档连接仍使用 SEEK 回放协议。
+
 实时运行可通过 `POST /api/runs` 提交 JSON：`map` 为地图 JSON、`workload` 含 `inbound`、`outbound`、`initial` 数组（字段名与 Python 数据模型一致）、`config` 为可选配置。服务验证并冻结场景，完成真实优化初始化后返回 runId；`GET /api/live`、`GET /api/runs/{id}` 和 `/snapshot` 返回实时一致快照。每次仅允许一个活动运行。
 
 `POST /api/runs/{id}/commands` 接收 `commandId` 和 `command`，支持 `start`、`pause`、`resume`、`stop`、`reset`、`step`、`headless`、`setSpeed`（后者附 `speed`，范围 0.1–1000）。同一 commandId 与内容幂等；同一 ID 不同内容被拒绝。命令在事件边界处理，长时间计算中先返回 `PENDING`，可用 `GET /api/runs/{id}/commands/{commandId}` 查询确认。倍速控制逻辑时钟推进的节奏；`headless` 不按展示时钟等待，仍按事件边界响应控制命令并定期发布真实快照，`setSpeed` 返回实时模式。两种模式不改变算法结果。终态自动归档。`reset` 在事件边界安全停止并保存旧运行，再使用同一冻结场景重新优化初始化，返回新的 `newRunId`；重复相同命令 ID 返回相同结果，进行中可轮询旧运行的命令状态。当前 Reset 仅适用于本服务进程创建的运行，历史归档可通过导出/重新创建场景使用。实时 `/ws/runs/{id}` 重连发送最新一致快照，包含真实运动轨迹和版本，不发送虚构插值；当前按事件边界发送快照，尚无增量事件流。
