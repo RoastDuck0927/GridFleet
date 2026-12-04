@@ -549,20 +549,30 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 if len(cache)>256:cache.popitem(last=False)
             if path is None:continue
             tr=self._build(path,at);wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power)
-            # Only exact immutable timed trajectories and identical envelope
-            # parameters may share geometry within this synchronous batch.
-            # The current blocked set and every energy budget are still checked.
+            # Only the spatial cell set is reused: a uniform time shift of a
+            # canonical path cannot change its swept geometry. Check the newly
+            # built trajectory's time ordering separately; abnormal floating
+            # point overflow takes the full original coverage path instead.
+            # Timed reservations and energy are never reused here.
+            from math import isfinite
             geometry=getattr(self,"_batch_outbound_coverage",None)
-            key=(tr,self.clock.flow.map.rows,self.clock.flow.map.cols,self.clock.flow.map.cell_size_meters,
-                 c.robot_length/2+c.safety_margin,c.robot_width/2+c.safety_margin,c.time_safety_buffer)
+            key=((tr.initial,tuple((segment.start,segment.end,segment.profile) for segment in tr.segments)),
+                 self.clock.flow.map.rows,self.clock.flow.map.cols,self.clock.flow.map.cell_size_meters,
+                 c.robot_length/2+c.safety_margin,c.robot_width/2+c.safety_margin,c.time_safety_buffer,
+                 c.acceleration,c.deceleration,c.max_speed,c.direction_change_time)
+            previous=0.0;valid_times=isfinite(tr.start_time) and tr.start_time>=0
+            for segment in tr.segments:
+                if not isfinite(segment.start_time) or not isfinite(segment.end_time) or segment.start_time<max(previous,tr.start_time):
+                    valid_times=False;break
+                previous=segment.end_time
             try:
-                if geometry is not None and key in geometry:
+                if geometry is not None and valid_times and key in geometry:
                     protected=geometry[key];geometry.move_to_end(key)
                 else:
                     intervals=coverage(tr,self.clock.flow.map.rows,self.clock.flow.map.cols,cell_size=self.clock.flow.map.cell_size_meters,
                         half_row=key[4],half_col=key[5],time_buffer=key[6])
                     protected=frozenset(item.cell for item in intervals)
-                    if geometry is not None:
+                    if geometry is not None and valid_times:
                         geometry[key]=protected
                         if len(geometry)>256:geometry.popitem(last=False)
             except ValueError:continue

@@ -35,7 +35,7 @@ class OutboundChargeBatchTests(unittest.TestCase):
         self.assertEqual(actual,reference);self.assertEqual(actual[0],"COMPLETED")
         self.assertLess(cached,uncached)
 
-    def test_geometry_cache_requires_identical_timed_trajectory(self):
+    def test_geometry_cache_reuses_identical_spatial_path_across_times(self):
         from collections import OrderedDict
         from gridfleet.occupancy import coverage
         work=Workload((),(),())
@@ -49,8 +49,34 @@ class OutboundChargeBatchTests(unittest.TestCase):
             self.assertEqual(fleet._charger_route(robot,start,10,blocked),first)
             self.assertEqual(calls.call_count,1)
             later=fleet._charger_route(robot,start,11,blocked)
-            self.assertIsNotNone(later);self.assertEqual(calls.call_count,2)
+            self.assertIsNotNone(later);self.assertEqual(calls.call_count,1)
+            self.assertEqual(later[3],first[3])
             changed=blocked|{next(cell for cell in first[3] if cell!=start)}
             altered=fleet._charger_route(robot,start,10,changed)
             if altered is not None:self.assertFalse(altered[3]&changed)
+        fleet._batch_outbound_coverage=None
+
+    def test_spatial_cache_matches_fresh_coverage_for_time_shifts(self):
+        from collections import OrderedDict
+        import random
+        work=Workload((),(),())
+        world=initialize(Scenario.create(test_fleet_mixed.MAP,work,ScenarioConfig(robot_count=3,seed=1)))
+        from gridfleet.fleet_mixed_concurrent import FleetMixedConcurrentDispatcher
+        fleet=FleetMixedConcurrentDispatcher(world);rng=random.Random(1729)
+        cells=[(r,c) for r in range(world.flow.map.rows) for c in range(world.flow.map.cols)]
+        times=[0.0,.1,1.0,9999.123,1e12,1e100]
+        for _ in range(40):
+            robot=rng.choice(fleet.robots);start=fleet._cell(robot,0);blocked=set(rng.sample(cells,3));blocked.discard(start)
+            def evaluate():
+                result=[]
+                for at in times:
+                    try:result.append(fleet._charger_route(robot,start,at,blocked))
+                    except ValueError as exc:result.append((type(exc),str(exc)))
+                return result
+            fleet._batch_outbound_coverage=None
+            reference=evaluate()
+            fleet._batch_outbound_coverage=OrderedDict()
+            actual=evaluate()
+            self.assertEqual(actual,reference)
+            self.assertLessEqual(len(fleet._batch_outbound_coverage),256)
         fleet._batch_outbound_coverage=None
