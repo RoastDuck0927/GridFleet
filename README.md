@@ -112,7 +112,7 @@ cd ..
 OPENBLAS_NUM_THREADS=1 uv run --locked gridfleet serve --archive runs-data --port 8791
 ```
 
-当前云端工作目录为 `/root/GridFleet`；Node 18 的 npm CLI 位于 `/root/.local/lib/gridfleet-node/package/bin/npm-cli.js`，例如 `node /root/.local/lib/gridfleet-node/package/bin/npm-cli.js --prefix frontend run build`。现有工作台服务仅监听云端回环地址；本机建立 `ssh -L 8791:127.0.0.1:8791 root@39.97.225.16` 后访问 `http://127.0.0.1:8791/`。工作台显示真实运行和归档，可选择 Hungarian 或最近空闲车；高级 JSON 使用 `backend/gridfleet/config.py` 中的 ScenarioConfig 字段，后端验证参数，界面的车辆数量、seed 和策略优先。历史运行恢复其实际配置；运行事件支持分页、筛选已加载内容并按事件时间跳转回放。日志中的内部事件明细仍不完整。生成工作计划支持按数量或库存率选择初始货物，默认目标为 60% 库存率、1000 件新增货物、30 辆车；高级生成参数支持 `interval_seconds`、`storage_seconds`、`storage_seconds_range`、`inbound_port_weights` 和 `outbound_port_weights`。模板和实际生成的 XLSX 可下载。默认规模仍未验收。地图编辑器的变更在通过服务端校验后应用，应用新地图会清除当前工作计划；界面能力与规模验收的限制见 STATE。
+当前云端工作目录为 `/root/GridFleet`；Node 18 的 npm CLI 位于 `/root/.local/lib/gridfleet-node/package/bin/npm-cli.js`，例如 `node /root/.local/lib/gridfleet-node/package/bin/npm-cli.js --prefix frontend run build`。现有工作台服务仅监听云端回环地址；本机建立 `ssh -L 8791:127.0.0.1:8791 root@39.97.225.16` 后访问 `http://127.0.0.1:8791/`。工作台显示真实运行和归档，可选择 Hungarian 或最近空闲车；高级 JSON 使用 `backend/gridfleet/config.py` 中的 ScenarioConfig 字段，后端验证参数，界面的车辆数量、seed 和策略优先。三维视图可跟踪选中的真实车辆轨迹；历史运行恢复其实际配置；运行事件支持分页、筛选已加载内容并按事件时间跳转回放。日志中的内部事件明细仍不完整。生成工作计划支持按数量或库存率选择初始货物，默认目标为 60% 库存率、1000 件新增货物、30 辆车；高级生成参数支持 `interval_seconds`、`storage_seconds`、`storage_seconds_range`、`inbound_port_weights` 和 `outbound_port_weights`。模板和实际生成的 XLSX 可下载。默认规模仍未验收。地图编辑器的变更在通过服务端校验后应用，应用新地图会清除当前工作计划；界面能力与规模验收的限制见 STATE。
 
 浏览器回归会创建并停止真实运行，必须使用隔离的测试服务与档案：
 

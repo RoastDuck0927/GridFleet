@@ -2,12 +2,13 @@ import {Canvas, useFrame, useThree} from '@react-three/fiber';
 import {Html, OrbitControls} from '@react-three/drei';
 import {Component,useEffect, useLayoutEffect, useMemo, useRef} from 'react';
 import * as THREE from 'three';
+import type {OrbitControls as OrbitControlsImpl} from 'three-stdlib';
 import {trajectoryPosition} from './motion.mjs';
 import type {Cargo,Cell,Robot,Snapshot,WarehouseMap} from './types';
 
 export type Selection={kind:'robot'|'cargo';id:string};
 export type ClockAnchor={snapshot:Snapshot;receivedAt:number};
-type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;selected:Selection|null;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
+type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;selected:Selection|null;follow:boolean;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
 const tileColors:Record<string,string>={A:'#274555',S:'#385562',I:'#347f91',O:'#b67a50',C:'#a68648',X:'#172938'};
 
 class SceneBoundary extends Component<{children:React.ReactNode;fallback:React.ReactNode},{failed:boolean}> {
@@ -40,7 +41,8 @@ function Obstacles({map}:{map:WarehouseMap}) {
   if(!cells.length)return null;
   return <instancedMesh ref={ref} args={[undefined,undefined,cells.length]}><boxGeometry args={[size*.92,size*.7,size*.92]}/><meshStandardMaterial color="#213c4c" roughness={.9}/></instancedMesh>;
 }
-function Camera({map,view}:{map:WarehouseMap;view:'3d'|'2d'}) {
+function Camera({map,view,snapshot,anchor,selected,follow}:{map:WarehouseMap;view:'3d'|'2d';snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;selected:Selection|null;follow:boolean}) {
+  const controls=useRef<OrbitControlsImpl>(null);const target=useMemo(()=>new THREE.Vector3(),[]);const delta=useMemo(()=>new THREE.Vector3(),[]);
   const {camera,size:viewport}=useThree();const extent=Math.max(map.rows,map.cols)*map.cellSizeMeters;
   const aspect=Math.max(.1,viewport.width/viewport.height);
   useEffect(()=>{
@@ -53,7 +55,10 @@ function Camera({map,view}:{map:WarehouseMap;view:'3d'|'2d'}) {
     }
     camera.near=.1;camera.far=extent*10+100;camera.lookAt(0,0,0);camera.updateProjectionMatrix();
   },[camera,extent,view,aspect,map]);
-  return <OrbitControls makeDefault enableRotate={view==='3d'} maxPolarAngle={Math.PI/2.04} minDistance={2} maxDistance={extent*4+20}/>;
+  useFrame(()=>{const control=controls.current;const robot=selected?.kind==='robot'?snapshot?.robots[selected.id]:null;if(!control||!follow||!robot)return;
+    const position=robot.trajectory?trajectoryPosition(robot.trajectory,displayTime(anchor.current)):robot.position;
+    const [x,z]=worldPosition(position,map);target.set(x,0,z);delta.copy(target).sub(control.target);control.target.copy(target);camera.position.add(delta);control.update();});
+  return <OrbitControls ref={controls} makeDefault enableRotate={view==='3d'} maxPolarAngle={Math.PI/2.04} minDistance={2} maxDistance={extent*4+20}/>;
 }
 export function displayTime(anchor:ClockAnchor|null):number {
   if(!anchor)return 0;
@@ -102,13 +107,13 @@ function FixedCargo({cargo,map,onSelect}:{cargo:Cargo;map:WarehouseMap;onSelect:
   const size=map.cellSizeMeters;const [x,z]=worldPosition([(cell[0]+.5)*size,(cell[1]+.5)*size],map);
   return <group position={[x,0,z]}><Pallet id={cargo.cargo_id} carried={false} onSelect={onSelect}/></group>;
 }
-export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,selected,onSelect,lang}:Props) {
+export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,selected,follow,onSelect,lang}:Props) {
   const fixed=useMemo(()=>Object.values(snapshot?.cargo||{}).filter(c=>['STORED','AT_INBOUND','AT_OUTBOUND'].includes(c.state)),[snapshot]);
   const extent=Math.max(map.rows,map.cols)*map.cellSizeMeters;
   const fallback=<div className="empty-scene">{lang==='zh'?'当前浏览器不支持三维，请切换俯视图。':'3D is unavailable in this browser; switch to top view.'}</div>;
   return <SceneBoundary fallback={fallback}><Canvas fallback={fallback} camera={{position:[extent*.95,extent*1.25,extent*.95],fov:42,near:.1,far:extent*10+100}} onPointerMissed={()=>onSelect(null)} dpr={[1,1.5]}>
     <color attach="background" args={['#0c1e2b']}/><ambientLight intensity={1.5}/><directionalLight position={[10,24,12]} intensity={2}/>
-    <Grid map={map}/><Obstacles map={map}/><Camera map={map} view={view}/>
+    <Grid map={map}/><Obstacles map={map}/><Camera map={map} view={view} snapshot={snapshot} anchor={anchor} selected={selected} follow={follow}/>
     {map.facilities.map(f=>{const size=map.cellSizeMeters;const [x,z]=worldPosition([(f.row+.5)*size,(f.col+.5)*size],map);return <group key={f.id} position={[x,.05,z]}>
       <mesh position={[0,.08,0]}><boxGeometry args={[size*.66,.16,size*.66]}/><meshStandardMaterial color={f.type==='INBOUND'?'#57b4c9':f.type==='OUTBOUND'?'#e2a072':'#e2bc6c'}/></mesh>
       <Html style={{pointerEvents:'none'}} center position={[0,.35,0]} distanceFactor={10}><span className="scene-label facility-label">{f.id}</span></Html>
