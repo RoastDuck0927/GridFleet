@@ -421,7 +421,7 @@ class NaturalMixedTrafficCycleTests(unittest.TestCase):
         work=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
             (Outbound('i',0,'out1'),Outbound('j',0,'out2'),Outbound('k',0,'out1'),Outbound('l',0,'out2'),
              Outbound('a',90,'out1'),Outbound('b',90,'out2')),('i','j','k','l'))
-        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=8,seed=6)))
+        initial=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=8,seed=6,recovery_fallback_attempts=0)))
         runner=FleetMixedConcurrentDispatcher(initial);self.assertEqual(runner.run(),'STALLED')
         self.assertTrue(any(reason=='deferred until future event' for _,_,reason in runner.traffic_cycles))
         self.assertGreaterEqual(initial.flow.time,90);self.assertGreater(cargo_report(initial.flow).unfinished_outbound,0)

@@ -48,7 +48,7 @@ uv run --locked gridfleet initialize map.json workload.xlsx initial.json --seed 
 uv run --locked gridfleet simulate map.json workload.xlsx result.json --seed 42 --robots 2 --assignment hungarian
 ```
 
-`initialize` 只计算并验证初始状态，不执行仿真；结果包含实际优化评分、货物位置、虚拟出库证据和车辆位置。`simulate` 运行真实混合车队并输出场景哈希、配置、优化布局、货物终态、未完成原因、实际能源和车辆指标；安全停滞会写入报告并以退出码 2 返回。当前调度仍可能保守停滞，默认规模尚未完成验收；完整进度与限制见 STATE。
+`initialize` 只计算并验证初始状态，不执行仿真；结果包含实际优化评分、货物位置、虚拟出库证据和车辆位置。`simulate` 运行真实混合车队并输出场景哈希、配置、优化布局、货物终态、未完成原因、实际能源和车辆指标；安全停滞会写入报告并以退出码 2 返回。当前调度仍可能保守停滞，默认规模尚未完成验收；完整进度与限制见 STATE。 受限备用避让搜索可通过 `simulate --recovery-fallback-attempts N` 配置，设为 0 关闭；它只在原有恢复耗尽后尝试，仍可能安全停滞。
 
 可选地保存事件边界日志并查看指定逻辑时刻：
 

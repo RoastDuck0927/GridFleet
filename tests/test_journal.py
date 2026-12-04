@@ -94,6 +94,17 @@ class JournalTests(unittest.TestCase):
         del legacy["workload"];del legacy["algorithms"]
         self.assertEqual(open_journal(seal_journal(legacy)).seek(legacy["duration"])["engineStatus"],"COMPLETED")
 
+    def test_older_frozen_config_without_fallback_field_remains_readable(self):
+        from copy import deepcopy
+        from hashlib import sha256
+        envelope,_,_=self.run_recorded(1.0);payload=deepcopy(envelope['payload'])
+        del payload['config']['recovery_fallback_attempts']
+        old_scenario={'schemaVersion':1,'map':payload['map'],'config':payload['config'],
+                      'algorithms':payload['algorithms'],'workload':payload['workload']}
+        encoded=json.dumps(old_scenario,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode('utf-8')
+        payload['scenarioHash']=sha256(encoded).hexdigest()
+        self.assertEqual(open_journal(seal_journal(payload)).seek(payload['duration'])['engineStatus'],'COMPLETED')
+
     def test_resealed_incomplete_or_invalid_trajectory_is_rejected(self):
         from copy import deepcopy
         envelope,_,_=self.run_recorded(1.0)

@@ -48,7 +48,7 @@ class JournalCliTests(unittest.TestCase):
                  Outbound("a",90,"out1"),Outbound("b",90,"out2")),("i","j","k","l"))
             save_template(book,work)
             result=subprocess.run([sys.executable,"-m","gridfleet","simulate",str(mapfile),str(book),str(report),
-                "--robots","8","--seed","6","--journal",str(journal)],capture_output=True,text=True,timeout=75)
+                "--robots","8","--seed","6","--recovery-fallback-attempts","0","--journal",str(journal)],capture_output=True,text=True,timeout=75)
             self.assertEqual(result.returncode,2,result.stderr)
             data=json.loads(report.read_text());self.assertEqual(data["status"]["status"],"STALLED")
             replay=subprocess.run([sys.executable,"-m","gridfleet","replay",str(journal),

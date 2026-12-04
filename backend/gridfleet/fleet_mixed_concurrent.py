@@ -22,7 +22,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         self.inbound_preempt_pending=set();self.cancelled_inbound_claims=[]
         self.conversion_pending={};self.conversion_attempted=set();self.conversion_counts={};self.crossdock_conversions=[]
         self.storage_retargets=[];self.auto_storage_retarget_attempts={}
-        self._alternative_recovery_active=False;self._alternative_recovery_tried=False
+        self._alternative_recovery_active=False;self._alternative_recovery_tried=False;self._fallback_base_config=None
         from collections import OrderedDict
         self._preflight_allocations=OrderedDict();self._batch_inbound_charger_routes=None
         super().__init__(initialized,allow_inbound=True)
@@ -71,15 +71,28 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
 
     def _clear_idle_blocker(self):
         if super()._clear_idle_blocker():return True
-        if self.runner.engine.status=="CREATED" or self._alternative_recovery_tried:return False
-        # Preserve all previously visited configurations while trying one
-        # further bounded search with an alternative candidate ordering.
-        self._alternative_recovery_tried=True;self._alternative_recovery_active=True
-        self._reposition_attempts=0
-        return super()._clear_idle_blocker()
+        if self.runner.engine.status=="CREATED":return False
+        if not self._alternative_recovery_tried:
+            # Preserve visited configurations while trying a different ordering.
+            self._alternative_recovery_tried=True;self._alternative_recovery_active=True
+            self._reposition_attempts=0
+            if super()._clear_idle_blocker():return True
+        if self._fallback_base_config is not None or self.config.recovery_fallback_attempts==0:return False
+        # A separate, explicitly bounded fallback starts only after both normal
+        # passes fail. Physical and energy configuration fields remain unchanged.
+        from dataclasses import replace
+        self._fallback_base_config=self.config
+        self.config=replace(self.config,max_local_recovery_attempts=self.config.recovery_fallback_attempts)
+        self._reposition_attempts=0;self._alternative_recovery_tried=False;self._alternative_recovery_active=False
+        try:return self._clear_idle_blocker()
+        except Exception:
+            self.config=self._fallback_base_config;self._fallback_base_config=None
+            raise
 
     def _reset_alternative_recovery(self):
         self._alternative_recovery_active=False;self._alternative_recovery_tried=False
+        if self._fallback_base_config is not None:
+            self.config=self._fallback_base_config;self._fallback_base_config=None
 
     def _recovery_robot_order(self,positions,at):
         flow=self.clock.flow;targets=[];heads=[]

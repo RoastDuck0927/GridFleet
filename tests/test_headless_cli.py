@@ -44,7 +44,7 @@ class HeadlessCliTests(unittest.TestCase):
                 (Outbound("i",0,"out1"),Outbound("j",0,"out2"),Outbound("k",0,"out1"),Outbound("l",0,"out2"),
                  Outbound("a",90,"out1"),Outbound("b",90,"out2")),("i","j","k","l"))
             save_template(book,work)
-            command=[sys.executable,"-m","gridfleet","simulate",str(mapfile),str(book),str(output),"--robots","8","--seed","6"]
+            command=[sys.executable,"-m","gridfleet","simulate",str(mapfile),str(book),str(output),"--robots","8","--seed","6","--recovery-fallback-attempts","0"]
             completed=subprocess.run(command,capture_output=True,text=True,timeout=45)
             self.assertEqual(completed.returncode,2,completed.stderr);data=json.loads(output.read_text())
             status=data["status"];self.assertEqual(status["status"],"STALLED")

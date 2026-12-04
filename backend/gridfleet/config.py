@@ -39,6 +39,7 @@ class ScenarioConfig:
     preempt_min_gain: int = 500
     preempt_cooldown: float = 30.0
     max_local_recovery_attempts: int = 10
+    recovery_fallback_attempts: int = 80
     initial_avoid_radius: int = 5
     outbound_processing_time: float = 2.0
     inbound_queue_capacity: int | None = None
@@ -49,6 +50,8 @@ class ScenarioConfig:
         integer_fields = ('robot_count', 'storage_candidate_batch', 'max_local_recovery_attempts', 'initial_avoid_radius')
         if type(self.seed) is not int or any(type(getattr(self, n)) is not int or getattr(self, n) <= 0 for n in integer_fields):
             raise ValueError('seed must be integer and counts positive integers')
+        if type(self.recovery_fallback_attempts) is not int or self.recovery_fallback_attempts<0:
+            raise ValueError('fallback recovery attempts must be a nonnegative integer')
         if type(self.preempt_min_gain) is not int or not 1<=self.preempt_min_gain<=10000:
             raise ValueError('preemption gain must be an integer in [1,10000]')
         if self.inbound_queue_capacity is not None and (type(self.inbound_queue_capacity) is not int or self.inbound_queue_capacity < 0):
@@ -65,7 +68,7 @@ class ScenarioConfig:
             seen.add(port)
         if self.assignment not in ('hungarian', 'nearest'):
             raise ValueError('unknown assignment strategy')
-        excluded = set(integer_fields) | {'seed', 'assignment', 'preempt_min_gain', 'inbound_queue_capacity', 'inbound_queue_capacities'}
+        excluded = set(integer_fields) | {'seed', 'assignment', 'preempt_min_gain', 'inbound_queue_capacity', 'inbound_queue_capacities', 'recovery_fallback_attempts'}
         for item in fields(self):
             if item.name in excluded:
                 continue

@@ -43,7 +43,7 @@ class ArchiveTests(unittest.TestCase):
             save_template(book,work)
             def command(*args):
                 return subprocess.run([sys.executable,'-m','gridfleet',*map(str,args)],capture_output=True,text=True,timeout=90)
-            execution=command('simulate',mapfile,book,report,'--robots',8,'--seed',6,'--archive',archive)
+            execution=command('simulate',mapfile,book,report,'--robots',8,'--seed',6,'--recovery-fallback-attempts',0,'--archive',archive)
             self.assertEqual(execution.returncode,2,execution.stderr)
             live=json.loads(report.read_text());self.assertEqual(live['status']['status'],'STALLED')
             run_id=live['archive']['runId']

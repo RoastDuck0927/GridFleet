@@ -63,6 +63,7 @@ def main() -> int:
     simulate.add_argument('--preempt-min-wait',type=float,default=300.0)
     simulate.add_argument('--preempt-min-gain',type=int,default=500)
     simulate.add_argument('--preempt-cooldown',type=float,default=30.0)
+    simulate.add_argument('--recovery-fallback-attempts',type=int,default=80)
     simulate.add_argument('--progress',action='store_true')
     simulate.add_argument('--journal',type=Path,help='write an optional checked event and trajectory journal')
     simulate.add_argument('--archive',type=Path,help='store the run and complete event journal in an archive')
@@ -141,7 +142,7 @@ def main() -> int:
                 workload=load_workload(args.workbook,m)
                 config=ScenarioConfig(seed=args.seed,robot_count=args.robots,assignment=args.assignment,
                     preempt_min_wait=args.preempt_min_wait,preempt_min_gain=args.preempt_min_gain,
-                    preempt_cooldown=args.preempt_cooldown)
+                    preempt_cooldown=args.preempt_cooldown,recovery_fallback_attempts=args.recovery_fallback_attempts)
                 scenario=Scenario.create(m,workload,config)
                 def report(p):
                     print(json.dumps(asdict(p),ensure_ascii=False),file=sys.stderr,flush=True)
