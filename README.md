@@ -112,7 +112,7 @@ cd ..
 OPENBLAS_NUM_THREADS=1 uv run --locked gridfleet serve --archive runs-data --port 8791
 ```
 
-当前云端工作目录为 `/root/GridFleet`；Node 18 的 npm CLI 位于 `/root/.local/lib/gridfleet-node/package/bin/npm-cli.js`，例如 `node /root/.local/lib/gridfleet-node/package/bin/npm-cli.js --prefix frontend run build`。现有工作台服务仅监听云端回环地址；本机建立 `ssh -L 8791:127.0.0.1:8791 root@39.97.225.16` 后访问 `http://127.0.0.1:8791/`。工作台显示真实运行和归档。地图编辑器的变更在通过服务端校验后应用，应用新地图会清除当前工作计划；界面能力与规模验收的限制见 STATE。
+当前云端工作目录为 `/root/GridFleet`；Node 18 的 npm CLI 位于 `/root/.local/lib/gridfleet-node/package/bin/npm-cli.js`，例如 `node /root/.local/lib/gridfleet-node/package/bin/npm-cli.js --prefix frontend run build`。现有工作台服务仅监听云端回环地址；本机建立 `ssh -L 8791:127.0.0.1:8791 root@39.97.225.16` 后访问 `http://127.0.0.1:8791/`。工作台显示真实运行和归档，可选择 Hungarian 或最近空闲车；高级 JSON 使用 `backend/gridfleet/config.py` 中的 ScenarioConfig 字段，后端验证参数，界面的车辆数量、seed 和策略优先。历史运行恢复其实际配置。地图编辑器的变更在通过服务端校验后应用，应用新地图会清除当前工作计划；界面能力与规模验收的限制见 STATE。
 
 浏览器回归会创建并停止真实运行，必须使用隔离的测试服务与档案：
 

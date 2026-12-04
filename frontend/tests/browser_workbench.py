@@ -34,9 +34,14 @@ with sync_playwright() as p:
     page.locator('input[type=file]').nth(1).set_input_files({'name':'actual-workload.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':workbook})
     page.get_by_text('工作计划校验通过。').wait_for(timeout=15000)
     page.get_by_label('车辆数量').fill('2');page.get_by_label('随机种子').fill('1')
+    page.get_by_label('任务分配策略').select_option('nearest')
+    page.get_by_text('高级仿真参数（JSON）').click();page.get_by_label('高级仿真参数',exact=True).fill('{"max_speed":-1}')
+    page.get_by_role('button',name='创建运行').click();page.get_by_role('status').filter(has_text='must be positive').wait_for(timeout=10000)
+    page.get_by_label('高级仿真参数',exact=True).fill('{"max_speed":1.5}')
     page.get_by_role('button',name='创建运行').click()
     page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='开始')?.disabled",timeout=30000)
     run=page.request.get(base+'/api/live').json()['run'];run_id=run['runId'];assert run['engineStatus']=='CREATED'
+    config=page.request.get(base+f'/api/runs/{run_id}/scenario').json()['config'];assert config['assignment']=='nearest' and config['max_speed']==1.5
     page.screenshot(path=str(screens/'gridfleet-workbench-created.png'),full_page=True)
     for selector,expected in (('.robot-label','车辆'),('.cargo-label','货物')):
         item=page.locator(selector).first;box=item.bounding_box();assert box
@@ -65,6 +70,7 @@ with sync_playwright() as p:
     page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='停止')?.disabled",timeout=15000)
     page.get_by_role('button',name='停止',exact=True).click();page.get_by_role('link',name='XLSX').wait_for(timeout=20000)
     page.get_by_role('button',name=run_id[:8]).click()
+    assert page.get_by_label('任务分配策略').input_value()=='nearest' and json.loads(page.get_by_label('高级仿真参数',exact=True).input_value())['max_speed']==1.5
     slider=page.get_by_role('slider',name='时间');slider.fill('0');page.wait_for_timeout(500)
     page.get_by_role('button',name='俯视').click();robot=page.locator('svg [role=button][aria-label^="车辆 "]').first
     svg=page.locator('svg.map-2d');before=svg.get_attribute('viewBox');box=svg.bounding_box();assert box
