@@ -608,6 +608,31 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                 result[(robot,port)]=(shared[key],avoid)
         return result
 
+    def _outbound_empty_components(self,flow,outbound_robots,at):
+        """Necessary empty-approach reachability under other charger protection."""
+        from collections import deque
+        components={}
+        for robot in sorted({robot for robots in outbound_robots.values() for robot in robots}):
+            start=self._position_cell(robot,at)
+            avoid=set().union(*(entry[0] for other,entry in self.protected.items() if other!=robot)) if self.protected else set()
+            if start in avoid:components[robot]=set();continue
+            reached={start};queue=deque((start,))
+            while queue:
+                cell=queue.popleft()
+                for neighbor in flow.map.neighbors(*cell):
+                    if (neighbor not in reached and neighbor not in avoid
+                            and flow.map.grid[neighbor[0]][neighbor[1]] in 'SA'):
+                        reached.add(neighbor);queue.append(neighbor)
+            components[robot]=reached
+        return components
+
+    def _filter_outbound_robots(self,flow,ready,outbound_robots,components,at):
+        empty=self._outbound_empty_components(flow,outbound_robots,at)
+        by_port={port:[cargo for cargo in ready if cargo.outbound_port==port] for port in outbound_robots}
+        return {port:tuple(robot for robot in robots if any(cargo.cell in empty[robot]
+                    and self._robot_outbound_reachable(flow,cargo,robot,components) for cargo in by_port[port]))
+                for port,robots in outbound_robots.items()},empty
+
     @staticmethod
     def _robot_outbound_reachable(flow,cargo,robot,components):
         if components is None:return True
@@ -920,6 +945,7 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                            and SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components)}
                     outbound_robots=self._outbound_eligible_robots(flow,free,at,ports)
                     robot_components=self._outbound_robot_reachability(flow,outbound_robots)
+                    outbound_robots,empty_components=self._filter_outbound_robots(flow,ready,outbound_robots,robot_components,at)
                     possible=set(edge.robot for edge in more_edges)
                     possible.update(robot for robots in outbound_robots.values() for robot in robots)
                     prefix=SaturatingPrefix(possible)
@@ -929,7 +955,8 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
                             current=inbound_edges.get(task.id,[])
                         elif cargo.outbound_port not in busy_outbound and SerialInitialDispatcher._static_outbound_reachable(flow,cargo,components):
                             for robot in outbound_robots.get(cargo.outbound_port,()):
-                                if not self._robot_outbound_reachable(flow,cargo,robot,robot_components):continue
+                                if (cargo.cell not in empty_components[robot]
+                                        or not self._robot_outbound_reachable(flow,cargo,robot,robot_components)):continue
                                 offer=self._offer(robot,cargo,at)
                                 if offer is not None:
                                     current.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
