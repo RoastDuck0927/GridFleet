@@ -16,10 +16,10 @@ class FallbackRecoveryTests(unittest.TestCase):
             (Outbound('i',0,'out1'),Outbound('j',0,'out2'),Outbound('k',0,'out1'),Outbound('l',0,'out2'),
              Outbound('a',90,'out1'),Outbound('b',90,'out2')),('i','j','k','l'))
 
-    def test_two_stalled_cases_complete_with_independent_safety_checks(self):
-        for seed in (2,6):
-            with self.subTest(seed=seed):
-                scenario=Scenario.create(MAP,self.work(),ScenarioConfig(robot_count=8,seed=seed))
+    def test_stalled_cases_complete_with_independent_safety_checks(self):
+        for robots,seed in ((6,5),(8,2),(8,6)):
+            with self.subTest(robots=robots,seed=seed):
+                scenario=Scenario.create(MAP,self.work(),ScenarioConfig(robot_count=robots,seed=seed))
                 world=initialize(scenario);fleet=FleetMixedConcurrentDispatcher(world)
                 minimum={r:meter.battery.remaining_wh for r,meter in world.clock.meters.items()}
                 def observe(clock,at,runner):
@@ -40,6 +40,21 @@ class FallbackRecoveryTests(unittest.TestCase):
                     if cargo.departed_time is not None:self.assertGreaterEqual(cargo.departed_time,cargo.release_time)
                 for robot,meter in world.clock.meters.items():
                     self.assertGreaterEqual(minimum[robot],meter.config.energy_reserve*meter.battery.capacity_wh)
+
+    def test_preferred_charger_detour_falls_back_when_it_is_unavailable(self):
+        from unittest.mock import patch
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        work=Workload((),(Outbound('i',0,'out1'),),('i',))
+        scenario=Scenario.create(MAP,work,ScenarioConfig(robot_count=2,seed=1))
+        fleet=FleetMixedConcurrentDispatcher(initialize(scenario));flow=fleet.clock.flow
+        cell=flow.records['i'].cell
+        robot=next(r for r in fleet.robots if fleet._position_cell(r,0)!=cell)
+        start=fleet._position_cell(robot,0);fleet._fallback_base_config=scenario.config;calls=[];sentinel=object()
+        def search(instance,r,origin,at,blocked,**kwargs):
+            calls.append(set(blocked));return None if cell in blocked else sentinel
+        with patch.object(FleetInitialConcurrentDispatcher,'_charger_route',autospec=True,side_effect=search):
+            self.assertIs(fleet._charger_route(robot,start,0,set()),sentinel)
+        self.assertEqual(calls,[{cell},set()])
 
     def test_fallback_starts_when_both_normal_searches_immediately_fail(self):
         from unittest.mock import patch

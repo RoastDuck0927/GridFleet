@@ -28,6 +28,20 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         super().__init__(initialized,allow_inbound=True)
         self.runner.add_floor_provider(self._refresh_carrier_energy)
 
+    def _charger_route(self,robot,start,at,blocked,**kwargs):
+        # During the bounded fallback, prefer a real, fully checked return
+        # route that leaves released stored cargo accessible to the fleet.
+        # If no such route exists, retain the original conservative search.
+        if self._fallback_base_config is not None:
+            flow=self.clock.flow
+            critical={item.cell for item in flow.records.values()
+                      if item.state=='STORED' and item.cell is not None and item.release_time is not None
+                      and item.release_time<=flow.time and item.cell!=start}
+            if critical-blocked:
+                route=super()._charger_route(robot,start,at,blocked|critical,**kwargs)
+                if route is not None:return route
+        return super()._charger_route(robot,start,at,blocked,**kwargs)
+
     def request_inbound_retarget(self,robot,at):
         """Optimize a carried pallet destination at a fully stopped, idle fleet."""
         from copy import deepcopy
