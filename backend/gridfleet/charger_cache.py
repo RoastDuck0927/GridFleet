@@ -3,23 +3,23 @@ from collections import OrderedDict
 
 
 class ChargerPathCache(OrderedDict):
-    def __init__(self):
-        super().__init__();self.groups={}
+    def __init__(self,group_size=3):
+        super().__init__();self.groups={};self.group_size=group_size
 
     def __setitem__(self,key,value):
-        if key not in self:self.groups.setdefault(key[:3],OrderedDict())[key]=None
+        if key not in self:self.groups.setdefault(key[:self.group_size],OrderedDict())[key]=None
         super().__setitem__(key,value)
 
     def move_to_end(self,key,last=True):
-        super().move_to_end(key,last=last);self.groups[key[:3]].move_to_end(key,last=last)
+        super().move_to_end(key,last=last);self.groups[key[:self.group_size]].move_to_end(key,last=last)
 
     def __delitem__(self,key):
-        super().__delitem__(key);group=self.groups[key[:3]];del group[key]
-        if not group:del self.groups[key[:3]]
+        super().__delitem__(key);group=self.groups[key[:self.group_size]];del group[key]
+        if not group:del self.groups[key[:self.group_size]]
 
     def popitem(self,last=True):
-        key,value=super().popitem(last=last);group=self.groups[key[:3]];del group[key]
-        if not group:del self.groups[key[:3]]
+        key,value=super().popitem(last=last);group=self.groups[key[:self.group_size]];del group[key]
+        if not group:del self.groups[key[:self.group_size]]
         return key,value
 
     def clear(self):

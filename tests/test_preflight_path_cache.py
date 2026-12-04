@@ -87,3 +87,32 @@ class PreflightPathCacheTests(unittest.TestCase):
         expected,uncached=run(True);actual,cached=run(False)
         self.assertEqual(actual,expected);self.assertEqual(actual[0],"COMPLETED")
         self.assertLess(cached,uncached)
+
+    def test_additional_blockers_match_fresh_paths_and_validate_inputs(self):
+        import random
+        world=initialize(Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1,seed=1)))
+        tx=WorldTransactions(world.clock);rng=random.Random(428)
+        cells=[(r,c) for r,row in enumerate(MAP.grid) for c,k in enumerate(row) if k in 'SA']
+        cases=[]
+        for loaded in (False,True):
+            for _ in range(50):
+                start,goal=rng.sample(cells,2);inventory=set(rng.sample(cells,5)) if loaded else set()
+                base=set(rng.sample(cells,2));extras=[set(rng.sample(cells,3)) for _ in range(5)]
+                args=dict(loaded=loaded,inventory=inventory,allowed=frozenset(),handling=start if loaded else None)
+                cases.append((start,goal,args,[base]+[base|extra for extra in extras]))
+        expected=[]
+        with patch('gridfleet.dstar.for_task',wraps=for_task) as fresh:
+            for start,goal,args,blockers in cases:
+                expected.append([tx._preflight_path(MAP,start,goal,extra_blocked=blocked,**args) for blocked in blockers])
+            fresh_count=fresh.call_count
+        actual=[]
+        with patch('gridfleet.dstar.for_task',wraps=for_task) as reused,tx.preflight_path_batch():
+            for start,goal,args,blockers in cases:
+                actual.append([tx._preflight_path(MAP,start,goal,extra_blocked=blocked,**args) for blocked in blockers])
+            self.assertLess(reused.call_count,fresh_count)
+            self.assertLessEqual(len(tx._preflight_path_cache),512)
+            with self.assertRaisesRegex(ValueError,'invalid cell'):
+                tx._preflight_path(MAP,(2,0),(2,6),loaded=False,inventory=set(),allowed=frozenset(),extra_blocked={(-1,-1)})
+            with self.assertRaisesRegex(ValueError,'invalid cell'):
+                tx._preflight_path(MAP,(2,0),(2,6),loaded=False,inventory=set(),allowed=frozenset(),extra_blocked=iter([(-1,-1)]))
+        self.assertEqual(actual,expected)

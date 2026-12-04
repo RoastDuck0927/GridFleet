@@ -18,11 +18,11 @@ class WorldTransactions:
     def preflight_path_batch(self):
         """Bound exact spatial-path reuse to a synchronous read-only batch."""
         from contextlib import contextmanager
-        from collections import OrderedDict
+        from gridfleet.charger_cache import ChargerPathCache
         @contextmanager
         def batch():
             if self._preflight_path_cache is not None:raise ValueError("nested path preflight batch")
-            self._preflight_path_cache=OrderedDict()
+            self._preflight_path_cache=ChargerPathCache(group_size=7)
             try:yield
             finally:self._preflight_path_cache=None
         return batch()
@@ -32,10 +32,23 @@ class WorldTransactions:
         cache=self._preflight_path_cache
         key=None
         if cache is not None and _navigation_map_is_immutable(warehouse):
-            key=(warehouse,start,goal,loaded,frozenset(inventory),allowed,frozenset(extra_blocked),handling)
+            key=(warehouse,start,goal,loaded,frozenset(inventory),allowed,handling,frozenset(extra_blocked))
+            extra_blocked=key[7]
             if key in cache:
                 cache.move_to_end(key)
                 return cache[key]
+            # Additional blocked cells must be validated even when a prior
+            # shortest path can safely be reused without constructing D*.
+            for cell in key[7]:
+                if (not isinstance(cell,tuple) or len(cell)!=2 or any(type(v) is not int for v in cell)
+                        or not (0<=cell[0]<warehouse.rows and 0<=cell[1]<warehouse.cols)):
+                    raise ValueError(f'invalid cell {cell}')
+            for old_key,old_path in cache.candidates(key[:7]):
+                if not old_key[7]<=key[7]:continue
+                if old_path is None or all(cell not in key[7] for cell in old_path):
+                    cache[key]=old_path
+                    if len(cache)>512:cache.popitem(last=False)
+                    return old_path
         planner=for_task(warehouse,start,goal,loaded=loaded,inventory=inventory,
                          allowed_facilities=allowed,handling_cargo_cell=handling)
         planner.update_blocked(add=extra_blocked);path=planner.path()
