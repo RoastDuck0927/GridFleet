@@ -22,6 +22,12 @@ class LiveExecutionTests(unittest.TestCase):
         expected_journal=expected.pop('journal');expected.pop('wallSeconds')
         live=LiveExecution(scenario);live.start();live.advance();live.pause()
         paused=live.snapshot()
+        from math import isfinite
+        expected_reservations=[{'robot':robot,'cell':list(item.cell),'start':item.start,
+            'end':item.end if isfinite(item.end) else None} for robot in sorted(live.world.clock.table.robot_ids())
+            for item in live.world.clock.table.get(robot).intervals]
+        self.assertEqual(paused['trafficReservations'],expected_reservations)
+        json.dumps(paused,allow_nan=False)
         with self.assertRaises(ValueError):live.advance()
         self.assertEqual(live.snapshot(),paused)
         live.step();self.assertEqual(live.engine.status,'PAUSED')

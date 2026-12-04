@@ -119,6 +119,12 @@ with sync_playwright() as p:
     assert rendered=={tuple(x['cell']) for x in state['reservations']}
     page.get_by_role('button',name='三维',exact=True).click();page.wait_for_timeout(500);assert not errors,errors
     page.get_by_role('button',name='俯视').click();page.get_by_label('货位预留').uncheck();assert page.locator('svg.map-2d .reservation-cell').count()==0
+    page.get_by_label('时空预约').check();page.get_by_label('预约时刻偏移').fill('30');page.wait_for_timeout(300)
+    expected_traffic={tuple(item['cell']) for item in state['trafficReservations'] if item['start']<=at+30 and (item['end'] is None or at+30<item['end'])}
+    rendered_traffic={(round(float(x.get_attribute('y'))-.19),round(float(x.get_attribute('x'))-.19)) for x in page.locator('svg.map-2d .traffic-cell').all()}
+    assert rendered_traffic==expected_traffic,(rendered_traffic,expected_traffic)
+    page.get_by_role('button',name='三维',exact=True).click();page.wait_for_timeout(500);assert not errors,errors
+    page.get_by_role('button',name='俯视').click();page.get_by_label('时空预约').uncheck();assert page.locator('svg.map-2d .traffic-cell').count()==0
     with page.expect_download() as download:page.get_by_role('link',name='XLSX').click()
     assert download.value.suggested_filename.endswith('.xlsx')
     archived=page.request.get(base+'/api/runs').json()['runs'];other=next(x for x in archived if x['run_id']!=run_id and x['status']=='COMPLETED')

@@ -8,6 +8,7 @@ from gridfleet.fleet_mixed_concurrent import FleetMixedConcurrentDispatcher
 from gridfleet.initialize import initialize
 from gridfleet.journal import RunJournal,open_journal,seal_journal
 from gridfleet.scenario import Scenario
+from gridfleet.traffic_view import live_reservations
 from gridfleet.workload import Inbound,Outbound,Workload
 from test_fleet_mixed import MAP
 
@@ -22,7 +23,7 @@ class JournalTests(unittest.TestCase):
             boundary[at]={"cargo":json.loads(json.dumps({cid:asdict(item) for cid,item in clock.flow.records.items()})),
                           "robots":{r:(m.state,clock.table.get(r).trajectory.position_at(at),m.battery.remaining_wh)
                                     for r,m in clock.meters.items()},
-                          "carriers":dict(clock.flow.carriers)}
+                          "carriers":dict(clock.flow.carriers),"traffic":live_reservations(clock.table)}
         fleet.runner.add_batch_finalizer(capture)
         journal=RunJournal(scenario,fleet.runner)
         advance=fleet.runner.engine.advance
@@ -47,6 +48,7 @@ class JournalTests(unittest.TestCase):
                     actual=replay.seek(at)
                     self.assertEqual(actual["cargo"],expected["cargo"])
                     self.assertEqual(actual["carriers"],expected["carriers"])
+                    self.assertEqual(actual["trafficReservations"],expected["traffic"])
                     snap=replay.snapshots[__import__("bisect").bisect_right(replay.times,at)-1]
                     self.assertEqual(actual["lastSeq"],snap["eventCount"]-1)
                     for robot,(state,position,energy) in expected["robots"].items():
@@ -146,6 +148,7 @@ class JournalTests(unittest.TestCase):
         modified=replay.seek(at)
         modified["cargo"]["new"]["state"]="REJECTED"
         modified["inboundPorts"].clear()
+        modified["trafficReservations"][0]["cell"][0]=999
         robot=next(iter(modified["robots"]))
         modified["robots"][robot]["trajectory"]["initial"]=(999,999)
         envelope["payload"]["snapshots"].clear()
@@ -160,8 +163,9 @@ class JournalTests(unittest.TestCase):
         payload["workload"]["inbound"][0]["arrival_time"]+=1
         with self.assertRaisesRegex(ValueError,"scenario hash"):open_journal(seal_journal(payload))
         legacy=deepcopy(envelope["payload"]);legacy["schemaVersion"]=1
-        del legacy["workload"];del legacy["algorithms"]
-        self.assertEqual(open_journal(seal_journal(legacy)).seek(legacy["duration"])["engineStatus"],"COMPLETED")
+        del legacy["workload"];del legacy["algorithms"];del legacy["trafficPlans"]
+        old=open_journal(seal_journal(legacy)).seek(legacy["duration"])
+        self.assertEqual(old["engineStatus"],"COMPLETED");self.assertIsNone(old["trafficReservations"])
 
     def test_older_frozen_config_without_fallback_field_remains_readable(self):
         from copy import deepcopy
@@ -179,6 +183,11 @@ class JournalTests(unittest.TestCase):
         envelope,_,_=self.run_recorded(1.0)
         payload=deepcopy(envelope["payload"]);payload["snapshots"][-1]["time"]-=1
         with self.assertRaises(ValueError):open_journal(seal_journal(payload))
+        payload=deepcopy(envelope["payload"]);key=next(iter(payload["trafficPlans"]))
+        payload["trafficPlans"][key][0]["cell"]=[-1,0]
+        with self.assertRaisesRegex(ValueError,'traffic reservation'):open_journal(seal_journal(payload))
+        payload=deepcopy(envelope["payload"]);payload["trafficPlans"].clear()
+        with self.assertRaisesRegex(ValueError,'missing traffic'):open_journal(seal_journal(payload))
         payload=deepcopy(envelope["payload"]);payload["trajectories"].clear()
         with self.assertRaises(ValueError):open_journal(seal_journal(payload))
         payload=deepcopy(envelope["payload"])

@@ -37,7 +37,7 @@ class RunJournal:
     def __init__(self,scenario,runner):
         if not isinstance(scenario,Scenario) or not isinstance(runner,SharedExecution):
             raise ValueError("frozen scenario and shared execution required")
-        self.scenario=scenario;self.runner=runner;self.snapshots=[];self.trajectories={}
+        self.scenario=scenario;self.runner=runner;self.snapshots=[];self.trajectories={};self.traffic_plans={}
         self.last_cargo={};self.run_id=uuid4().hex;self.finished=False
         self._capture(runner.clock,runner.engine.time,runner)
         runner.add_batch_finalizer(self._capture)
@@ -52,6 +52,9 @@ class RunJournal:
             if plan is None:raise ValueError("journal requires a reservation for every robot")
             key=f"{robot}:{plan.version}"
             if key not in self.trajectories:self.trajectories[key]=asdict(plan.trajectory)
+            if key not in self.traffic_plans:
+                from gridfleet.traffic_view import plan_intervals
+                self.traffic_plans[key]=plan_intervals(plan)
             robots[robot]={"state":meter.state,"remainingWh":meter.battery.remaining_wh,
                            "consumedWh":meter.consumed_wh,"chargedWh":meter.charged_wh,
                            "chargePowerW":meter._station.power_w if meter.state=="CHARGING" and meter._station else None,
@@ -80,7 +83,7 @@ class RunJournal:
             "map":self.scenario.warehouse_map.to_dict(),"config":asdict(self.scenario.config),
             "algorithms":asdict(self.scenario.algorithms),"workload":asdict(self.scenario.workload),
             "status":engine.status,"reason":engine.failure,"duration":engine.time,
-            "events":events,"snapshots":self.snapshots,"trajectories":self.trajectories})
+            "events":events,"snapshots":self.snapshots,"trajectories":self.trajectories,"trafficPlans":self.traffic_plans})
 
 
 def _trajectory(data):
@@ -138,12 +141,28 @@ class ReplayJournal:
                 if len(trajectory.initial)!=2 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not isfinite(x) for x in trajectory.initial):
                     raise ValueError("invalid trajectory origin")
                 validate_kinematics(trajectory,config)
+            self.traffic_plans=payload.get("trafficPlans")
+            if self.traffic_plans is not None:
+                if not isinstance(self.traffic_plans,dict):raise ValueError("invalid traffic plans")
+                rows=payload["map"]["rows"];cols=payload["map"]["cols"]
+                for key,intervals in self.traffic_plans.items():
+                    if not isinstance(key,str) or key not in self.trajectories or not isinstance(intervals,list):
+                        raise ValueError("invalid traffic plan")
+                    for interval in intervals:
+                        cell=interval.get("cell");start=interval.get("start");end=interval.get("end")
+                        if (not isinstance(cell,(list,tuple)) or len(cell)!=2 or any(type(v) is not int for v in cell)
+                                or not (0<=cell[0]<rows and 0<=cell[1]<cols)
+                                or isinstance(start,bool) or not isinstance(start,(int,float)) or not isfinite(start) or start<0
+                                or (end is not None and (isinstance(end,bool) or not isinstance(end,(int,float)) or not isfinite(end) or end<=start))):
+                            raise ValueError("invalid traffic reservation interval")
             required={"cargoChanges","robots","inboundPorts","outboundPorts","queues","carriers","reservations","chargingRobots"}
             for snapshot in self.snapshots:
                 if not required<=snapshot.keys() or not isinstance(snapshot["cargoChanges"],dict) or not isinstance(snapshot["robots"],dict):
                     raise ValueError("invalid journal snapshot")
                 if any(record["trajectory"] not in self.trajectories for record in snapshot["robots"].values()):
                     raise ValueError("missing journal trajectory")
+                if self.traffic_plans is not None and any(record["trajectory"] not in self.traffic_plans for record in snapshot["robots"].values()):
+                    raise ValueError("missing traffic reservation plan")
         except (KeyError,TypeError,AttributeError) as exc:raise ValueError("invalid journal payload") from exc
 
     def seek(self,at):
@@ -167,7 +186,10 @@ class ReplayJournal:
                     remaining=record["remainingWh"]-energy_for(config[powers[state]],dt)
                 robots[robot]={"state":state,"position":trajectory.position_at(at),"velocity":trajectory.velocity_at(at),
                                "remainingWh":remaining,"trajectory":asdict(trajectory)}
+            traffic=None if self.traffic_plans is None else [dict(robot=robot,**deepcopy(item))
+                for robot,record in sorted(snapshot["robots"].items()) for item in self.traffic_plans[record["trajectory"]]]
             return {"time":float(at),"engineStatus":snapshot["engineStatus"],"lastSeq":snapshot["eventCount"]-1,
+                    "trafficReservations":traffic,
                     "cargo":deepcopy(cargo),"robots":robots,
                     "inboundPorts":deepcopy(snapshot["inboundPorts"]),"outboundPorts":deepcopy(snapshot["outboundPorts"]),
                     "queues":deepcopy(snapshot["queues"]),"carriers":deepcopy(snapshot["carriers"]),

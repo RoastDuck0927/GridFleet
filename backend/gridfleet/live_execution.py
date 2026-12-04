@@ -7,6 +7,7 @@ from gridfleet.headless import make_report
 from gridfleet.initialize import initialize
 from gridfleet.journal import RunJournal
 from gridfleet.scenario import Scenario
+from gridfleet.traffic_view import live_reservations
 
 
 class LiveExecution:
@@ -65,4 +66,5 @@ class LiveExecution:
                           for robot,meter in sorted(clock.meters.items())},
                 'inboundPorts':dict(clock.flow.inbound_active),'outboundPorts':dict(clock.flow.outbound_active),
                 'queues':{port:list(queue) for port,queue in clock.flow.queues.items()},'carriers':dict(clock.flow.carriers),
-                'reservations':[{'cell':cell,'cargo':cid} for cell,cid in sorted(clock.flow.reservations.items())]}
+                'reservations':[{'cell':cell,'cargo':cid} for cell,cid in sorted(clock.flow.reservations.items())],
+                'trafficReservations':live_reservations(clock.table)}
