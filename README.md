@@ -123,4 +123,4 @@ OPENBLAS_NUM_THREADS=1 uv run --locked gridfleet serve --archive /tmp/gridfleet-
 ssh root@39.97.225.16 cat /root/GridFleet/frontend/tests/browser_workbench.py | GRIDFLEET_BASE_URL=http://127.0.0.1:8792 GRIDFLEET_ALLOW_TEST_RUNS=1 python3 -
 ```
 
-100×100 低负载真实仿真与独立安全检查可在云端执行 `OPENBLAS_NUM_THREADS=1 uv run --locked --offline python scripts/verify_100x100_smoke.py`；它是小样本，不代表压力性能验收。
+100×100 低负载真实仿真与独立安全检查可在云端执行 `OPENBLAS_NUM_THREADS=1 uv run --locked --offline python scripts/verify_100x100_smoke.py`；它支持 `--robots`、`--initial`、`--inbound` 和 `--seed`；当前是低密度样本，不代表压力性能验收。

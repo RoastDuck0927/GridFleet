@@ -4,6 +4,7 @@ This is a smoke test, not proof that high-density 100x100 workloads meet any
 throughput or frame-rate target. Use system timeout to bound wall-clock time.
 """
 from pathlib import Path
+import argparse
 import json
 import sys
 from time import perf_counter
@@ -20,15 +21,22 @@ from gridfleet.motion import Trajectory
 from gridfleet.scenario import Scenario
 from gridfleet.workload import Inbound,Outbound,Workload
 
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--robots',type=int,default=4);parser.add_argument('--initial',type=int,default=2);parser.add_argument('--inbound',type=int,default=1);parser.add_argument('--seed',type=int,default=1)
+args=parser.parse_args()
+if args.robots<=0 or args.initial<0 or args.inbound<0:parser.error('robots must be positive, counts nonnegative')
 started=perf_counter();rows=cols=100
 cells=[['A' if r in (0,rows-1) or c in (0,cols-1) or r%5==0 or c%5==0 else 'S' for c in range(cols)] for r in range(rows)]
 cells[0][0]='I';cells[0][-1]='O';cells[-1][0]='C'
 warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':rows,'cols':cols,'cellSizeMeters':1,'grid':[''.join(row) for row in cells],
  'facilities':[{'id':'in','row':0,'col':0,'type':'INBOUND'},{'id':'out','row':0,'col':cols-1,'type':'OUTBOUND'},
                {'id':'charge','row':rows-1,'col':0,'type':'CHARGING'}]})
-work=Workload((Inbound('new',0,'in'),),(Outbound('initial-a',0,'out'),Outbound('initial-b',300,'out'),Outbound('new',500,'out')),('initial-a','initial-b'))
-world=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=4,seed=1)));fleet=FleetMixedConcurrentDispatcher(world)
-print(json.dumps({'phase':'initialized','wallSeconds':perf_counter()-started,'optimizedInitial':len(world.layout.stocks),'robots':4}),flush=True)
+initial=tuple('initial-a' if i==0 else 'initial-b' if i==1 else f'initial-{i:04}' for i in range(args.initial))
+inbound=tuple(Inbound('new' if i==0 else f'new-{i:04}',100*i,'in') for i in range(args.inbound))
+outbound=tuple(Outbound(cid,300*i,'out') for i,cid in enumerate(initial))+tuple(Outbound(item.cargo_id,item.arrival_time+500,'out') for item in inbound)
+work=Workload(inbound,outbound,initial)
+world=initialize(Scenario.create(warehouse,work,ScenarioConfig(robot_count=args.robots,seed=args.seed)));fleet=FleetMixedConcurrentDispatcher(world)
+print(json.dumps({'phase':'initialized','wallSeconds':perf_counter()-started,'optimizedInitial':len(world.layout.stocks),'robots':args.robots,'inbound':args.inbound,'seed':args.seed}),flush=True)
 minimum={r:m.battery.remaining_wh for r,m in world.clock.meters.items()}
 def record(clock,at,runner):
  for r,m in clock.meters.items():minimum[r]=min(minimum[r],m.battery.remaining_wh)
@@ -45,4 +53,4 @@ result={'phase':'finished','status':status,'reason':fleet.runner.engine.failure,
  'plannedOutbound':report.planned_outbound,'completedOutbound':report.completed_outbound,'failedOutbound':report.failed_outbound,
  'unfinishedOutbound':report.unfinished_outbound,'robotCollisions':collisions,'palletConflicts':pallets,'earlyDepartures':early,'energyViolationsAtEventBoundaries':energy}
 print(json.dumps(result),flush=True)
-if status!='COMPLETED' or report.completed_outbound!=3 or collisions or pallets or early or energy:raise SystemExit(1)
+if status!='COMPLETED' or report.completed_outbound!=args.initial+args.inbound or collisions or pallets or early or energy:raise SystemExit(1)
