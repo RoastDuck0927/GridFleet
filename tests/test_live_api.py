@@ -36,6 +36,8 @@ class LiveApiTests(unittest.TestCase):
                     self.assertEqual(socket.receive_json()['payload'],snapshot)
                 self.assertEqual(command('step','step')['actualState'],'PAUSED')
                 self.assertEqual(command('speed','setSpeed',speed=4)['speed'],4)
+                self.assertEqual(command('headless','headless')['mode'],'HEADLESS')
+                self.assertEqual(client.get(f'/api/runs/{run_id}/snapshot').json()['playback']['mode'],'HEADLESS')
                 self.assertEqual(command('stop','stop')['actualState'],'STOPPED')
                 saved=client.get(f'/api/runs/{run_id}/report');self.assertEqual(saved.status_code,200,saved.text)
                 self.assertEqual(saved.json()['status']['status'],'STOPPED')

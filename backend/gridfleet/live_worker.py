@@ -18,8 +18,9 @@ class LiveWorker:
         self.thread=threading.Thread(target=self._work,daemon=True,name='gridfleet-engine')
         self.thread.start()
 
-    def _publish(self,execution):
-        encoded=json.dumps(execution.snapshot(),ensure_ascii=False,allow_nan=False)
+    def _publish(self,execution,mode,speed):
+        snapshot=execution.snapshot();snapshot['playback']={'mode':mode,'speed':speed if mode=='REALTIME' else None}
+        encoded=json.dumps(snapshot,ensure_ascii=False,allow_nan=False)
         with self.lock:self.published=encoded
 
     def snapshot(self):
@@ -31,7 +32,7 @@ class LiveWorker:
     def command(self,command_id,action,*,speed=None):
         if not isinstance(command_id,str) or not command_id or len(command_id)>128:
             raise ValueError('valid commandId required')
-        if action not in ('start','pause','resume','stop','step','setSpeed'):
+        if action not in ('start','pause','resume','stop','step','setSpeed','headless'):
             raise ValueError('unknown command')
         if action=='setSpeed' and (isinstance(speed,bool) or not isinstance(speed,(int,float))
                                    or not isfinite(speed) or not .1<=speed<=1000):
@@ -54,12 +55,13 @@ class LiveWorker:
             except Empty:break
 
     def _work(self):
+        speed=1.;mode='REALTIME';last_publish=monotonic()
         try:
-            execution=LiveExecution(self.scenario);self._publish(execution);self.ready.set_result(execution.journal.run_id)
+            execution=LiveExecution(self.scenario);self._publish(execution,mode,speed);self.ready.set_result(execution.journal.run_id)
         except Exception as exc:
             with self.lock:self.failure=f'{type(exc).__name__}: {exc}'
             self.ready.set_exception(exc);self._close(self.failure);return
-        speed=1.;anchor_wall=monotonic();anchor_sim=execution.engine.time;archived=False
+        anchor_wall=monotonic();anchor_sim=execution.engine.time;archived=False
         while True:
             try:
                 engine=execution.engine
@@ -69,23 +71,27 @@ class LiveWorker:
                 timeout=None
                 if engine.status=='RUNNING':
                     target=engine.next_time
-                    timeout=0 if target is None else max(0,anchor_wall+(target-anchor_sim)/speed-monotonic())
+                    timeout=0 if target is None or mode=='HEADLESS' else max(0,anchor_wall+(target-anchor_sim)/speed-monotonic())
                 try:action,new_speed,future=self.commands.get(timeout=timeout)
                 except Empty:
-                    execution.advance();self._publish(execution);continue
+                    execution.advance(snapshot=False);now=monotonic()
+                    if mode!='HEADLESS' or execution.final is not None or now-last_publish>=1:
+                        self._publish(execution,mode,speed);last_publish=now
+                    continue
                 try:
                     if action=='start':execution.start()
                     elif action=='pause':execution.pause()
                     elif action=='resume':execution.resume()
                     elif action=='stop':execution.stop()
                     elif action=='step':execution.step()
-                    elif action=='setSpeed':speed=float(new_speed)
+                    elif action=='setSpeed':speed=float(new_speed);mode='REALTIME'
+                    elif action=='headless':mode='HEADLESS'
                     if execution.final is not None and not archived:
                         self.archive.store(*execution.final);archived=True
                     anchor_wall=monotonic();anchor_sim=engine.time
-                    self._publish(execution)
+                    self._publish(execution,mode,speed);last_publish=monotonic()
                     future.set_result({'actualState':engine.status,'seq':len(engine.processed)-1,
-                                       'simTime':engine.time,'speed':speed})
+                                       'simTime':engine.time,'mode':mode,'speed':speed if mode=='REALTIME' else None})
                     if archived:self._close('run is terminal');return
                 except Exception as exc:future.set_exception(exc)
             except Exception as exc:

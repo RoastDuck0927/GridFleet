@@ -16,7 +16,7 @@
 
 实时运行可通过 `POST /api/runs` 提交 JSON：`map` 为地图 JSON、`workload` 含 `inbound`、`outbound`、`initial` 数组（字段名与 Python 数据模型一致）、`config` 为可选配置。服务验证并冻结场景，完成真实优化初始化后返回 runId；`GET /api/live`、`GET /api/runs/{id}` 和 `/snapshot` 返回实时一致快照。每次仅允许一个活动运行。
 
-`POST /api/runs/{id}/commands` 接收 `commandId` 和 `command`，支持 `start`、`pause`、`resume`、`stop`、`step`、`setSpeed`（后者附 `speed`，范围 0.1–1000）。同一 commandId 与内容幂等；同一 ID 不同内容被拒绝。命令在事件边界处理，长时间计算中先返回 `PENDING`，可用 `GET /api/runs/{id}/commands/{commandId}` 查询确认。倍速控制逻辑时钟推进的节奏，不改变算法结果。终态自动归档。实时 `/ws/runs/{id}` 重连发送最新一致快照，包含真实运动轨迹和版本，不发送虚构插值；当前按事件边界发送快照，尚无增量事件流。
+`POST /api/runs/{id}/commands` 接收 `commandId` 和 `command`，支持 `start`、`pause`、`resume`、`stop`、`step`、`headless`、`setSpeed`（后者附 `speed`，范围 0.1–1000）。同一 commandId 与内容幂等；同一 ID 不同内容被拒绝。命令在事件边界处理，长时间计算中先返回 `PENDING`，可用 `GET /api/runs/{id}/commands/{commandId}` 查询确认。倍速控制逻辑时钟推进的节奏；`headless` 不按展示时钟等待，仍按事件边界响应控制命令并定期发布真实快照，`setSpeed` 返回实时模式。两种模式不改变算法结果。终态自动归档。实时 `/ws/runs/{id}` 重连发送最新一致快照，包含真实运动轨迹和版本，不发送虚构插值；当前按事件边界发送快照，尚无增量事件流。
 
 事件分页中的 `detail` 仅在实际处理的事件有可验证的业务明细时出现：货物到达、释放、离场，车辆运动、取放货完成，以及充电完成和充电仓释放。明细包含实际货物、车辆、端口或预约版本；未标注的内部回调仍按原事件类型记录，不从快照推造事件。当前日志尚不包含全部内部事件载荷。
 

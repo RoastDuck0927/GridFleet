@@ -1,7 +1,4 @@
-"""Local application API for verified archived simulations.
-
-The archive endpoints are read-only; live run management is not yet provided.
-"""
+"""Local application API for real live and verified archived simulations."""
 from bisect import bisect_right
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import asdict
@@ -204,7 +201,7 @@ def create_app(archive_root):
                 previous=None
                 while True:
                     state=worker.snapshot()
-                    marker=(state['lastSeq'],state['engineStatus'],state['time'])
+                    marker=(state['lastSeq'],state['engineStatus'],state['time'],state['playback']['mode'],state['playback']['speed'])
                     if marker!=previous:
                         await socket.send_json({'schemaVersion':1,'runId':run_id,'seq':state['lastSeq'],
                             'simTime':state['time'],'type':'SNAPSHOT','payload':state})

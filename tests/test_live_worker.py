@@ -36,9 +36,12 @@ class WorkerTests(unittest.TestCase):
             (Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',)),ScenarioConfig(robot_count=2,seed=1))
         expected=run_headless(scenario,record_journal=True);expected_log=expected.pop('journal');expected.pop('wallSeconds')
         with tempfile.TemporaryDirectory() as directory:
-            for speed in (500,1000):
+            for speed in (500,1000,None):
                 worker=LiveWorker(scenario,directory);run_id=worker.ready.result(timeout=15)
-                worker.command('speed','setSpeed',speed=speed).result(timeout=15)
+                if speed is None:
+                    self.assertEqual(worker.command('mode','headless').result(timeout=15)['mode'],'HEADLESS')
+                    self.assertEqual(worker.snapshot()['playback']['mode'],'HEADLESS')
+                else:worker.command('speed','setSpeed',speed=speed).result(timeout=15)
                 worker.command('start','start').result(timeout=15)
                 worker.thread.join(timeout=30);self.assertFalse(worker.thread.is_alive())
                 report,journal=RunArchive(directory).load(run_id);report.pop('wallSeconds')

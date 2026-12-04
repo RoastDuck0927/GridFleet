@@ -34,12 +34,13 @@ class LiveExecution:
             else:engine.stall('initial orders are not terminal and no future event remains')
             self._finish()
 
-    def advance(self):
+    def advance(self,*,snapshot=True):
+        if type(snapshot) is not bool:raise ValueError('snapshot flag must be boolean')
         if self.engine.status!='RUNNING':raise ValueError('execution is not running')
         self._terminal_if_no_events()
         if self.engine.status=='RUNNING':
             self.engine.step();self._terminal_if_no_events()
-        return self.snapshot()
+        return self.snapshot() if snapshot else None
 
     def step(self):
         if self.engine.status!='PAUSED':raise ValueError('execution is not paused')
