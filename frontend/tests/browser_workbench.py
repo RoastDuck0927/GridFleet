@@ -105,6 +105,18 @@ with sync_playwright() as p:
     actual={tuple(element.get_attribute('points').split()) for element in page.locator('svg.map-2d polyline').all()};assert actual==expected,(actual,expected)
     page.get_by_role('button',name='三维',exact=True).click();page.wait_for_timeout(500);assert not errors,errors
     page.get_by_role('button',name='俯视').click();page.get_by_label('已提交路径').uncheck();assert page.locator('svg.map-2d polyline').count()==0
+    import math
+    reserved=None
+    for event in events:
+        at=min(report['status']['logical_seconds'],math.ceil(event['time']*100)/100)
+        candidate=page.request.get(base+f'/api/runs/{run_id}/replay',params={'time':at}).json()
+        if candidate['reservations']:reserved=(at,candidate);break
+    assert reserved;at,state=reserved;slider.fill(format(at,'.2f').rstrip('0').rstrip('.') if at else '0');page.get_by_label('货位预留').check()
+    page.wait_for_function('() => document.querySelectorAll("svg.map-2d .reservation-cell").length > 0')
+    rendered={(round(float(x.get_attribute('y'))-.1),round(float(x.get_attribute('x'))-.1)) for x in page.locator('svg.map-2d .reservation-cell').all()}
+    assert rendered=={tuple(x['cell']) for x in state['reservations']}
+    page.get_by_role('button',name='三维',exact=True).click();page.wait_for_timeout(500);assert not errors,errors
+    page.get_by_role('button',name='俯视').click();page.get_by_label('货位预留').uncheck();assert page.locator('svg.map-2d .reservation-cell').count()==0
     with page.expect_download() as download:page.get_by_role('link',name='XLSX').click()
     assert download.value.suggested_filename.endswith('.xlsx')
     archived=page.request.get(base+'/api/runs').json()['runs'];other=next(x for x in archived if x['run_id']!=run_id and x['status']=='COMPLETED')

@@ -6,6 +6,6 @@ export type Profile = {distance:number;acceleration:number;deceleration:number;p
 export type Trajectory = {initial:Cell;start_time:number;segments:{start:Cell;end:Cell;start_time:number;profile:Profile}[]};
 export type Robot = {state:string;position:Cell;remainingWh:number;trajectoryVersion?:number;trajectory?:Trajectory};
 export type Cargo = {cargo_id:string;state:string;cell:Cell|null;robot:string|null;inbound_port:string|null;outbound_port:string;release_time:number;reserved_cell:Cell|null};
-export type Snapshot = {runId?:string;scenarioHash?:string;engineStatus:string;time:number;nextEventTime?:number|null;lastSeq?:number;robots:Record<string,Robot>;cargo:Record<string,Cargo>;inboundPorts:Record<string,string|null>;outboundPorts:Record<string,string|null>;carriers:Record<string,string>;playback?:{mode:'REALTIME'|'HEADLESS';speed:number|null}};
+export type Snapshot = {runId?:string;scenarioHash?:string;engineStatus:string;time:number;nextEventTime?:number|null;lastSeq?:number;robots:Record<string,Robot>;cargo:Record<string,Cargo>;reservations?:{cell:Cell;cargo:string}[];inboundPorts:Record<string,string|null>;outboundPorts:Record<string,string|null>;carriers:Record<string,string>;playback?:{mode:'REALTIME'|'HEADLESS';speed:number|null}};
 export type Scenario = {scenarioHash:string;map:WarehouseMap;workload:Workload;config:Record<string,unknown>};
 export type Run = {run_id:string;status:string;duration:number;scenario_hash:string;created_utc:string};
