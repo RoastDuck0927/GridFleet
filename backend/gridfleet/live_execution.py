@@ -23,8 +23,8 @@ class LiveExecution:
     def start(self):self.engine.start()
     def pause(self):self.engine.pause()
     def resume(self):self.engine.resume()
-    def stop(self):
-        self.engine.stop();self._finish()
+    def stop(self,*,allow_created=False):
+        self.engine.stop(allow_created=allow_created);self._finish()
 
     def _terminal_if_no_events(self):
         engine=self.engine

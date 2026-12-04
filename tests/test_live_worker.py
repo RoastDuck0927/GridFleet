@@ -49,6 +49,16 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(report,json.loads(json.dumps(expected)))
                 self.assertEqual(journal['payload']['events'],json.loads(json.dumps(expected_log['payload']['events'])))
 
+    def test_terminal_archive_failure_is_reported_and_worker_exits(self):
+        from unittest.mock import patch
+        scenario=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
+        with tempfile.TemporaryDirectory() as directory,patch.object(RunArchive,'store',side_effect=ValueError('injected storage failure')):
+            worker=LiveWorker(scenario,directory);worker.ready.result(timeout=15)
+            worker.command('start','start').result(timeout=15)
+            worker.thread.join(timeout=15);self.assertFalse(worker.thread.is_alive())
+            with self.assertRaisesRegex(ValueError,'storage failure'):worker.snapshot()
+            with self.assertRaisesRegex(ValueError,'storage failure'):worker.command('next','start')
+
     def test_natural_completion_archives_without_commands(self):
         scenario=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
         with tempfile.TemporaryDirectory() as directory:

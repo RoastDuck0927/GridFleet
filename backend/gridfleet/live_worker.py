@@ -32,7 +32,7 @@ class LiveWorker:
     def command(self,command_id,action,*,speed=None):
         if not isinstance(command_id,str) or not command_id or len(command_id)>128:
             raise ValueError('valid commandId required')
-        if action not in ('start','pause','resume','stop','step','setSpeed','headless'):
+        if action not in ('start','pause','resume','stop','step','setSpeed','headless','_reset_stop'):
             raise ValueError('unknown command')
         if action=='setSpeed' and (isinstance(speed,bool) or not isinstance(speed,(int,float))
                                    or not isfinite(speed) or not .1<=speed<=1000):
@@ -83,6 +83,7 @@ class LiveWorker:
                     elif action=='pause':execution.pause()
                     elif action=='resume':execution.resume()
                     elif action=='stop':execution.stop()
+                    elif action=='_reset_stop':execution.stop(allow_created=True)
                     elif action=='step':execution.step()
                     elif action=='setSpeed':speed=float(new_speed);mode='REALTIME'
                     elif action=='headless':mode='HEADLESS'
@@ -93,7 +94,9 @@ class LiveWorker:
                     future.set_result({'actualState':engine.status,'seq':len(engine.processed)-1,
                                        'simTime':engine.time,'mode':mode,'speed':speed if mode=='REALTIME' else None})
                     if archived:self._close('run is terminal');return
-                except Exception as exc:future.set_exception(exc)
+                except Exception as exc:
+                    future.set_exception(exc)
+                    if engine.status in ('COMPLETED','STALLED','STOPPED','FAILED') and not archived:raise
             except Exception as exc:
                 with self.lock:self.failure=f'{type(exc).__name__}: {exc}'
                 self._close(self.failure);return

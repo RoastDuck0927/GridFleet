@@ -49,8 +49,9 @@ class EventEngine:
     def resume(self):
         if self.status!='PAUSED':raise ValueError('not paused')
         self.status='RUNNING'
-    def stop(self):
-        if self.status not in ('RUNNING','PAUSED'):raise ValueError('cannot stop')
+    def stop(self,*,allow_created=False):
+        if type(allow_created) is not bool or (self.status not in ('RUNNING','PAUSED') and not (allow_created and self.status=='CREATED')):
+            raise ValueError('cannot stop')
         self.status='STOPPED'
     def _discard_stale_heads(self):
         while self._queue:

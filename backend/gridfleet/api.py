@@ -1,6 +1,6 @@
 """Local application API for real live and verified archived simulations."""
 from bisect import bisect_right
-from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import asdict
 import asyncio
 import threading
@@ -17,7 +17,7 @@ from gridfleet.run_archive import RunArchive
 
 def create_app(archive_root):
     archive=RunArchive(Path(archive_root))
-    live_lock=threading.Lock();live={"worker":None}
+    live_lock=threading.Lock();live={"worker":None,"workers":{},"resets":{},"resetting":False}
     app=FastAPI(title='GridFleet',version='0.1.0')
     from gridfleet.input_api import LimitWorkbookRequest
     app.add_middleware(LimitWorkbookRequest)
@@ -89,11 +89,43 @@ def create_app(archive_root):
                 'workbookBase64':base64.b64encode(workbook_bytes(work)).decode('ascii')}
 
     def worker_for(run_id):
+        with live_lock:return live['workers'].get(run_id)
+
+    def request_reset(worker,run_id,command_id):
+        from gridfleet.live_worker import LiveWorker
+        if not isinstance(command_id,str) or not command_id or len(command_id)>128:raise ValueError('valid commandId required')
+        key=(run_id,command_id)
         with live_lock:
-            worker=live['worker']
-        if worker is None or not worker.ready.done() or worker.ready.exception() is not None:
-            return None
-        return worker if worker.ready.result()==run_id else None
+            if key in live['resets']:return live['resets'][key]
+            if live['worker'] is not worker or live['resetting']:raise ValueError('another run or reset is active')
+            with worker.lock:
+                if command_id in worker.responses:raise ValueError('commandId already used for another command')
+            future=Future();live['resets'][key]=future;live['resetting']=True
+        def execute():
+            try:
+                if worker.thread.is_alive():
+                    status=worker.snapshot()['engineStatus']
+                    if status not in ('COMPLETED','STALLED','STOPPED','FAILED'):
+                        internal='__reset__'+uuid4().hex
+                        try:worker.command(internal,'_reset_stop').result()
+                        except ValueError:
+                            if not worker.closed or worker.snapshot()['engineStatus'] not in ('COMPLETED','STALLED','STOPPED'):
+                                raise
+                    worker.thread.join()
+                if worker.failure:raise ValueError(worker.failure)
+                archive.load(run_id)
+                next_worker=LiveWorker(worker.scenario,archive_root)
+                with live_lock:live['worker']=next_worker
+                new_id=next_worker.ready.result()
+                with live_lock:
+                    live['workers'][new_id]=next_worker;live['resetting']=False
+                future.set_result({'actualState':'CREATED','newRunId':new_id,
+                                   'scenarioHash':worker.scenario.content_hash,'seq':-1,'simTime':0.0})
+            except Exception as exc:
+                with live_lock:live['resetting']=False
+                future.set_exception(exc if isinstance(exc,ValueError) else ValueError(f'reset failed: {type(exc).__name__}: {exc}'))
+        threading.Thread(target=execute,daemon=True,name='gridfleet-reset').start()
+        return future
 
     @app.post('/api/runs')
     def create_run(data:dict=Body(...)):
@@ -111,9 +143,10 @@ def create_app(archive_root):
         except (KeyError,TypeError,AttributeError) as exc:raise ValueError('invalid scenario input') from exc
         with live_lock:
             current=live['worker']
-            if current is not None and current.thread.is_alive():raise ValueError('another run is active')
+            if live['resetting'] or (current is not None and current.thread.is_alive()):raise ValueError('another run is active')
             worker=LiveWorker(scenario,archive_root);live['worker']=worker
         run_id=worker.ready.result()
+        with live_lock:live['workers'][run_id]=worker
         return {'schemaVersion':1,'runId':run_id,'scenarioHash':scenario.content_hash,'actualState':'CREATED'}
 
     @app.get('/api/live')
@@ -127,7 +160,17 @@ def create_app(archive_root):
     def command(run_id:str,data:dict=Body(...)):
         worker=worker_for(run_id)
         if worker is None:raise ValueError('active run not found')
-        future=worker.command(data.get('commandId'),data.get('command'),speed=data.get('speed'))
+        action=data.get('command');command_id=data.get('commandId')
+        if not isinstance(command_id,str) or not command_id or len(command_id)>128:raise ValueError('valid commandId required')
+        if action not in ('start','pause','resume','stop','step','setSpeed','headless','reset'):raise ValueError('unknown command')
+        if action=='reset':
+            if data.get('speed') is not None:raise ValueError('speed is only valid for setSpeed')
+            future=request_reset(worker,run_id,command_id)
+        else:
+            with live_lock:
+                if (run_id,command_id) in live['resets']:raise ValueError('commandId already used for reset')
+                if live['resetting'] and live['worker'] is worker:raise ValueError('reset is in progress')
+                future=worker.command(command_id,action,speed=data.get('speed'))
         try:result=future.result(timeout=.1)
         except FutureTimeout:return {'schemaVersion':1,'commandId':data['commandId'],'state':'PENDING'}
         return {'schemaVersion':1,'commandId':data['commandId'],'state':'ACKNOWLEDGED',**result}
@@ -136,9 +179,11 @@ def create_app(archive_root):
     def command_status(run_id:str,command_id:str):
         worker=worker_for(run_id)
         if worker is None:raise ValueError('active run not found')
-        with worker.lock:entry=worker.responses.get(command_id)
-        if entry is None:raise ValueError('command not found')
-        future=entry[1]
+        with live_lock:future=live['resets'].get((run_id,command_id))
+        if future is None:
+            with worker.lock:entry=worker.responses.get(command_id)
+            if entry is None:raise ValueError('command not found')
+            future=entry[1]
         if not future.done():return {'schemaVersion':1,'commandId':command_id,'state':'PENDING'}
         return {'schemaVersion':1,'commandId':command_id,'state':'ACKNOWLEDGED',**future.result()}
 
