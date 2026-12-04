@@ -51,3 +51,27 @@ class IncrementalChargerTests(unittest.TestCase):
                     tuple(world.inventory_timeline.intervals)))
                 self.assertIsNone(fleet._batch_outbound_dynamic_planners)
             self.assertEqual(outcomes[0],outcomes[1],(robots,seed))
+
+    def test_inbound_preflight_cache_matches_uncached_real_runs(self):
+        class Fresh(FleetMixedConcurrentDispatcher):
+            def _charger_route(self,robot,start,at,blocked,**kwargs):
+                anchor=getattr(self,"_batch_outbound_anchor_paths",None);dynamic=getattr(self,"_batch_outbound_dynamic_planners",None)
+                self._batch_outbound_anchor_paths=None;self._batch_outbound_dynamic_planners=None
+                try:return super()._charger_route(robot,start,at,blocked)
+                finally:self._batch_outbound_anchor_paths=anchor;self._batch_outbound_dynamic_planners=dynamic
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',0,'out2'),Outbound('k',0,'out1'),Outbound('l',0,'out2'),
+             Outbound('a',90,'out1'),Outbound('b',90,'out2')),('i','j','k','l'))
+        for robots,seed in ((4,1),(6,3),(8,6)):
+            outcomes=[]
+            for cls in (Fresh,FleetMixedConcurrentDispatcher):
+                world=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=robots,seed=seed)))
+                fleet=cls(world);status=fleet.run();world.flow.validate()
+                outcomes.append((status,fleet.assignments,fleet.inbound_assignments,fleet.crossdock_assignments,
+                    fleet.repositions,fleet.paths,tuple((e.time,e.kind,e.entity,e.version) for e in fleet.runner.engine.processed),
+                    tuple((r,m.battery.remaining_wh) for r,m in sorted(world.clock.meters.items())),
+                    tuple(world.inventory_timeline.intervals)))
+                self.assertIsNone(fleet._batch_outbound_anchor_paths)
+                self.assertIsNone(fleet._batch_outbound_dynamic_planners)
+                self.assertIsNone(fleet._batch_outbound_occupied)
+            self.assertEqual(outcomes[0],outcomes[1],(robots,seed))

@@ -293,8 +293,11 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
             finish=proposal.trajectory.end_time+c.drop_time+(flow.processing_time if direct else 0)
             for other in self.robots:
                 if other==robot or other in self.runner.members or other in self.claims or other in flow.inbound_claims or other in flow.carriers or other in flow.busy_robots:continue
-                start=self._position_cell(other,at);blocked=self._other_occupied(other,at)|occupied;blocked.discard(start)
-                safe=self._charger_route(other,start,finish,blocked)
+                start=self._position_cell(other,at);anchor=self._other_occupied(other,at);anchor.discard(start)
+                blocked=anchor|occupied;blocked.discard(start)
+                if getattr(self,"_batch_outbound_anchor_paths",None) is not None:
+                    safe=self._charger_route(other,start,finish,blocked,anchor_blocked=anchor)
+                else:safe=self._charger_route(other,start,finish,blocked)
                 if safe is None:return None
                 required=max(self.floors[other],c.energy_reserve*c.battery_capacity_wh+safe[0]+queue_wh)
                 if self.clock.meters[other].battery.remaining_wh<required+energy_for(c.idle_power,finish-at):return None
@@ -511,7 +514,11 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
         total=sum(row.count("S") for row in flow.map.grid)
         busy_outbound=self._unavailable_outbound_ports(flow)
         from collections import OrderedDict
+        # Candidate preflight is synchronous and does not mutate reservations.
+        # Reuse the proven outbound anchor/incremental cache for inbound
+        # candidates, retaining each candidate's full envelope and energy checks.
         self._batch_inbound_charger_routes={};self._batch_outbound_coverage=OrderedDict()
+        self._batch_outbound_anchor_paths={};self._batch_outbound_occupied={};self._batch_outbound_dynamic_planners=OrderedDict()
         try:
             with flow.allocation_batch(self._preflight_allocations),self.tx.preflight_path_batch():
                 for cargo in heads:
@@ -526,6 +533,7 @@ class FleetMixedConcurrentDispatcher(FleetInitialConcurrentDispatcher):
                             edges.append(FeasibleEdge(robot,cargo.cargo_id,offer[0].trajectory.end_time-at+c.drop_time))
         finally:
             self._batch_inbound_charger_routes=None;self._batch_outbound_coverage=None
+            self._batch_outbound_anchor_paths=None;self._batch_outbound_occupied=None;self._batch_outbound_dynamic_planners=None
         return tuple(tasks),tuple(edges),offers
 
     def _commit_additional_offer(self,world,at,runner,robot,cid,offer):
