@@ -71,6 +71,11 @@ with sync_playwright() as p:
     assert response.ok,response.text();report=response.json();assert report['status']['status']=='COMPLETED'
     assert report['status']['cargo']['planned_outbound']==2 and report['status']['cargo']['completed_outbound']==2
     page.get_by_role('link',name='XLSX').wait_for(timeout=20000)
+    panel=page.locator('.report-panel');panel.get_by_text('运行统计').wait_for();cards=panel.locator('.report-metrics > div')
+    assert cards.nth(0).locator('strong').inner_text()==f"{report['status']['cargo']['outbound_completion_rate']*100:.1f}%"
+    assert cards.nth(0).locator('small').last.inner_text()=='2 / 2'
+    panel.get_by_text('车辆资源明细').click();assert panel.locator('tbody tr').count()==len(report['robots'])
+    assert panel.locator('tbody tr').first.locator('td').nth(1).inner_text()==f"{report['robots'][0]['consumed_wh']:.1f}"
     page.get_by_role('button',name='重置',exact=True).click();page.get_by_text('已保留旧运行并创建新运行。').wait_for(timeout=30000)
     newer=page.request.get(base+'/api/live').json()['run'];assert newer['runId']!=run_id and newer['engineStatus']=='CREATED'
     page.get_by_role('button',name='开始',exact=True).click()
