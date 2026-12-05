@@ -4,11 +4,11 @@ import {Component,useEffect, useLayoutEffect, useMemo, useRef} from 'react';
 import * as THREE from 'three';
 import type {OrbitControls as OrbitControlsImpl} from 'three-stdlib';
 import {trajectoryPosition} from './motion.mjs';
-import type {Cargo,Cell,Robot,Snapshot,WarehouseMap} from './types';
+import type {Cargo,Cell,Heatmap,Robot,Snapshot,WarehouseMap} from './types';
 
 export type Selection={kind:'robot'|'cargo';id:string};
 export type ClockAnchor={snapshot:Snapshot;receivedAt:number};
-type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;showPaths:boolean;showReservations:boolean;showTraffic:boolean;trafficOffset:number;selected:Selection|null;follow:boolean;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
+type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;showPaths:boolean;showReservations:boolean;showTraffic:boolean;trafficOffset:number;heatmap:Heatmap|null;selected:Selection|null;follow:boolean;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
 const tileColors:Record<string,string>={A:'#274555',S:'#385562',I:'#347f91',O:'#b67a50',C:'#a68648',X:'#172938'};
 
 class SceneBoundary extends Component<{children:React.ReactNode;fallback:React.ReactNode},{failed:boolean}> {
@@ -107,7 +107,7 @@ function FixedCargo({cargo,map,onSelect}:{cargo:Cargo;map:WarehouseMap;onSelect:
   const size=map.cellSizeMeters;const [x,z]=worldPosition([(cell[0]+.5)*size,(cell[1]+.5)*size],map);
   return <group position={[x,0,z]}><Pallet id={cargo.cargo_id} carried={false} onSelect={onSelect}/></group>;
 }
-export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,showPaths,showReservations,showTraffic,trafficOffset,selected,follow,onSelect,lang}:Props) {
+export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,showPaths,showReservations,showTraffic,trafficOffset,heatmap,selected,follow,onSelect,lang}:Props) {
   const fixed=useMemo(()=>Object.values(snapshot?.cargo||{}).filter(c=>['STORED','AT_INBOUND','AT_OUTBOUND'].includes(c.state)),[snapshot]);
   const extent=Math.max(map.rows,map.cols)*map.cellSizeMeters;
   const fallback=<div className="empty-scene">{lang==='zh'?'当前浏览器不支持三维，请切换俯视图。':'3D is unavailable in this browser; switch to top view.'}</div>;
@@ -119,6 +119,7 @@ export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,sh
       <Html style={{pointerEvents:'none'}} center position={[0,.35,0]} distanceFactor={10}><span className="scene-label facility-label">{f.id}</span></Html>
     </group>})}
     {showCargo&&fixed.map(c=><FixedCargo key={c.cargo_id} cargo={c} map={map} onSelect={()=>onSelect({kind:'cargo',id:c.cargo_id})}/>)}
+    {heatmap?.maxSeconds&&heatmap.cells.map(item=>{const size=map.cellSizeMeters;const [x,z]=worldPosition([(item.cell[0]+.5)*size,(item.cell[1]+.5)*size],map);return <mesh key={`${item.cell[0]}:${item.cell[1]}`} position={[x,.015,z]} rotation={[-Math.PI/2,0,0]}><planeGeometry args={[size*.92,size*.92]}/><meshBasicMaterial color="#f18648" transparent opacity={.1+.75*item.seconds/heatmap.maxSeconds!} depthWrite={false}/></mesh>})}
     {showReservations&&snapshot?.reservations?.map(item=>{const size=map.cellSizeMeters;const [x,z]=worldPosition([(item.cell[0]+.5)*size,(item.cell[1]+.5)*size],map);return <mesh key={`${item.cell[0]}:${item.cell[1]}`} position={[x,.025,z]} rotation={[-Math.PI/2,0,0]}><planeGeometry args={[size*.8,size*.8]}/><meshBasicMaterial color="#f1d36d" transparent opacity={.45} depthWrite={false}/></mesh>})}
     {showTraffic&&snapshot?.trafficReservations?.filter(item=>item.start<=snapshot.time+trafficOffset&&(item.end===null||snapshot.time+trafficOffset<item.end)).map((item,index)=>{const size=map.cellSizeMeters;const [x,z]=worldPosition([(item.cell[0]+.5)*size,(item.cell[1]+.5)*size],map);return <mesh key={`${item.robot}:${item.cell[0]}:${item.cell[1]}:${index}`} position={[x,.045,z]} rotation={[-Math.PI/2,0,0]}><planeGeometry args={[size*.62,size*.62]}/><meshBasicMaterial color="#b596e8" transparent opacity={.5} depthWrite={false}/></mesh>})}
     {showPaths&&Object.entries(snapshot?.robots||{}).map(([id,robot])=>{const path=robot.trajectory;if(!path?.segments.length)return null;

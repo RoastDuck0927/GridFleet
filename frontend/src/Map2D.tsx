@@ -1,9 +1,9 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {trajectoryPosition} from './motion.mjs';
 import {displayTime,type ClockAnchor,type Selection} from './Scene';
-import type {Cargo,Cell,Snapshot,WarehouseMap} from './types';
+import type {Cargo,Cell,Heatmap,Snapshot,WarehouseMap} from './types';
 
-type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;showCargo:boolean;showRobots:boolean;showPaths:boolean;showReservations:boolean;showTraffic:boolean;trafficOffset:number;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
+type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;showCargo:boolean;showRobots:boolean;showPaths:boolean;showReservations:boolean;showTraffic:boolean;trafficOffset:number;heatmap:Heatmap|null;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
 const colors:Record<string,string>={A:'#274555',S:'#385562',I:'#347f91',O:'#b67a50',C:'#a68648',X:'#172938'};
 function cargoCell(cargo:Cargo,map:WarehouseMap):Cell|null {
  if(cargo.cell)return cargo.cell;
@@ -13,7 +13,7 @@ function cargoCell(cargo:Cargo,map:WarehouseMap):Cell|null {
  }
  return null;
 }
-export function Map2D({map,snapshot,anchor,showCargo,showRobots,showPaths,showReservations,showTraffic,trafficOffset,onSelect,lang}:Props){
+export function Map2D({map,snapshot,anchor,showCargo,showRobots,showPaths,showReservations,showTraffic,trafficOffset,heatmap,onSelect,lang}:Props){
  const nodes=useRef(new Map<string,SVGGElement>());const scale=map.cellSizeMeters;
  const svg=useRef<SVGSVGElement>(null);const drag=useRef<{x:number;y:number;box:[number,number,number,number];moved:boolean}|null>(null);
  const [viewBox,setViewBox]=useState<[number,number,number,number]>([-.45,-.45,map.cols+.9,map.rows+.9]);
@@ -48,6 +48,7 @@ export function Map2D({map,snapshot,anchor,showCargo,showRobots,showPaths,showRe
   {map.grid.flatMap((row,r)=>[...row].map((kind,c)=><rect key={`${r}:${c}`} x={c+.02} y={r+.02} width=".96" height=".96" fill={colors[kind]||colors.A}/>))}
   {map.facilities.map(f=><g key={f.id}><rect x={f.col+.15} y={f.row+.15} width=".7" height=".7" rx=".08" fill={f.type==='INBOUND'?'#57b4c9':f.type==='OUTBOUND'?'#e2a072':'#e2bc6c'}/><text x={f.col+.5} y={f.row+.57} textAnchor="middle" className="map-label facility-text">{f.id}</text></g>)}
   {showCargo&&fixed.map(c=>{const cell=cargoCell(c,map);if(!cell)return null;return <g key={c.cargo_id} transform={`translate(${cell[1]+.5} ${cell[0]+.5})`} role="button" tabIndex={0} aria-label={`${lang==='zh'?'货物':'Cargo'} ${c.cargo_id}`} onClick={event=>{event.stopPropagation();onSelect({kind:'cargo',id:c.cargo_id})}} onKeyDown={event=>keySelect(event,{kind:'cargo',id:c.cargo_id})}><rect x="-.39" y="-.39" width=".78" height=".78" rx=".06" fill="#d8a35f" stroke="#ffe6b0" strokeWidth=".04"/><text y=".06" textAnchor="middle" className="map-label cargo-text">{c.cargo_id}</text></g>})}
+  {heatmap?.maxSeconds&&heatmap.cells.map(item=><rect key={`${item.cell[0]}:${item.cell[1]}`} className="heat-cell" x={item.cell[1]+.04} y={item.cell[0]+.04} width=".92" height=".92" fill="#f18648" fillOpacity={.1+.75*item.seconds/heatmap.maxSeconds!} pointerEvents="none"><title>{item.seconds.toFixed(2)} s</title></rect>)}
   {showReservations&&snapshot?.reservations?.map(item=><rect key={`${item.cell[0]}:${item.cell[1]}`} className="reservation-cell" x={item.cell[1]+.1} y={item.cell[0]+.1} width=".8" height=".8" fill="none" stroke="#f1d36d" strokeWidth=".08" strokeDasharray=".12 .08" pointerEvents="none"><title>{item.cargo}</title></rect>)}
   {showTraffic&&snapshot?.trafficReservations?.filter(item=>item.start<=snapshot.time+trafficOffset&&(item.end===null||snapshot.time+trafficOffset<item.end)).map((item,index)=><rect key={`${item.robot}:${item.cell[0]}:${item.cell[1]}:${index}`} className="traffic-cell" x={item.cell[1]+.19} y={item.cell[0]+.19} width=".62" height=".62" fill="#b596e8" fillOpacity=".5" stroke="#ddc9ff" strokeWidth=".06" pointerEvents="none"><title>{item.robot}</title></rect>)}
   {showPaths&&Object.entries(snapshot?.robots||{}).map(([id,robot])=>{const path=robot.trajectory;if(!path?.segments.length)return null;const points=[path.initial,...path.segments.map(segment=>segment.end)].map(position=>`${position[1]/scale},${position[0]/scale}`).join(' ');return <polyline key={id} points={points} fill="none" stroke="#75e4cd" strokeWidth=".08" opacity=".8" pointerEvents="none"/>})}

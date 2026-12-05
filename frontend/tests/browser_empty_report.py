@@ -16,5 +16,5 @@ with sync_playwright() as p:
  assert response.ok and response.json()['status']['cargo']['planned_outbound']==0
  page.goto(base,wait_until='networkidle');page.get_by_role('button',name=run[:8]).click();panel=page.locator('.report-panel');panel.get_by_text('运行统计').wait_for(timeout=15000)
  cards=panel.locator('.report-metrics > div');assert cards.nth(0).locator('strong').inner_text()=='—';assert cards.nth(0).locator('small').last.inner_text()=='0 / 0'
- assert cards.nth(2).locator('strong').inner_text().startswith('— / —');assert not errors,errors
+ assert cards.nth(2).locator('strong').inner_text().startswith('— / —');panel.get_by_text('没有出库计划').wait_for();assert not errors,errors
  print('real empty run: zero denominator and no samples displayed as unavailable; errors',errors);b.close()

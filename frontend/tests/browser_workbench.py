@@ -74,6 +74,9 @@ with sync_playwright() as p:
     panel=page.locator('.report-panel');panel.get_by_text('运行统计').wait_for();cards=panel.locator('.report-metrics > div')
     assert cards.nth(0).locator('strong').inner_text()==f"{report['status']['cargo']['outbound_completion_rate']*100:.1f}%"
     assert cards.nth(0).locator('small').last.inner_text()=='2 / 2'
+    bars=panel.get_by_label('实际出库状态分布').locator('rect');cargo_report=report['status']['cargo']
+    for i,key in enumerate(('completed_outbound','failed_outbound','unfinished_outbound')):
+        assert abs(float(bars.nth(i).get_attribute('width'))-100*cargo_report[key]/cargo_report['planned_outbound'])<1e-9
     panel.get_by_text('车辆资源明细').click();assert panel.locator('tbody tr').count()==len(report['robots'])
     assert panel.locator('tbody tr').first.locator('td').nth(1).inner_text()==f"{report['robots'][0]['consumed_wh']:.1f}"
     page.get_by_role('button',name='重置',exact=True).click();page.get_by_text('已保留旧运行并创建新运行。').wait_for(timeout=30000)
@@ -130,6 +133,12 @@ with sync_playwright() as p:
     assert rendered_traffic==expected_traffic,(rendered_traffic,expected_traffic)
     page.get_by_role('button',name='三维',exact=True).click();page.wait_for_timeout(500);assert not errors,errors
     page.get_by_role('button',name='俯视').click();page.get_by_label('时空预约').uncheck();assert page.locator('svg.map-2d .traffic-cell').count()==0
+    recorded=page.request.get(base+f'/api/runs/{run_id}/heatmap').json();assert recorded['metric']=='robot_center_seconds' and recorded['cells']
+    page.get_by_label('停留热力').check();page.wait_for_function('n => document.querySelectorAll("svg.map-2d .heat-cell").length === n',arg=len(recorded['cells']))
+    rendered_heat={(round(float(x.get_attribute('y'))-.04),round(float(x.get_attribute('x'))-.04)) for x in page.locator('svg.map-2d .heat-cell').all()}
+    assert rendered_heat=={tuple(x['cell']) for x in recorded['cells']}
+    page.get_by_role('button',name='三维',exact=True).click();page.wait_for_timeout(500);assert not errors,errors
+    page.get_by_role('button',name='俯视').click();page.get_by_label('停留热力').uncheck();assert page.locator('svg.map-2d .heat-cell').count()==0
     with page.expect_download() as download:page.get_by_role('link',name='XLSX').click()
     assert download.value.suggested_filename.endswith('.xlsx')
     archived=page.request.get(base+'/api/runs').json()['runs'];other=next(x for x in archived if x['run_id']!=run_id and x['status']=='COMPLETED')

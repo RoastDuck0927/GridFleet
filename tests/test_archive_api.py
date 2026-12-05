@@ -27,6 +27,9 @@ class ArchiveApiTests(unittest.TestCase):
                 at=reference.duration/2
                 self.assertEqual(client.get(f'/api/runs/{run_id}/replay',params={'time':at}).json(),
                     __import__('json').loads(__import__('json').dumps(reference.seek(at))))
+                heat=client.get(f'/api/runs/{run_id}/heatmap');self.assertEqual(heat.status_code,200,heat.text)
+                self.assertEqual(heat.json()['metric'],'robot_center_seconds')
+                self.assertAlmostEqual(heat.json()['robotSeconds'],2*reference.duration,places=7)
                 events=[];after=-1
                 while True:
                     page=client.get(f'/api/runs/{run_id}/events',params={'after':after,'limit':3}).json()

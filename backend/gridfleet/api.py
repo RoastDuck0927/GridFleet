@@ -241,6 +241,12 @@ def create_app(archive_root):
         _,envelope=archive.load(run_id)
         return open_journal(envelope).seek(time)
 
+    @app.get('/api/runs/{run_id}/heatmap')
+    def heatmap(run_id:str):
+        from gridfleet.heatmap import robot_center_heatmap
+        _,envelope=archive.load(run_id)
+        return robot_center_heatmap(open_journal(envelope))
+
     @app.get('/api/runs/{run_id}/events')
     def events(run_id:str,after:int=Query(default=-1,ge=-1),limit:int=Query(default=100,ge=1,le=1000),
                search:str=Query(default='',max_length=128)):
