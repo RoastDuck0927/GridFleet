@@ -134,3 +134,21 @@ class PreflightPathCacheTests(unittest.TestCase):
                 actual=[tx._preflight_path(MAP,start,goal,extra_blocked=blocked,**options) for blocked in cases]
                 self.assertLess(reused.call_count,fresh_count);self.assertLessEqual(len(tx._preflight_planners),64)
             self.assertEqual(actual,expected)
+
+    def test_cross_batch_reuse_requires_complete_key_and_clears_on_error(self):
+        world=initialize(Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1,seed=1)))
+        tx=WorldTransactions(world.clock);base=dict(loaded=True,inventory={(1,2)},allowed=frozenset(),handling=(1,2),extra_blocked=set())
+        with patch('gridfleet.dstar.for_task',wraps=for_task) as calls:
+            with tx.preflight_path_batch():first=tx._preflight_path(MAP,(1,2),(2,6),**base)
+            self.assertEqual(calls.call_count,1)
+            with tx.preflight_path_batch():self.assertEqual(tx._preflight_path(MAP,(1,2),(2,6),**base),first)
+            self.assertEqual(calls.call_count,1)
+            changed=dict(base,inventory={(1,2),(2,3)})
+            with tx.preflight_path_batch():tx._preflight_path(MAP,(1,2),(2,6),**changed)
+            self.assertEqual(calls.call_count,2)
+            with self.assertRaisesRegex(RuntimeError,'injected'):
+                with tx.preflight_path_batch():raise RuntimeError('injected')
+            self.assertFalse(tx._preflight_reuse)
+            with tx.preflight_path_batch():self.assertEqual(tx._preflight_path(MAP,(1,2),(2,6),**base),first)
+            self.assertEqual(calls.call_count,3)
+            self.assertLessEqual(len(tx._preflight_reuse),512)

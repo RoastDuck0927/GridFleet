@@ -14,17 +14,21 @@ class WorldTransactions:
         self.clock=clock
         self._outbound_offers={};self._inbound_offers={}
         self._preflight_path_cache=None;self._preflight_planners=None
+        from gridfleet.charger_cache import ChargerPathCache
+        self._preflight_reuse=ChargerPathCache(group_size=7)
 
     def preflight_path_batch(self):
-        """Bound exact spatial-path reuse to a synchronous read-only batch."""
+        """Reuse fully keyed immutable spatial paths; planners stay batch-local."""
         from contextlib import contextmanager
-        from gridfleet.charger_cache import ChargerPathCache
         from collections import OrderedDict
         @contextmanager
         def batch():
             if self._preflight_path_cache is not None:raise ValueError("nested path preflight batch")
-            self._preflight_path_cache=ChargerPathCache(group_size=7);self._preflight_planners=OrderedDict()
+            self._preflight_path_cache=self._preflight_reuse;self._preflight_planners=OrderedDict()
             try:yield
+            except BaseException:
+                self._preflight_reuse.clear()
+                raise
             finally:self._preflight_path_cache=None;self._preflight_planners=None
         return batch()
 
