@@ -23,23 +23,24 @@ class PreflightPathCacheTests(unittest.TestCase):
                 self.assertEqual(tx._preflight_path(MAP,(2,0),(2,6),**base),first)
                 self.assertEqual(calls.call_count,1)
                 changed=dict(base,extra_blocked={(2,3)})
-                tx._preflight_path(MAP,(2,0),(2,6),**changed)
-                self.assertEqual(calls.call_count,2)
+                rerouted=tx._preflight_path(MAP,(2,0),(2,6),**changed)
+                self.assertNotEqual(rerouted,first);self.assertNotIn((2,3),rerouted)
+                self.assertEqual(calls.call_count,1)
                 changed=dict(base,inventory={(1,2)})
                 tx._preflight_path(MAP,(2,0),(2,6),**changed)
-                self.assertEqual(calls.call_count,3)
+                self.assertEqual(calls.call_count,2)
                 mutable=replace(MAP,grid=list(MAP.grid))
                 tx._preflight_path(mutable,(2,0),(2,6),**base)
                 tx._preflight_path(mutable,(2,0),(2,6),**base)
-                self.assertEqual(calls.call_count,5)
+                self.assertEqual(calls.call_count,4)
                 with self.assertRaisesRegex(ValueError,"nested"):
                     with tx.preflight_path_batch():pass
-            self.assertIsNone(tx._preflight_path_cache)
+            self.assertIsNone(tx._preflight_path_cache);self.assertIsNone(tx._preflight_planners)
             with self.assertRaisesRegex(RuntimeError,"injected"):
                 with tx.preflight_path_batch():raise RuntimeError("injected")
-            self.assertIsNone(tx._preflight_path_cache)
+            self.assertIsNone(tx._preflight_path_cache);self.assertIsNone(tx._preflight_planners)
             tx._preflight_path(MAP,(2,0),(2,6),**base)
-            self.assertEqual(calls.call_count,6)
+            self.assertEqual(calls.call_count,5)
 
     def test_load_endpoint_and_pickup_exception_have_distinct_keys(self):
         world=initialize(Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1,seed=1)))
@@ -116,3 +117,20 @@ class PreflightPathCacheTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'invalid cell'):
                 tx._preflight_path(MAP,(2,0),(2,6),loaded=False,inventory=set(),allowed=frozenset(),extra_blocked=iter([(-1,-1)]))
         self.assertEqual(actual,expected)
+
+    def test_incremental_obstacle_changes_match_fresh_dstar(self):
+        import random
+        world=initialize(Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1,seed=1)))
+        tx=WorldTransactions(world.clock);rng=random.Random(917)
+        cells=[(r,c) for r,row in enumerate(MAP.grid) for c,k in enumerate(row) if k in 'SA']
+        for loaded in (False,True):
+            start,goal=(2,0),(2,6);inventory={(1,2),(3,2)} if loaded else set()
+            cases=[set(rng.sample(cells,5)) for _ in range(120)]
+            options=dict(loaded=loaded,inventory=inventory,allowed=frozenset(),handling=start if loaded else None)
+            with patch('gridfleet.dstar.for_task',wraps=for_task) as fresh:
+                expected=[tx._preflight_path(MAP,start,goal,extra_blocked=blocked,**options) for blocked in cases]
+                fresh_count=fresh.call_count
+            with patch('gridfleet.dstar.for_task',wraps=for_task) as reused,tx.preflight_path_batch():
+                actual=[tx._preflight_path(MAP,start,goal,extra_blocked=blocked,**options) for blocked in cases]
+                self.assertLess(reused.call_count,fresh_count);self.assertLessEqual(len(tx._preflight_planners),64)
+            self.assertEqual(actual,expected)

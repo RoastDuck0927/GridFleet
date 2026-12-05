@@ -13,18 +13,19 @@ class WorldTransactions:
             raise ValueError('world transactions require a synchronized inventory timeline')
         self.clock=clock
         self._outbound_offers={};self._inbound_offers={}
-        self._preflight_path_cache=None
+        self._preflight_path_cache=None;self._preflight_planners=None
 
     def preflight_path_batch(self):
         """Bound exact spatial-path reuse to a synchronous read-only batch."""
         from contextlib import contextmanager
         from gridfleet.charger_cache import ChargerPathCache
+        from collections import OrderedDict
         @contextmanager
         def batch():
             if self._preflight_path_cache is not None:raise ValueError("nested path preflight batch")
-            self._preflight_path_cache=ChargerPathCache(group_size=7)
+            self._preflight_path_cache=ChargerPathCache(group_size=7);self._preflight_planners=OrderedDict()
             try:yield
-            finally:self._preflight_path_cache=None
+            finally:self._preflight_path_cache=None;self._preflight_planners=None
         return batch()
 
     def _preflight_path(self,warehouse,start,goal,*,loaded,inventory,allowed,extra_blocked,handling=None):
@@ -49,9 +50,20 @@ class WorldTransactions:
                     cache[key]=old_path
                     if len(cache)>512:cache.popitem(last=False)
                     return old_path
-        planner=for_task(warehouse,start,goal,loaded=loaded,inventory=inventory,
-                         allowed_facilities=allowed,handling_cargo_cell=handling)
-        planner.update_blocked(add=extra_blocked);path=planner.path()
+        planners=self._preflight_planners if key is not None else None
+        prefix=key[:7] if key is not None else None
+        if planners is not None and prefix in planners and planners[prefix][3]<32:
+            planner,static,previous,updates=planners[prefix]
+            planner.update_blocked(add=key[7]-previous,remove=(previous-key[7])-static)
+            planners[prefix]=(planner,static,key[7],updates+1);planners.move_to_end(prefix)
+        else:
+            planner=for_task(warehouse,start,goal,loaded=loaded,inventory=inventory,
+                             allowed_facilities=allowed,handling_cargo_cell=handling)
+            static=frozenset(planner.blocked);planner.update_blocked(add=extra_blocked)
+            if planners is not None:
+                planners[prefix]=(planner,static,key[7],0);planners.move_to_end(prefix)
+                if len(planners)>64:planners.popitem(last=False)
+        path=planner.path()
         if key is not None:
             cache[key]=path
             if len(cache)>512:cache.popitem(last=False)
