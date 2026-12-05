@@ -44,9 +44,9 @@ with sync_playwright() as p:
     config=page.request.get(base+f'/api/runs/{run_id}/scenario').json()['config'];assert config['assignment']=='nearest' and config['max_speed']==1.5
     page.screenshot(path=str(screens/'gridfleet-workbench-created.png'),full_page=True)
     for selector,expected in (('.robot-label','车辆'),('.cargo-label','货物')):
-        item=page.locator(selector).first;box=item.bounding_box();assert box
+        item=page.locator(selector).first;item.scroll_into_view_if_needed();box=item.bounding_box();assert box
         page.mouse.click(box['x']+box['width']/2,box['y']+box['height']/2)
-        page.get_by_text(expected,exact=True).last.wait_for(timeout=5000)
+        page.locator('.detail-content .object-type').filter(has_text=expected).wait_for(timeout=5000)
         assert page.locator('.detail-content h3').is_visible()
         if expected=='车辆':
             selected_id=page.locator('.detail-content h3').inner_text().replace('R-','')
@@ -55,6 +55,8 @@ with sync_playwright() as p:
             scene=page.locator('.scene-wrap').bounding_box();current=selected_label.bounding_box();assert scene and current
             assert abs(current['x']+current['width']/2-(scene['x']+scene['width']/2))<scene['width']*.12
             page.get_by_label('跟踪车辆').uncheck()
+    page.locator('.robot-label').first.focus();page.keyboard.press('Enter');page.locator('.detail-content .object-type').filter(has_text='车辆').wait_for()
+    page.locator('.cargo-label').first.focus();page.keyboard.press('Space');page.locator('.detail-content .object-type').filter(has_text='货物').wait_for()
     page.get_by_role('button',name='开始',exact=True).click()
     page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='暂停')?.disabled",timeout=15000)
     page.get_by_role('button',name='暂停',exact=True).click()

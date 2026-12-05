@@ -17,6 +17,8 @@ from gridfleet.run_archive import RunArchive
 
 def create_app(archive_root):
     archive=RunArchive(Path(archive_root))
+    from gridfleet.scenario_store import ScenarioStore
+    scenarios=ScenarioStore(Path(archive_root))
     live_lock=threading.Lock();live={"worker":None,"workers":{},"resets":{},"resetting":False}
     app=FastAPI(title='GridFleet',version='0.1.0')
     from gridfleet.input_api import LimitWorkbookRequest
@@ -127,20 +129,29 @@ def create_app(archive_root):
         threading.Thread(target=execute,daemon=True,name='gridfleet-reset').start()
         return future
 
+    @app.get('/api/scenarios')
+    def list_scenarios():
+        return {'schemaVersion':1,'scenarios':scenarios.list()}
+
+    @app.post('/api/scenarios')
+    def save_scenario(data:dict=Body(...)):
+        from gridfleet.scenario_input import parse_scenario,scenario_data
+        try:name=data['name'];scenario=parse_scenario(data['scenario'])
+        except (KeyError,TypeError) as exc:raise ValueError('invalid scenario input') from exc
+        return {'schemaVersion':1,**scenarios.save(name,scenario_data(scenario))}
+
+    @app.get('/api/scenarios/{scenario_id}')
+    def get_scenario(scenario_id:str):
+        from gridfleet.scenario_input import parse_scenario
+        result=scenarios.load(scenario_id);scenario=parse_scenario(result['scenario'])
+        if scenario.content_hash!=result['scenario']['scenarioHash']:raise ValueError('scenario hash mismatch')
+        return {'schemaVersion':1,**result}
+
     @app.post('/api/runs')
     def create_run(data:dict=Body(...)):
-        from gridfleet.config import ScenarioConfig
         from gridfleet.live_worker import LiveWorker
-        from gridfleet.map import WarehouseMap
-        from gridfleet.scenario import Scenario
-        from gridfleet.workload import Inbound,Outbound,Workload
-        try:
-            raw=data['workload'];config=dict(data.get('config',{}))
-            if 'inbound_queue_capacities' in config:
-                config['inbound_queue_capacities']=tuple(tuple(x) for x in config['inbound_queue_capacities'])
-            work=Workload(tuple(Inbound(**x) for x in raw['inbound']),tuple(Outbound(**x) for x in raw['outbound']),tuple(raw['initial']))
-            scenario=Scenario.create(WarehouseMap.from_dict(data['map']),work,ScenarioConfig(**config))
-        except (KeyError,TypeError,AttributeError) as exc:raise ValueError('invalid scenario input') from exc
+        from gridfleet.scenario_input import parse_scenario
+        scenario=parse_scenario(data)
         with live_lock:
             current=live['worker']
             if live['resetting'] or (current is not None and current.thread.is_alive()):raise ValueError('another run is active')

@@ -8,6 +8,10 @@
 
 `POST /api/workloads/generate` 接收 `{"map":地图JSON,"options":{"seed":42,"initial_count":2,"inbound_count":3}}`，返回真实可复现的计划和 Base64 编码 XLSX。options 可使用生成器的间隔、存储时间范围、库存率和端口权重；初始计划只包含货物 ID，货位仍由运行初始化优化计算。生成器单次初始及入库计数各限 100000；无真实运行时不会生成仿真指标。
 
+## 已实现的场景保存
+
+`GET /api/scenarios` 列出保存的场景；`POST /api/scenarios` 接收 `name` 与 `scenario`（地图、工作计划、config 和可选 algorithms），校验后存入档案目录的 `scenarios.sqlite3`；`GET /api/scenarios/{id}` 校验存储校验和并重新验证冻结场景哈希。保存输入不会随机分配初始货位或提前运行优化。`POST /api/runs` 同样接受 algorithms 中的初始/动态货位权重、优先级权重和搜索上限，由后端原有配置模型验证。
+
 ## 已实现的运行与历史接口
 
 运行 `uv run --locked gridfleet serve --archive runs-data --port 8766`，服务只绑定 `127.0.0.1`。`GET /api/runs` 列出档案，`GET /api/runs/{id}` 与 `/report` 分别返回配置摘要及真实报告；`GET /api/runs/{id}/events?after=-1&limit=100` 按事件索引分页，可用 `search` 在实际事件字段和已记录载荷中不区分大小写地搜索，并对匹配项分页；`GET /api/runs/{id}/replay?time=秒` 重建指定时刻的记录状态，返回该快照的 `lastSeq` 和各车辆当时真实记录的已提交轨迹。响应为实际归档数据，读取前校验报告、事件轨迹文件和场景哈希。

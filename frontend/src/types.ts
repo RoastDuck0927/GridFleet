@@ -9,5 +9,6 @@ export type Cargo = {cargo_id:string;state:string;cell:Cell|null;robot:string|nu
 export type Heatmap = {metric:string;duration:number;robotSeconds:number;maxSeconds:number|null;cells:{cell:Cell;seconds:number}[]};
 export type TrafficReservation = {robot:string;cell:Cell;start:number;end:number|null};
 export type Snapshot = {runId?:string;scenarioHash?:string;engineStatus:string;time:number;nextEventTime?:number|null;lastSeq?:number;robots:Record<string,Robot>;cargo:Record<string,Cargo>;reservations?:{cell:Cell;cargo:string}[];trafficReservations?:TrafficReservation[]|null;inboundPorts:Record<string,string|null>;outboundPorts:Record<string,string|null>;carriers:Record<string,string>;playback?:{mode:'REALTIME'|'HEADLESS';speed:number|null}};
-export type Scenario = {scenarioHash:string;map:WarehouseMap;workload:Workload;config:Record<string,unknown>};
+export type Scenario = {scenarioHash:string;map:WarehouseMap;workload:Workload;config:Record<string,unknown>;algorithms:Record<string,unknown>};
+export type SavedScenario={id:string;name:string;created_utc:string;scenario_hash:string};
 export type Run = {run_id:string;status:string;duration:number;scenario_hash:string;created_utc:string};
