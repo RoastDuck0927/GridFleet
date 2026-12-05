@@ -10,7 +10,7 @@ with sync_playwright() as p:
  generated=page.request.post(base+'/api/workloads/generate',data={'map':warehouse,'options':{'seed':1,'initial_count':1,'inbound_count':1}}).json()
  page.locator('input[type=file]').nth(1).set_input_files({'name':'work.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':base64.b64decode(generated['workbookBase64'])});page.get_by_text('工作计划校验通过。').wait_for()
  page.get_by_label('车辆数量').fill('2');page.get_by_label('随机种子').fill('1');page.get_by_label('任务分配策略').select_option('nearest')
- page.get_by_text('高级仿真参数（JSON）').click();page.get_by_label('高级仿真参数',exact=True).fill('{"max_speed":1.5}')
+ page.get_by_text('高级仿真参数（JSON）').click();page.get_by_label('高级仿真参数',exact=True).fill('{"max_speed":1.5,"robot_width":0.5,"robot_length":0.6,"pallet_width":0.8,"pallet_length":0.75}')
  page.get_by_text('高级算法参数（JSON）').click();algorithm=page.get_by_label('高级算法参数',exact=True);algorithm.fill('{"initial_beam_width":0}')
  page.get_by_label('场景名称').fill('真实验证场景');page.get_by_role('button',name='保存场景').click();page.get_by_text('algorithm limits must be positive integers').wait_for()
  algorithm.fill('{"initial_beam_width":3,"initial_weights":{"outbound":0.5}}');page.get_by_role('button',name='保存场景').click();page.get_by_text('场景已保存。').wait_for()
@@ -21,6 +21,11 @@ with sync_playwright() as p:
  page.get_by_role('button',name='创建运行').click();page.get_by_role('button',name='开始',exact=True).wait_for(timeout=30000)
  page.wait_for_function("() => ![...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='开始')?.disabled",timeout=30000)
  run=page.request.get(base+'/api/live').json()['run'];assert run['scenarioHash']==saved['scenario_hash']
+ page.get_by_role('button',name='俯视').click();robot=page.locator('svg [role=button][aria-label^="车辆 "] rect').first
+ assert abs(float(robot.get_attribute('width'))-.5)<1e-9 and abs(float(robot.get_attribute('height'))-.6)<1e-9
+ cargo=page.locator('svg [role=button][aria-label^="货物 "] rect').first
+ assert abs(float(cargo.get_attribute('width'))-.8)<1e-9 and abs(float(cargo.get_attribute('height'))-.75)<1e-9
+ page.get_by_role('button',name='三维',exact=True).click();page.locator('.robot-label').first.focus();page.keyboard.press('Enter');page.locator('.detail-content .object-type').filter(has_text='车辆').wait_for()
  page.get_by_label('运行速度').select_option('headless');page.get_by_role('button',name='开始',exact=True).click()
  deadline=time.monotonic()+90
  while time.monotonic()<deadline:

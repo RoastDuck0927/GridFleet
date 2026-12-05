@@ -101,10 +101,11 @@ with sync_playwright() as p:
         before=panel.locator('.event-item').count();panel.get_by_role('button',name='加载更多').click();page.wait_for_function('n => document.querySelectorAll(".event-item").length > n',arg=before)
     slider=page.get_by_role('slider',name='时间');slider.fill('0');page.wait_for_timeout(500)
     page.get_by_role('button',name='俯视').click();robot=page.locator('svg [role=button][aria-label^="车辆 "]').first
-    svg=page.locator('svg.map-2d');before=svg.get_attribute('viewBox');box=svg.bounding_box();assert box
+    svg=page.locator('svg.map-2d');svg.scroll_into_view_if_needed();before=svg.get_attribute('viewBox');box=svg.bounding_box();assert box
     page.mouse.move(box['x']+box['width']*.5,box['y']+box['height']*.5);page.mouse.wheel(0,-400);page.wait_for_timeout(150)
     zoomed=svg.get_attribute('viewBox');assert zoomed!=before,(before,zoomed)
-    page.mouse.move(box['x']+12,box['y']+12);page.mouse.down();page.mouse.move(box['x']+65,box['y']+55,steps=5);page.mouse.up();page.wait_for_timeout(150)
+    point=svg.evaluate('''el => {const b=el.getBoundingClientRect();for(let y=b.top+20;y<Math.min(b.bottom-60,innerHeight-60);y+=30)for(let x=b.left+20;x<b.right-60;x+=30){const hit=document.elementFromPoint(x,y);if(hit&&el.contains(hit)&&!hit.closest('[role=button]'))return {x,y}}return null}''');assert point
+    page.mouse.move(point['x'],point['y']);page.mouse.down();page.mouse.move(point['x']+45,point['y']+40,steps=5);page.mouse.up();page.wait_for_timeout(150)
     assert svg.get_attribute('viewBox')!=zoomed
     robot.focus();page.keyboard.press('Enter');assert page.locator('.detail-content h3').inner_text().startswith('R-')
     page.locator('svg [role=button][aria-label^="货物 "]').first.click();assert page.locator('.detail-content h3').is_visible()

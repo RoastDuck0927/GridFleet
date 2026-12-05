@@ -4,11 +4,12 @@ import {Component,useEffect, useLayoutEffect, useMemo, useRef} from 'react';
 import * as THREE from 'three';
 import type {OrbitControls as OrbitControlsImpl} from 'three-stdlib';
 import {trajectoryPosition} from './motion.mjs';
+import {visualDimensions,type VisualDimensions} from './visualDimensions';
 import type {Cargo,Cell,Heatmap,Robot,Snapshot,WarehouseMap} from './types';
 
 export type Selection={kind:'robot'|'cargo';id:string};
 export type ClockAnchor={snapshot:Snapshot;receivedAt:number};
-type Props={map:WarehouseMap;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;showPaths:boolean;showReservations:boolean;showTraffic:boolean;trafficOffset:number;heatmap:Heatmap|null;selected:Selection|null;follow:boolean;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
+type Props={map:WarehouseMap;config:Record<string,unknown>|undefined;snapshot:Snapshot|null;anchor:React.MutableRefObject<ClockAnchor|null>;view:'3d'|'2d';showCargo:boolean;showRobots:boolean;showPaths:boolean;showReservations:boolean;showTraffic:boolean;trafficOffset:number;heatmap:Heatmap|null;selected:Selection|null;follow:boolean;onSelect:(value:Selection|null)=>void;lang:'zh'|'en'};
 const tileColors:Record<string,string>={A:'#274555',S:'#385562',I:'#347f91',O:'#b67a50',C:'#a68648',X:'#172938'};
 
 class SceneBoundary extends Component<{children:React.ReactNode;fallback:React.ReactNode},{failed:boolean}> {
@@ -69,16 +70,17 @@ export function displayTime(anchor:ClockAnchor|null):number {
 function worldPosition(position:Cell,map:WarehouseMap):[number,number] {
   const size=map.cellSizeMeters;return [position[1]-map.cols*size/2,position[0]-map.rows*size/2];
 }
-function Pallet({id,carried,onSelect,lang}:{id:string;carried:boolean;onSelect:()=>void;lang:'zh'|'en'}) {
-  return <group position={[0,carried ? .08 : 0,0]} onClick={(event)=>{event.stopPropagation();onSelect()}}>
-    <mesh position={[-.27,.11,0]}><boxGeometry args={[.13,.22,.8]}/><meshStandardMaterial color="#9c7b54"/></mesh>
-    <mesh position={[.27,.11,0]}><boxGeometry args={[.13,.22,.8]}/><meshStandardMaterial color="#9c7b54"/></mesh>
-    <mesh position={[0,.245,0]}><boxGeometry args={[.84,.07,.84]}/><meshStandardMaterial color="#c5a272"/></mesh>
-    <mesh position={[0,.61,0]}><boxGeometry args={[.72,.66,.72]}/><meshStandardMaterial color="#d8a35f" roughness={.95}/></mesh>
-    <Html style={{pointerEvents:'none'}} center position={[0,1.04,0]} distanceFactor={8}><span className="scene-label cargo-label" style={{pointerEvents:'auto',cursor:'pointer'}} role="button" tabIndex={0} aria-label={`${lang==='zh'?'货物':'Cargo'} ${id}`} onClick={event=>{event.stopPropagation();onSelect()}} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();onSelect()}}}>{id}</span></Html>
+function Pallet({id,carried,onSelect,lang,dimensions:d}:{id:string;carried:boolean;onSelect:()=>void;lang:'zh'|'en';dimensions:VisualDimensions}) {
+  const deck=Math.min(.07,Math.max(0,d.cargoHeight-d.palletClearance));const cargo=Math.max(0,d.cargoHeight-d.palletClearance-deck);
+  return <group position={[0,carried ? d.liftHeight : 0,0]} onClick={(event)=>{event.stopPropagation();onSelect()}}>
+    <mesh position={[-d.palletWidth*.32,d.palletClearance/2,0]}><boxGeometry args={[d.palletWidth*.15,d.palletClearance,d.palletLength*.94]}/><meshStandardMaterial color="#9c7b54"/></mesh>
+    <mesh position={[d.palletWidth*.32,d.palletClearance/2,0]}><boxGeometry args={[d.palletWidth*.15,d.palletClearance,d.palletLength*.94]}/><meshStandardMaterial color="#9c7b54"/></mesh>
+    {deck>0&&<mesh position={[0,d.palletClearance+deck/2,0]}><boxGeometry args={[d.palletWidth,deck,d.palletLength]}/><meshStandardMaterial color="#c5a272"/></mesh>}
+    {cargo>0&&<mesh position={[0,d.palletClearance+deck+cargo/2,0]}><boxGeometry args={[d.palletWidth*.85,cargo,d.palletLength*.85]}/><meshStandardMaterial color="#d8a35f" roughness={.95}/></mesh>}
+    <Html style={{pointerEvents:'none'}} center position={[0,d.cargoHeight+.1,0]} distanceFactor={8}><span className="scene-label cargo-label" style={{pointerEvents:'auto',cursor:'pointer'}} role="button" tabIndex={0} aria-label={`${lang==='zh'?'货物':'Cargo'} ${id}`} onClick={event=>{event.stopPropagation();onSelect()}} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();onSelect()}}}>{id}</span></Html>
   </group>;
 }
-function RobotModel({id,robot,cargo,map,anchor,onSelect,onCargo,lang}:{id:string;robot:Robot;cargo:string|null;map:WarehouseMap;anchor:React.MutableRefObject<ClockAnchor|null>;onSelect:()=>void;onCargo:(id:string)=>void;lang:'zh'|'en'}) {
+function RobotModel({id,robot,cargo,map,anchor,onSelect,onCargo,lang,dimensions:d}:{id:string;robot:Robot;cargo:string|null;map:WarehouseMap;anchor:React.MutableRefObject<ClockAnchor|null>;onSelect:()=>void;onCargo:(id:string)=>void;dimensions:VisualDimensions;lang:'zh'|'en'}) {
   const group=useRef<THREE.Group>(null);
   useFrame(()=>{
     if(!group.current)return;
@@ -89,15 +91,15 @@ function RobotModel({id,robot,cargo,map,anchor,onSelect,onCargo,lang}:{id:string
   const color=robot.state==='CHARGING'?'#f1bb67':robot.state.includes('LOADED')?'#66d2bb':'#7aaee1';
   return <group ref={group} position={[x,0,z]}>
     <group onClick={(event)=>{event.stopPropagation();onSelect()}}>
-      <mesh position={[0,.12,0]}><boxGeometry args={[.70,.18,.70]}/><meshStandardMaterial color={color} metalness={.38} roughness={.45}/></mesh>
-      <mesh position={[0,.225,0]}><boxGeometry args={[.48,.04,.48]}/><meshStandardMaterial color="#263c4e"/></mesh>
-      <mesh position={[.23,.245,.23]}><sphereGeometry args={[.035,8,8]}/><meshBasicMaterial color="#d6fff3"/></mesh>
-      <Html style={{pointerEvents:'none'}} center position={[0,.36,0]} distanceFactor={8}><span className="scene-label robot-label" style={{pointerEvents:'auto',cursor:'pointer'}} role="button" tabIndex={0} aria-label={`${lang==='zh'?'车辆':'Vehicle'} ${id}`} onClick={event=>{event.stopPropagation();onSelect()}} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();onSelect()}}}>{id.replace('R-','')}</span></Html>
+      <mesh position={[0,d.robotHeight/2,0]}><boxGeometry args={[d.robotWidth,d.robotHeight,d.robotLength]}/><meshStandardMaterial color={color} metalness={.38} roughness={.45}/></mesh>
+      <mesh position={[0,d.robotHeight*.9,0]}><boxGeometry args={[d.robotWidth*.68,d.robotHeight*.16,d.robotLength*.68]}/><meshStandardMaterial color="#263c4e"/></mesh>
+      <mesh position={[d.robotWidth*.32,d.robotHeight,d.robotLength*.32]}><sphereGeometry args={[Math.min(d.robotWidth,d.robotLength)*.05,8,8]}/><meshBasicMaterial color="#d6fff3"/></mesh>
+      <Html style={{pointerEvents:'none'}} center position={[0,d.robotHeight+.18,0]} distanceFactor={8}><span className="scene-label robot-label" style={{pointerEvents:'auto',cursor:'pointer'}} role="button" tabIndex={0} aria-label={`${lang==='zh'?'车辆':'Vehicle'} ${id}`} onClick={event=>{event.stopPropagation();onSelect()}} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();onSelect()}}}>{id.replace('R-','')}</span></Html>
     </group>
-    {cargo&&<Pallet id={cargo} carried onSelect={()=>onCargo(cargo)} lang={lang}/>}
+    {cargo&&<Pallet id={cargo} carried onSelect={()=>onCargo(cargo)} lang={lang} dimensions={d}/>}
   </group>;
 }
-function FixedCargo({cargo,map,onSelect,lang}:{cargo:Cargo;map:WarehouseMap;onSelect:()=>void;lang:'zh'|'en'}) {
+function FixedCargo({cargo,map,onSelect,lang,dimensions}:{cargo:Cargo;map:WarehouseMap;onSelect:()=>void;lang:'zh'|'en';dimensions:VisualDimensions}) {
   let cell=cargo.cell;
   if(!cell && (cargo.state==='AT_INBOUND'||cargo.state==='AT_OUTBOUND')) {
     const id=cargo.state==='AT_INBOUND'?cargo.inbound_port:cargo.outbound_port;
@@ -105,9 +107,10 @@ function FixedCargo({cargo,map,onSelect,lang}:{cargo:Cargo;map:WarehouseMap;onSe
   }
   if(!cell)return null;
   const size=map.cellSizeMeters;const [x,z]=worldPosition([(cell[0]+.5)*size,(cell[1]+.5)*size],map);
-  return <group position={[x,0,z]}><Pallet id={cargo.cargo_id} carried={false} onSelect={onSelect} lang={lang}/></group>;
+  return <group position={[x,0,z]}><Pallet id={cargo.cargo_id} carried={false} onSelect={onSelect} lang={lang} dimensions={dimensions}/></group>;
 }
-export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,showPaths,showReservations,showTraffic,trafficOffset,heatmap,selected,follow,onSelect,lang}:Props) {
+export function WarehouseScene({map,config,snapshot,anchor,view,showCargo,showRobots,showPaths,showReservations,showTraffic,trafficOffset,heatmap,selected,follow,onSelect,lang}:Props) {
+  const dimensions=visualDimensions(config);
   const fixed=useMemo(()=>Object.values(snapshot?.cargo||{}).filter(c=>['STORED','AT_INBOUND','AT_OUTBOUND'].includes(c.state)),[snapshot]);
   const extent=Math.max(map.rows,map.cols)*map.cellSizeMeters;
   const fallback=<div className="empty-scene">{lang==='zh'?'当前浏览器不支持三维，请切换俯视图。':'3D is unavailable in this browser; switch to top view.'}</div>;
@@ -118,7 +121,7 @@ export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,sh
       <mesh position={[0,.08,0]}><boxGeometry args={[size*.66,.16,size*.66]}/><meshStandardMaterial color={f.type==='INBOUND'?'#57b4c9':f.type==='OUTBOUND'?'#e2a072':'#e2bc6c'}/></mesh>
       <Html style={{pointerEvents:'none'}} center position={[0,.35,0]} distanceFactor={10}><span className="scene-label facility-label">{f.id}</span></Html>
     </group>})}
-    {showCargo&&fixed.map(c=><FixedCargo key={c.cargo_id} cargo={c} map={map} onSelect={()=>onSelect({kind:'cargo',id:c.cargo_id})} lang={lang}/>)}
+    {showCargo&&fixed.map(c=><FixedCargo key={c.cargo_id} cargo={c} map={map} onSelect={()=>onSelect({kind:'cargo',id:c.cargo_id})} lang={lang} dimensions={dimensions}/>)}
     {heatmap?.maxSeconds&&heatmap.cells.map(item=>{const size=map.cellSizeMeters;const [x,z]=worldPosition([(item.cell[0]+.5)*size,(item.cell[1]+.5)*size],map);return <mesh key={`${item.cell[0]}:${item.cell[1]}`} position={[x,.015,z]} rotation={[-Math.PI/2,0,0]}><planeGeometry args={[size*.92,size*.92]}/><meshBasicMaterial color="#f18648" transparent opacity={.1+.75*item.seconds/heatmap.maxSeconds!} depthWrite={false}/></mesh>})}
     {showReservations&&snapshot?.reservations?.map(item=>{const size=map.cellSizeMeters;const [x,z]=worldPosition([(item.cell[0]+.5)*size,(item.cell[1]+.5)*size],map);return <mesh key={`${item.cell[0]}:${item.cell[1]}`} position={[x,.025,z]} rotation={[-Math.PI/2,0,0]}><planeGeometry args={[size*.8,size*.8]}/><meshBasicMaterial color="#f1d36d" transparent opacity={.45} depthWrite={false}/></mesh>})}
     {showTraffic&&snapshot?.trafficReservations?.filter(item=>item.start<=snapshot.time+trafficOffset&&(item.end===null||snapshot.time+trafficOffset<item.end)).map((item,index)=>{const size=map.cellSizeMeters;const [x,z]=worldPosition([(item.cell[0]+.5)*size,(item.cell[1]+.5)*size],map);return <mesh key={`${item.robot}:${item.cell[0]}:${item.cell[1]}:${index}`} position={[x,.045,z]} rotation={[-Math.PI/2,0,0]}><planeGeometry args={[size*.62,size*.62]}/><meshBasicMaterial color="#b596e8" transparent opacity={.5} depthWrite={false}/></mesh>})}
@@ -126,6 +129,6 @@ export function WarehouseScene({map,snapshot,anchor,view,showCargo,showRobots,sh
       const points:[number,number,number][]=[path.initial,...path.segments.map(segment=>segment.end)].map(position=>{const [x,z]=worldPosition(position,map);return [x,.07,z]});
       return <Line key={id} points={points} color="#75e4cd" lineWidth={2} transparent opacity={.8}/>;})}
     {showRobots&&Object.entries(snapshot?.robots||{}).map(([id,robot])=><RobotModel key={id} id={id} robot={robot} map={map} anchor={anchor}
-      cargo={showCargo ? snapshot?.carriers?.[id]||null : null} onSelect={()=>onSelect({kind:'robot',id})} onCargo={cargo=>onSelect({kind:'cargo',id:cargo})} lang={lang}/>)}
+      cargo={showCargo ? snapshot?.carriers?.[id]||null : null} onSelect={()=>onSelect({kind:'robot',id})} onCargo={cargo=>onSelect({kind:'cargo',id:cargo})} lang={lang} dimensions={dimensions}/>)}
   </Canvas></SceneBoundary>;
 }
