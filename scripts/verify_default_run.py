@@ -4,8 +4,15 @@ For a bounded diagnostic run, invoke this script under the system timeout
 command. A timeout yields partial progress only, not an acceptance result.
 """
 from pathlib import Path
+import faulthandler
 import json
+import signal
 import sys
+
+# Diagnostic only: dump the live Python stack without terminating a long run.
+# SIGUSR1 is unavailable on some platforms; normal execution does not depend on it.
+if hasattr(signal,"SIGUSR1"):
+    faulthandler.register(signal.SIGUSR1,all_threads=True)
 from time import monotonic
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tests"))
