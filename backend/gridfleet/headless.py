@@ -18,9 +18,17 @@ def run_headless(scenario: Scenario, *, progress=None,record_journal=False):
     if record_journal:
         from gridfleet.journal import RunJournal
         journal=RunJournal(scenario,fleet.runner)
-    status=fleet.run()
+    failure=None
+    try:status=fleet.run()
+    except Exception as exc:
+        if fleet.runner.engine.status!='FAILED':raise
+        failure=exc;status='FAILED'
     elapsed=monotonic()-started
-    result=make_report(scenario,world,fleet,elapsed)
+    try:result=make_report(scenario,world,fleet,elapsed)
+    except Exception as exc:
+        if failure is not None:
+            raise ValueError(f'{fleet.runner.engine.failure}; failed state could not be verified: {type(exc).__name__}: {exc}') from failure
+        raise
     if result["status"]["status"]!=status:raise ValueError("engine status and report disagree")
     if journal is not None:result["journal"]=journal.finish()
     return result

@@ -152,3 +152,16 @@ class PreflightPathCacheTests(unittest.TestCase):
             with tx.preflight_path_batch():self.assertEqual(tx._preflight_path(MAP,(1,2),(2,6),**base),first)
             self.assertEqual(calls.call_count,3)
             self.assertLessEqual(len(tx._preflight_reuse),512)
+
+    def test_cached_inventory_snapshots_are_shared_and_immutable(self):
+        world=initialize(Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1,seed=1)))
+        tx=WorldTransactions(world.clock);inventory={(1,2)}
+        with tx.preflight_path_batch():
+            tx._preflight_path(MAP,(2,0),(2,6),loaded=True,inventory=inventory,allowed=frozenset(),extra_blocked=set())
+            first=next(iter(tx._preflight_path_cache))[4]
+            tx._preflight_path(MAP,(2,1),(2,6),loaded=True,inventory=inventory,allowed=frozenset(),extra_blocked=set())
+            self.assertIs(next(reversed(tx._preflight_path_cache))[4],first)
+            inventory.add((3,2))
+            tx._preflight_path(MAP,(2,0),(2,6),loaded=True,inventory=inventory,allowed=frozenset(),extra_blocked=set())
+            second=next(reversed(tx._preflight_path_cache))[4]
+            self.assertIsNot(first,second);self.assertEqual(first,frozenset({(1,2)}));self.assertEqual(second,frozenset(inventory))

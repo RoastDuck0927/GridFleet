@@ -35,19 +35,27 @@ class LiveExecution:
             else:engine.stall('initial orders are not terminal and no future event remains')
             self._finish()
 
+    def _step_or_record_failure(self):
+        try:self.engine.step()
+        except Exception as exc:
+            if self.engine.status!='FAILED':raise
+            try:self._finish()
+            except Exception as verification:
+                raise ValueError(f'{self.engine.failure}; failed state could not be verified: {type(verification).__name__}: {verification}') from exc
+
     def advance(self,*,snapshot=True):
         if type(snapshot) is not bool:raise ValueError('snapshot flag must be boolean')
         if self.engine.status!='RUNNING':raise ValueError('execution is not running')
         self._terminal_if_no_events()
         if self.engine.status=='RUNNING':
-            self.engine.step();self._terminal_if_no_events()
+            self._step_or_record_failure();self._terminal_if_no_events()
         return self.snapshot() if snapshot else None
 
     def step(self):
         if self.engine.status!='PAUSED':raise ValueError('execution is not paused')
         self._terminal_if_no_events()
         if self.engine.status=='PAUSED':
-            self.engine.step();self._terminal_if_no_events()
+            self._step_or_record_failure();self._terminal_if_no_events()
         return self.snapshot()
 
     def _finish(self):

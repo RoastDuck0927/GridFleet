@@ -15,7 +15,7 @@ class WorldTransactions:
         self._outbound_offers={};self._inbound_offers={}
         self._preflight_path_cache=None;self._preflight_planners=None
         from gridfleet.charger_cache import ChargerPathCache
-        self._preflight_reuse=ChargerPathCache(group_size=7)
+        self._preflight_reuse=ChargerPathCache(group_size=7);self._preflight_inventory=None
 
     def preflight_path_batch(self):
         """Reuse fully keyed immutable spatial paths; planners stay batch-local."""
@@ -27,7 +27,7 @@ class WorldTransactions:
             self._preflight_path_cache=self._preflight_reuse;self._preflight_planners=OrderedDict()
             try:yield
             except BaseException:
-                self._preflight_reuse.clear()
+                self._preflight_reuse.clear();self._preflight_inventory=None
                 raise
             finally:self._preflight_path_cache=None;self._preflight_planners=None
         return batch()
@@ -37,7 +37,15 @@ class WorldTransactions:
         cache=self._preflight_path_cache
         key=None
         if cache is not None and _navigation_map_is_immutable(warehouse):
-            key=(warehouse,start,goal,loaded,frozenset(inventory),allowed,handling,frozenset(extra_blocked))
+            # Share an immutable snapshot across keys for the same inventory;
+            # a content change always creates a new snapshot and invalidates
+            # the key without retaining the mutable caller-owned set.
+            if isinstance(inventory,(set,frozenset)):
+                if self._preflight_inventory is None or self._preflight_inventory!=inventory:
+                    self._preflight_inventory=frozenset(inventory)
+                frozen_inventory=self._preflight_inventory
+            else:frozen_inventory=frozenset(inventory)
+            key=(warehouse,start,goal,loaded,frozen_inventory,allowed,handling,frozenset(extra_blocked))
             extra_blocked=key[7]
             if key in cache:
                 cache.move_to_end(key)
