@@ -74,5 +74,7 @@ Inbound: CargoId, ArrivalTime, InboundPort；Outbound: CargoId, ReleaseTime, Out
 ## WebSocket
 建议 /ws/runs/{id}，消息类型 SNAPSHOT、DELTA、EVENT、METRICS、STATUS、COMMAND_ACK、ERROR；统一 {schemaVersion,runId,seq,simTime,type,payload}。seq单调，初次/重连获取一致快照和基准序号；丢失或乱序后重新同步。Trajectory包含段起终位置/时间、速度函数参数与版本，失效版本不展示。DELTA仅表达真实变化；前端插值只用于画面。事件与高频展示状态分流，慢客户端不得阻塞核心，必要时丢弃显示帧并重同步，不能丢持久化关键事件。Headless无实时渲染帧要求。
 
+当前实时连接还可能收到 `ACTIVITY` 消息：`payload.computing` 为 true 时，`elapsedSeconds` 是当前引擎事件批次已运行的真实墙钟秒数；批次结束或切换后发送 false 和 null。仅耗时至少 1 秒的批次报告，约每秒更新。消息的 `seq` 与 `simTime` 对应最近已发布的一致快照，并非该批次的中间业务状态；它不改变事件序列、不持久化，也不是完成率或性能预测。暂停、停止等命令仍在事件批次边界由单一写入线程处理。
+
 ## 持久化/回放/导出
 Run保存 map/config/input hash/seed/algorithm version/initial layout/robot positions/events/trajectories/snapshots/report。回放按逻辑时间和seq恢复，不重新随机计算。Excel与CSV报告含订单级、车级、事件级及汇总，JSON含schemaVersion，图表PNG来自真实指标。统计分母、单位和终止状态随导出。没有样本则null/NA而不是伪造0。

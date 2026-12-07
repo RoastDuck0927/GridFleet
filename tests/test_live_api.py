@@ -49,6 +49,95 @@ class LiveApiTests(unittest.TestCase):
                 replay=client.get(f'/api/runs/{run_id}/replay',params={'time':snapshot['time']})
                 self.assertEqual(replay.status_code,200,replay.text)
 
+    def test_websocket_reports_real_batch_activity_until_pause(self):
+        from threading import Event
+        from unittest.mock import patch
+        from gridfleet.live_execution import LiveExecution
+        entered=Event();release=Event();original=LiveExecution.advance
+        def controlled(execution,*args,**kwargs):
+            entered.set()
+            if not release.wait(20):raise RuntimeError('test batch did not release')
+            return original(execution,*args,**kwargs)
+        work=Workload((Inbound('new',0,'in1'),),
+            (Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',))
+        data={'map':MAP.to_dict(),'workload':asdict(work),'config':{'robot_count':2,'seed':1}}
+        with tempfile.TemporaryDirectory() as directory,patch.object(LiveExecution,'advance',controlled):
+            try:
+                with TestClient(create_app(directory)) as client:
+                    response=client.post('/api/runs',json=data);self.assertEqual(response.status_code,200,response.text)
+                    run_id=response.json()['runId']
+                    for cid,command in (('mode','headless'),('start','start')):
+                        reply=client.post(f'/api/runs/{run_id}/commands',json={'commandId':cid,'command':command})
+                        self.assertEqual(reply.status_code,200,reply.text)
+                    self.assertTrue(entered.wait(15))
+                    with client.websocket_connect(f'/ws/runs/{run_id}?mode=live') as socket:
+                        first=socket.receive_json();self.assertEqual(first['type'],'SNAPSHOT')
+                        activity=socket.receive_json();self.assertEqual(activity['type'],'ACTIVITY')
+                        self.assertTrue(activity['payload']['computing']);self.assertGreaterEqual(activity['payload']['elapsedSeconds'],1)
+                        self.assertEqual(activity['seq'],first['seq']);self.assertEqual(activity['simTime'],first['simTime'])
+                        pause=client.post(f'/api/runs/{run_id}/commands',json={'commandId':'pause','command':'pause'})
+                        self.assertEqual(pause.status_code,200,pause.text);self.assertEqual(pause.json()['state'],'PENDING')
+                        release.set()
+                        for _ in range(20):
+                            frame=socket.receive_json()
+                            if frame['type']=='ACTIVITY' and frame['payload']['computing'] is False:break
+                        else:self.fail('batch completion activity was not sent')
+                    deadline=time.monotonic()+15
+                    while time.monotonic()<deadline:
+                        state=client.get(f'/api/runs/{run_id}/commands/pause').json()
+                        if state['state']!='PENDING':break
+                        time.sleep(.02)
+                    self.assertEqual(state['actualState'],'PAUSED')
+                    client.post(f'/api/runs/{run_id}/commands',json={'commandId':'stop','command':'stop'})
+            finally:release.set()
+
+    def test_consecutive_slow_batches_do_not_reuse_old_elapsed_time(self):
+        from threading import Event
+        from unittest.mock import patch
+        from gridfleet.live_execution import LiveExecution
+        entered=[Event(),Event()];release=[Event(),Event()];calls=[];original=LiveExecution.advance
+        def controlled(execution,*args,**kwargs):
+            number=len(calls);calls.append(number)
+            if number<2:
+                entered[number].set()
+                if not release[number].wait(20):raise RuntimeError('test batch did not release')
+            return original(execution,*args,**kwargs)
+        work=Workload((Inbound('new',0,'in1'),),
+            (Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',))
+        data={'map':MAP.to_dict(),'workload':asdict(work),'config':{'robot_count':2,'seed':1}}
+        with tempfile.TemporaryDirectory() as directory,patch.object(LiveExecution,'advance',controlled):
+            try:
+                with TestClient(create_app(directory)) as client:
+                    run_id=client.post('/api/runs',json=data).json()['runId']
+                    for cid,command in (('mode','headless'),('start','start')):
+                        response=client.post(f'/api/runs/{run_id}/commands',json={'commandId':cid,'command':command})
+                        self.assertEqual(response.status_code,200,response.text)
+                    self.assertTrue(entered[0].wait(15))
+                    with client.websocket_connect(f'/ws/runs/{run_id}?mode=live') as socket:
+                        self.assertEqual(socket.receive_json()['type'],'SNAPSHOT')
+                        first=socket.receive_json();self.assertTrue(first['payload']['computing'])
+                        release[0].set();self.assertTrue(entered[1].wait(15))
+                        for _ in range(20):
+                            frame=socket.receive_json()
+                            if frame['type']=='ACTIVITY' and frame['payload']['computing'] is False:break
+                        else:self.fail('previous batch activity was not cleared')
+                        for _ in range(20):
+                            frame=socket.receive_json()
+                            if frame['type']=='ACTIVITY' and frame['payload']['computing'] is True:break
+                        else:self.fail('next batch activity was not reported')
+                        self.assertGreaterEqual(frame['payload']['elapsedSeconds'],1)
+                        response=client.post(f'/api/runs/{run_id}/commands',json={'commandId':'pause','command':'pause'})
+                        self.assertEqual(response.json()['state'],'PENDING');release[1].set()
+                    deadline=time.monotonic()+15
+                    while time.monotonic()<deadline:
+                        state=client.get(f'/api/runs/{run_id}/commands/pause').json()
+                        if state['state']!='PENDING':break
+                        time.sleep(.02)
+                    self.assertEqual(state['actualState'],'PAUSED')
+                    client.post(f'/api/runs/{run_id}/commands',json={'commandId':'stop','command':'stop'})
+            finally:
+                for gate in release:gate.set()
+
     def test_real_network_controls_live_engine(self):
         import json
         import socket

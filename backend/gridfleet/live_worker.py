@@ -14,7 +14,7 @@ class LiveWorker:
     def __init__(self,scenario,archive_root):
         self.scenario=scenario;self.archive=RunArchive(archive_root)
         self.ready=Future();self.commands=Queue();self.lock=threading.Lock()
-        self.responses={};self.published=None;self.failure=None;self.closed=False
+        self.responses={};self.published=None;self.failure=None;self.closed=False;self._batch_started_at=None;self._batch_serial=0
         self.thread=threading.Thread(target=self._work,daemon=True,name='gridfleet-engine')
         self.thread.start()
 
@@ -28,6 +28,18 @@ class LiveWorker:
             if self.failure:raise ValueError(self.failure)
             if self.published is None:raise ValueError('simulation is initializing')
             return json.loads(self.published)
+
+    def batch_activity(self):
+        """Batch identity and actual wall time, or None between batches."""
+        with self.lock:
+            return None if self._batch_started_at is None else (self._batch_serial,max(0.0,monotonic()-self._batch_started_at))
+
+    def _run_batch(self,action,*args,**kwargs):
+        with self.lock:
+            self._batch_serial+=1;self._batch_started_at=monotonic()
+        try:return action(*args,**kwargs)
+        finally:
+            with self.lock:self._batch_started_at=None
 
     def command(self,command_id,action,*,speed=None):
         if not isinstance(command_id,str) or not command_id or len(command_id)>128:
@@ -74,7 +86,7 @@ class LiveWorker:
                     timeout=0 if target is None or mode=='HEADLESS' else max(0,anchor_wall+(target-anchor_sim)/speed-monotonic())
                 try:action,new_speed,future=self.commands.get(timeout=timeout)
                 except Empty:
-                    execution.advance(snapshot=False);now=monotonic()
+                    self._run_batch(execution.advance,snapshot=False);now=monotonic()
                     if mode!='HEADLESS' or execution.final is not None or now-last_publish>=1:
                         self._publish(execution,mode,speed);last_publish=now
                     continue
@@ -84,7 +96,7 @@ class LiveWorker:
                     elif action=='resume':execution.resume()
                     elif action=='stop':execution.stop()
                     elif action=='_reset_stop':execution.stop(allow_created=True)
-                    elif action=='step':execution.step()
+                    elif action=='step':self._run_batch(execution.step)
                     elif action=='setSpeed':speed=float(new_speed);mode='REALTIME'
                     elif action=='headless':mode='HEADLESS'
                     if execution.final is not None and not archived:

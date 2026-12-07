@@ -278,7 +278,7 @@ def create_app(archive_root):
         try:
             worker=worker_for(run_id)
             if worker is not None and worker.thread.is_alive():
-                previous=None
+                previous=None;activity_sent=False;activity_id=None;last_activity=0.0
                 while True:
                     state=worker.snapshot()
                     marker=(state['lastSeq'],state['engineStatus'],state['time'],state['playback']['mode'],state['playback']['speed'])
@@ -286,6 +286,17 @@ def create_app(archive_root):
                         await socket.send_json({'schemaVersion':1,'runId':run_id,'seq':state['lastSeq'],
                             'simTime':state['time'],'type':'SNAPSHOT','payload':state})
                         previous=marker
+                    activity=worker.batch_activity();now=asyncio.get_running_loop().time()
+                    if activity_sent and (activity is None or activity[0]!=activity_id):
+                        await socket.send_json({'schemaVersion':1,'runId':run_id,'seq':state['lastSeq'],
+                            'simTime':state['time'],'type':'ACTIVITY',
+                            'payload':{'computing':False,'elapsedSeconds':None}})
+                        activity_sent=False;activity_id=None
+                    if activity is not None and activity[1]>=1 and (not activity_sent or now-last_activity>=1):
+                        await socket.send_json({'schemaVersion':1,'runId':run_id,'seq':state['lastSeq'],
+                            'simTime':state['time'],'type':'ACTIVITY',
+                            'payload':{'computing':True,'elapsedSeconds':activity[1]}})
+                        activity_sent=True;activity_id=activity[0];last_activity=now
                     if not worker.thread.is_alive():
                         await socket.close(code=1000);return
                     try:

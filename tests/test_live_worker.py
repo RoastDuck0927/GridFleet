@@ -49,6 +49,36 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(report,json.loads(json.dumps(expected)))
                 self.assertEqual(journal['payload']['events'],json.loads(json.dumps(expected_log['payload']['events'])))
 
+    def test_batch_activity_tracks_real_worker_and_queued_pause(self):
+        from threading import Event
+        from unittest.mock import patch
+        from gridfleet.live_execution import LiveExecution
+        scenario=Scenario.create(MAP,Workload((Inbound('new',0,'in1'),),
+            (Outbound('initial',0,'out1'),Outbound('new',200,'out2')),('initial',)),ScenarioConfig(robot_count=2,seed=1))
+        entered=Event();release=Event();original=LiveExecution.advance
+        def controlled(execution,*args,**kwargs):
+            entered.set()
+            if not release.wait(15):raise RuntimeError('test batch did not release')
+            return original(execution,*args,**kwargs)
+        with tempfile.TemporaryDirectory() as directory,patch.object(LiveExecution,'advance',controlled):
+            worker=LiveWorker(scenario,directory)
+            try:
+                worker.ready.result(timeout=15);self.assertIsNone(worker.batch_activity())
+                worker.command('headless','headless').result(timeout=15)
+                worker.command('start','start').result(timeout=15)
+                self.assertTrue(entered.wait(15));time.sleep(.03)
+                first_batch,elapsed=worker.batch_activity();self.assertGreaterEqual(elapsed,.02)
+                paused=worker.command('pause','pause');self.assertFalse(paused.done())
+                release.set();self.assertEqual(paused.result(timeout=15)['actualState'],'PAUSED')
+                self.assertIsNone(worker.batch_activity())
+                entered.clear();release.clear();worker.command('resume','resume').result(timeout=15)
+                self.assertTrue(entered.wait(15));self.assertNotEqual(worker.batch_activity()[0],first_batch)
+                paused_again=worker.command('pause-again','pause');release.set()
+                self.assertEqual(paused_again.result(timeout=15)['actualState'],'PAUSED')
+                self.assertIsNone(worker.batch_activity())
+                worker.command('stop','stop').result(timeout=15);worker.thread.join(timeout=15)
+            finally:release.set()
+
     def test_terminal_archive_failure_is_reported_and_worker_exits(self):
         from unittest.mock import patch
         scenario=Scenario.create(MAP,Workload((),(),()),ScenarioConfig(robot_count=1))
