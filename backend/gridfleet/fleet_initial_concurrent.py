@@ -1001,6 +1001,14 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
             runner.add(MotionExecution(world,robot,minimums=runner.minimums,end_at=arrival))
         remaining=[item for item in flow.records.values() if item.state not in ('DEPARTED','REJECTED')]
         if remaining and not runner.members and not self.claims and not any(item.state=='AT_OUTBOUND' for item in remaining):
+            # Future arrivals/releases must still be processed, but a stream of
+            # future events must not postpone bounded safe clearance forever.
+            # Retry only at an existing event after a real task has aged; no
+            # artificial timer, optimistic energy budget, or early stall.
+            if (self._traffic_tasks and max(task.wait_seconds for task in self._traffic_tasks)>=300
+                    and not flow.inbound_claims and not flow.carriers and not flow.busy_robots
+                    and not self.empty_holds and not self.charging_active):
+                if self._clear_idle_blocker():return
             future=[item.release_time for item in remaining if item.state=='STORED' and item.release_time>at]
             if future:
                 if not self._watches or min(self._watches.values())>=min(future):self._check_safe_wait(at,min(future))

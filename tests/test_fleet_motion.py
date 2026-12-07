@@ -1221,6 +1221,25 @@ class RuntimeIdleBlockerRecoveryTests(unittest.TestCase):
                 if pallet.cargo_id!=cid:
                     self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
         initial.flow.validate();self.assertEqual(initial.flow.outbound_claims,{})
+    def test_aged_ready_work_recovers_even_with_future_events(self):
+        from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
+        initial=self.make(0);dispatcher=FleetInitialConcurrentDispatcher(initial);seen=[]
+        dispatcher.runner.schedule_action(400,20,lambda world,at,runner:seen.append((at,len(dispatcher.repositions))))
+        dispatcher.runner.schedule_action(1000,20,lambda world,at,runner:seen.append((at,len(dispatcher.repositions))))
+        self.assertEqual(dispatcher.run(),'COMPLETED')
+        self.assertTrue(any(400<=at<1000 for at,_,_,_ in dispatcher.repositions))
+        self.assertEqual([when for when,_ in seen],[400,1000])
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        histories={r:Trajectory(tuple(s for path in dispatcher.paths[r] for s in path.segments),dispatcher.initial_positions[r],0) for r in dispatcher.robots}
+        for index,robot in enumerate(dispatcher.robots):
+            for other in dispatcher.robots[index+1:]:self.assertFalse(analytic_collision(histories[robot],histories[other],.475,.475))
+        for cid,robot,_,_,pickup,end in dispatcher.task_intervals:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(histories[robot],pallet.cell,max(pickup,pallet.start),min(end,pallet.end)))
+        self.assertTrue(all(c.state=='DEPARTED' and c.outbound_started>=c.release_time for c in initial.flow.records.values()))
+        initial.flow.validate()
     def test_unresolved_run_has_bounded_recovery_and_preserves_inventory(self):
         from gridfleet.fleet_initial_concurrent import FleetInitialConcurrentDispatcher
         initial=self.make(1);original={x.cargo_id:x.cell for x in initial.layout.stocks}
