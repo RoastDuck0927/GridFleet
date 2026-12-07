@@ -25,6 +25,8 @@ from gridfleet.map import default_map
 from gridfleet.metrics import cargo_report
 from gridfleet.motion import Trajectory
 from gridfleet.scenario import Scenario
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from safety_oracle import early_outbound_lifts_and_conversions,repeated_storage,ownership_conflicts,monitor_ownership_events
 from gridfleet.workload import generate_workload
 
 started=monotonic();warehouse=default_map()
@@ -34,8 +36,11 @@ print(json.dumps({"phase":"initialized","seconds":monotonic()-started,"optimized
                   "inbound":len(work.inbound),"robots":len(world.robot_positions)}),flush=True)
 fleet=FleetMixedConcurrentDispatcher(world);last=[started]
 minimum={r:m.battery.remaining_wh for r,m in world.clock.meters.items()}
+ownership=monitor_ownership_events(fleet.runner)
 def progress(clock,at,runner):
     for r,m in clock.meters.items():minimum[r]=min(minimum[r],m.battery.remaining_wh)
+    cargo,robots=ownership_conflicts(clock.flow.carriers,clock.flow.busy_robots)
+    if cargo or robots:ownership.append((at,cargo,robots))
     now=monotonic()
     if now-last[0]<20:return
     last[0]=now
@@ -53,12 +58,14 @@ loaded.extend((cid,r,at,end) for at,r,cid,end in fleet.crossdock_conversions)
 pallets=sum(independent_loaded_pallet_collision(histories[r],p.cell,max(start,p.start),min(end,p.end))
             for cid,r,start,end in loaded for p in world.inventory_timeline.intervals if p.cargo_id!=cid)
 early=sum(c.departed_time is not None and c.departed_time<c.release_time for c in world.flow.records.values())
+early_lifts=early_outbound_lifts_and_conversions(world.flow,world.clock.meters,fleet.runner.engine.processed,fleet.crossdock_conversions)
+restorage=repeated_storage(world.inventory_timeline.intervals)
 energy=sum(minimum[r]<m.config.energy_reserve*m.battery.capacity_wh for r,m in world.clock.meters.items())
 result={"phase":"finished","status":status,"reason":fleet.runner.engine.failure,"seconds":monotonic()-started,
         "logical_time":world.flow.time,"planned_outbound":report.planned_outbound,
         "completed_outbound":report.completed_outbound,"failed_outbound":report.failed_outbound,
         "unfinished_outbound":report.unfinished_outbound,"robot_collisions":collisions,
-        "pallet_conflicts":pallets,"early_departures":early,"energy_violations_at_event_boundaries":energy,
+        "pallet_conflicts":pallets,"early_departures":early,"early_lifts_or_conversions":len(early_lifts),"restorage":len(restorage),"ownership_conflicts":len(ownership),"energy_violations_at_event_boundaries":energy,
         "minimum_observed_wh":min(minimum.values())}
 print(json.dumps(result),flush=True)
-if status!="COMPLETED" or collisions or pallets or early or energy:raise SystemExit(1)
+if status!="COMPLETED" or collisions or pallets or early or early_lifts or restorage or ownership or energy:raise SystemExit(1)
