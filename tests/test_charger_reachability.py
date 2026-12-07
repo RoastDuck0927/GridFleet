@@ -29,6 +29,22 @@ class RelaxedChargerReachabilityTests(unittest.TestCase):
                     tuple(world.inventory_timeline.intervals)))
             self.assertEqual(outcomes[0],outcomes[1],(robots,seed))
 
+    def test_early_exit_matches_complete_flood_fill(self):
+        from collections import deque
+        rng=random.Random(612)
+        cells=[(r,c) for r in range(MAP.rows) for c in range(MAP.cols)]
+        goals={(f.row,f.col) for f in MAP.facilities if f.type=='CHARGING'}
+        for _ in range(1000):
+            starts=set(rng.sample(cells,rng.randrange(0,7)))
+            blocked=set(rng.sample(cells,rng.randrange(0,len(cells)+1)))-starts
+            reached=goals-blocked;queue=deque(reached)
+            while queue:
+                node=queue.popleft()
+                for nxt in MAP.neighbors(*node):
+                    if nxt not in reached and nxt not in blocked and MAP.grid[nxt[0]][nxt[1]]!='X':
+                        reached.add(nxt);queue.append(nxt)
+            self.assertEqual(some_idle_cannot_reach_charger(MAP,blocked,starts),not starts<=reached)
+
     def test_random_relaxed_rejections_are_actual_unreachable_routes(self):
         self._check_random_rejections(MAP)
         data=MAP.to_dict();rows=list(data['grid']);rows[2]=rows[2][:3]+'C'+rows[2][4:];data['grid']=rows
