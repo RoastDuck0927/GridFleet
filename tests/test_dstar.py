@@ -15,6 +15,15 @@ def oracle(rows,cols,start,goal,blocked):
     return None
 
 class DStarTests(unittest.TestCase):
+    def test_neighbor_geometry_is_isolated_across_map_sizes(self):
+        rng=random.Random(316)
+        for _ in range(1000):
+            rows,cols=rng.randrange(1,101),rng.randrange(1,101)
+            cell=(rng.randrange(rows),rng.randrange(cols));r,c=cell
+            planner=DStarLite(rows,cols,cell,cell)
+            expected=tuple((a,b) for a,b in ((r-1,c),(r,c-1),(r,c+1),(r+1,c)) if 0<=a<rows and 0<=b<cols)
+            self.assertEqual(tuple(planner._neighbors(cell)),expected)
+
     def assert_shortest(self,p,blocked):
         route=p.path(); expected=oracle(p.rows,p.cols,p.start,p.goal,blocked)
         self.assertEqual(None if route is None else len(route)-1,expected)

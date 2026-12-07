@@ -6,6 +6,13 @@ from math import inf
 
 Cell = tuple[int, int]
 
+@lru_cache(maxsize=32768)
+def _grid_neighbors(rows,cols,cell):
+    # Pure geometry only: obstacles and all mutable planner state are excluded.
+    r,c=cell
+    return tuple(n for n in ((r-1,c),(r,c-1),(r,c+1),(r+1,c))
+                 if 0<=n[0]<rows and 0<=n[1]<cols)
+
 class DStarLite:
     def __init__(self, rows: int, cols: int, start: Cell, goal: Cell, blocked=()):
         if type(rows) is not int or type(cols) is not int or rows <= 0 or cols <= 0:
@@ -30,9 +37,7 @@ class DStarLite:
             raise ValueError(f'invalid cell {cell}')
 
     def _neighbors(self, cell):
-        r,c=cell
-        for n in ((r-1,c),(r,c-1),(r,c+1),(r+1,c)):
-            if 0<=n[0]<self.rows and 0<=n[1]<self.cols: yield n
+        return iter(_grid_neighbors(self.rows,self.cols,tuple(cell)))
 
     @staticmethod
     def _heuristic(a,b): return abs(a[0]-b[0])+abs(a[1]-b[1])
