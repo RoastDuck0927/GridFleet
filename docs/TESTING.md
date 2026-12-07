@@ -46,3 +46,5 @@
 在仓库根目录执行 `uv run --locked --offline python scripts/verify_dense_mixed_recovery.py --seed-start 1 --seed-count 16`，复测 4、6、8 车共 48 个固定种子；用 `uv run --locked --offline python scripts/verify_100x100_smoke.py --robots 6 --initial 8 --inbound 4 --seed 1` 运行低库存 100×100 样本。脚本分别检查真实连续车辆轨迹、载货/静止托盘、离场与顶升释放时间、运输中越库转换、库存重复存储、事件及批次后的持货归属，以及事件边界最低电量。无法验证所需事件身份，或已离场货物缺少顶升/越库记录时应报错。重复存储检查依赖实际保留下来的库存区间，不能单靠该历史证明未记录的零时长动作；短样本不证明所有场景可行，也不替代低电量和高密度压力测试。
 
 默认规模使用 `uv run --locked --offline python -u scripts/verify_default_run.py`，运行到终态后才进行全程独立检查；超时、手动中断或尚未完成的日志只提供部分进度。支持的平台上，可向该脚本进程发送 SIGUSR1 将真实 Python 调用栈写入日志而不中断运行。
+
+涉及充电的连续碰撞复测必须将充电调度器与业务调度器的实际轨迹按时间合并，并检查历史连续性。高密度脚本可用 `--robots 4 --seed-start 1 --seed-count 4 --initial-soc 0.2` 复测真实低电量充电；当前独立车车 oracle 对整个运行使用较大的载货包络作为保守上界，告警本身不一定意味着实际空载车体碰撞。

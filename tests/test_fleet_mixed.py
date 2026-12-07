@@ -242,6 +242,35 @@ class AutomaticMixedFleetTests(unittest.TestCase):
         self.assertTrue(all(m.battery.remaining_wh>=config.energy_reserve*config.battery_capacity_wh for m in initial.clock.meters.values()))
         self.assertTrue(all(c.state=='DEPARTED' and c.departed_time>=c.release_time for c in initial.flow.records.values()))
         self.assertEqual(initial.flow.charging_robots,{});self.assertEqual(initial.flow.charging_requests,{})
+    def test_four_low_energy_vehicles_clear_charger_and_complete(self):
+        from scripts.safety_oracle import executed_fleet_histories,early_outbound_lifts_and_conversions,repeated_storage,monitor_ownership_events
+        from test_fleet_motion import independent_loaded_pallet_collision
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',0,'out2'),Outbound('k',0,'out1'),Outbound('l',0,'out2'),
+             Outbound('a',90,'out1'),Outbound('b',90,'out2')),('i','j','k','l'))
+        config=ScenarioConfig(robot_count=4,seed=1,initial_soc=.2)
+        initial=initialize(Scenario.create(MAP,work,config));fleet=FleetMixedConcurrentDispatcher(initial)
+        minimum={r:m.battery.remaining_wh for r,m in initial.clock.meters.items()}
+        ownership=monitor_ownership_events(fleet.runner)
+        def observe(clock,at,runner):
+            for r,m in clock.meters.items():minimum[r]=min(minimum[r],m.battery.remaining_wh)
+        fleet.runner.add_after_batch(observe)
+        self.assertEqual(fleet.run(),'COMPLETED');self.assertEqual(len(fleet.charge_runner.sessions),4)
+        self.assertTrue(all(c.state=='DEPARTED' for c in initial.flow.records.values()))
+        self.assertFalse(early_outbound_lifts_and_conversions(initial.flow,initial.clock.meters,fleet.runner.engine.processed,fleet.crossdock_conversions))
+        self.assertFalse(ownership);self.assertFalse(repeated_storage(initial.inventory_timeline.intervals))
+        self.assertTrue(all(value>=config.energy_reserve*config.battery_capacity_wh for value in minimum.values()))
+        histories=executed_fleet_histories(fleet)
+        for i,r in enumerate(fleet.robots):
+            for other in fleet.robots[i+1:]:self.assertFalse(analytic_collision(histories[r],histories[other],.475,.475))
+        loaded=[(cid,r,pickup,end) for cid,r,_,_,pickup,end in fleet.inbound_intervals+fleet.task_intervals]
+        loaded.extend((cid,r,at,end) for at,r,cid,end in fleet.crossdock_conversions)
+        for cid,r,start,end in loaded:
+            for pallet in initial.inventory_timeline.intervals:
+                if pallet.cargo_id!=cid:
+                    self.assertFalse(independent_loaded_pallet_collision(histories[r],pallet.cell,max(start,pallet.start),min(end,pallet.end)))
+        self.assertFalse(initial.flow.charging_requests);self.assertFalse(initial.flow.charging_robots);initial.flow.validate()
+
     def test_rejected_fifo_head_allows_next_released_cargo_to_crossdock(self):
         from gridfleet.metrics import cargo_report
         warehouse=WarehouseMap.from_dict({'schemaVersion':1,'rows':2,'cols':4,'cellSizeMeters':1,

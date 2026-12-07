@@ -63,3 +63,21 @@ def monitor_ownership_events(runner):
         if cargo or robots:violations.append((event.time,cargo,robots,event.kind))
     engine.handler=observe
     return violations
+
+
+def executed_fleet_histories(fleet):
+    """Merge committed task and charging motion histories without inventing motion."""
+    from gridfleet.motion import Trajectory
+    from math import dist
+    histories={};charging=fleet.charge_runner
+    for robot in fleet.robots:
+        paths=list(fleet.paths[robot])
+        if charging is not None:paths.extend(charging.paths.get(robot,()))
+        segments=tuple(sorted((segment for path in paths for segment in path.segments),key=lambda segment:segment.start_time))
+        position=fleet.initial_positions[robot];end=0.0
+        for segment in segments:
+            if segment.start_time+1e-9<end or dist(position,segment.start)>1e-8:
+                raise ValueError('fleet motion history is overlapping or discontinuous for '+robot)
+            position=segment.end;end=segment.end_time
+        histories[robot]=Trajectory(segments,fleet.initial_positions[robot],0)
+    return histories

@@ -69,13 +69,23 @@ class FleetChargingRunner:
         self.queue.request(robot,choice.station_id,at);self.phase[robot]='WAITING'
     def _exit_options(self,station,robot,at):
         c=self.clock.meters[robot].config;flow=self.clock.flow;size=flow.map.cell_size_meters;r,col=station.cell;options=[]
-        for cell in sorted(((r-1,col),(r+1,col),(r,col-1),(r,col+1))):
-            if not (0<=cell[0]<flow.map.rows and 0<=cell[1]<flow.map.cols) or flow.map.grid[cell[0]][cell[1]] not in 'AS':continue
+        # When other vehicles are queued, park a charged vehicle farther
+        # from the berth where possible so adjacent cells remain available.
+        # This is bounded to two grid steps; every actual exit still undergoes
+        # the normal reservation, charger-return and energy checks.
+        queued=bool(self.queue.queues[station.id])
+        radius=2 if queued else 1
+        cells=((a,b) for a in range(max(0,r-radius),min(flow.map.rows,r+radius+1))
+               for b in range(max(0,col-radius),min(flow.map.cols,col+radius+1))
+               if 1<=abs(a-r)+abs(b-col)<=radius)
+        for cell in sorted(cells):
+            if flow.map.grid[cell[0]][cell[1]] not in 'AS':continue
             route=for_task(flow.map,cell,station.cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=frozenset({station.id})).path()
             if route is None:continue
             tr=build_trajectory(route,cell_size=size,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,direction_change_time=c.direction_change_time,start_time=at)
             wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power);options.append((wh,cell))
-        return sorted(options)
+        if not queued:return sorted(options)
+        return sorted(options,key=lambda item:(abs(item[1][0]-r)+abs(item[1][1]-col)==1,item[0],item[1]))
     def _dispatch(self,world,at,runner):
         # A batch of new requests has no established FIFO order yet. Give the
         # lowest remaining energy above reserve first access to that queue;

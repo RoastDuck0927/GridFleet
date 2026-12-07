@@ -26,7 +26,7 @@ from gridfleet.metrics import cargo_report
 from gridfleet.motion import Trajectory
 from gridfleet.scenario import Scenario
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from safety_oracle import early_outbound_lifts_and_conversions,repeated_storage,ownership_conflicts,monitor_ownership_events
+from safety_oracle import early_outbound_lifts_and_conversions,repeated_storage,ownership_conflicts,monitor_ownership_events,executed_fleet_histories
 from gridfleet.workload import generate_workload
 
 started=monotonic();warehouse=default_map()
@@ -51,7 +51,7 @@ fleet.runner.add_after_batch(progress)
 status=fleet.run();world.flow.validate();report=cargo_report(world.flow)
 print(json.dumps({"phase":"checking","status":status,"reason":fleet.runner.engine.failure,
                   "logical_time":world.flow.time,"seconds":monotonic()-started}),flush=True)
-histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
+histories=executed_fleet_histories(fleet)
 collisions=sum(analytic_collision(histories[r],histories[o],.475,.475) for i,r in enumerate(fleet.robots) for o in fleet.robots[i+1:])
 loaded=[(cid,r,pickup,end) for cid,r,_,_,pickup,end in fleet.inbound_intervals+fleet.task_intervals]
 loaded.extend((cid,r,at,end) for at,r,cid,end in fleet.crossdock_conversions)
@@ -65,7 +65,7 @@ result={"phase":"finished","status":status,"reason":fleet.runner.engine.failure,
         "logical_time":world.flow.time,"planned_outbound":report.planned_outbound,
         "completed_outbound":report.completed_outbound,"failed_outbound":report.failed_outbound,
         "unfinished_outbound":report.unfinished_outbound,"robot_collisions":collisions,
-        "pallet_conflicts":pallets,"early_departures":early,"early_lifts_or_conversions":len(early_lifts),"restorage":len(restorage),"ownership_conflicts":len(ownership),"energy_violations_at_event_boundaries":energy,
+        "charging_sessions":len(fleet.charge_runner.sessions) if fleet.charge_runner is not None else 0,"pallet_conflicts":pallets,"early_departures":early,"early_lifts_or_conversions":len(early_lifts),"restorage":len(restorage),"ownership_conflicts":len(ownership),"energy_violations_at_event_boundaries":energy,
         "minimum_observed_wh":min(minimum.values())}
 print(json.dumps(result),flush=True)
 if status!="COMPLETED" or collisions or pallets or early or early_lifts or restorage or ownership or energy:raise SystemExit(1)

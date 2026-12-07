@@ -20,7 +20,7 @@ from gridfleet.metrics import cargo_report
 from gridfleet.motion import Trajectory
 from gridfleet.scenario import Scenario
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from safety_oracle import early_outbound_lifts_and_conversions,repeated_storage,ownership_conflicts,monitor_ownership_events
+from safety_oracle import early_outbound_lifts_and_conversions,repeated_storage,ownership_conflicts,monitor_ownership_events,executed_fleet_histories
 from gridfleet.workload import Inbound,Outbound,Workload
 
 parser=argparse.ArgumentParser(description=__doc__)
@@ -46,7 +46,7 @@ def record(clock,at,runner):
  cargo,robots=ownership_conflicts(clock.flow.carriers,clock.flow.busy_robots)
  if cargo or robots:ownership.append((at,cargo,robots))
 fleet.runner.add_after_batch(record);status=fleet.run();world.flow.validate();report=cargo_report(world.flow)
-histories={r:Trajectory(tuple(s for p in fleet.paths[r] for s in p.segments),fleet.initial_positions[r],0) for r in fleet.robots}
+histories=executed_fleet_histories(fleet)
 collisions=sum(analytic_collision(histories[r],histories[o],.475,.475) for i,r in enumerate(fleet.robots) for o in fleet.robots[i+1:])
 loaded=[(cid,r,pickup,end) for cid,r,_,_,pickup,end in fleet.inbound_intervals+fleet.task_intervals]
 loaded.extend((cid,r,at,end) for at,r,cid,end in fleet.crossdock_conversions)
@@ -58,6 +58,6 @@ restorage=repeated_storage(world.inventory_timeline.intervals)
 energy=sum(minimum[r]<m.config.energy_reserve*m.battery.capacity_wh for r,m in world.clock.meters.items())
 result={'phase':'finished','status':status,'reason':fleet.runner.engine.failure,'logicalSeconds':world.flow.time,'wallSeconds':perf_counter()-started,
  'plannedOutbound':report.planned_outbound,'completedOutbound':report.completed_outbound,'failedOutbound':report.failed_outbound,
- 'unfinishedOutbound':report.unfinished_outbound,'robotCollisions':collisions,'palletConflicts':pallets,'earlyDepartures':early,'earlyLiftsOrConversions':len(early_lifts),'restorage':len(restorage),'ownershipConflicts':len(ownership),'energyViolationsAtEventBoundaries':energy}
+ 'unfinishedOutbound':report.unfinished_outbound,'chargingSessions':len(fleet.charge_runner.sessions) if fleet.charge_runner is not None else 0,'robotCollisions':collisions,'palletConflicts':pallets,'earlyDepartures':early,'earlyLiftsOrConversions':len(early_lifts),'restorage':len(restorage),'ownershipConflicts':len(ownership),'energyViolationsAtEventBoundaries':energy}
 print(json.dumps(result),flush=True)
 if status!='COMPLETED' or report.completed_outbound!=args.initial+args.inbound or collisions or pallets or early or early_lifts or restorage or ownership or energy:raise SystemExit(1)

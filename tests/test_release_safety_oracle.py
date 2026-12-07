@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from gridfleet.events import Event
 from gridfleet.shared_execution import RecordedEventDetail
-from scripts.safety_oracle import early_outbound_lifts_and_conversions,repeated_storage,ownership_conflicts,monitor_ownership_events
+from scripts.safety_oracle import early_outbound_lifts_and_conversions,repeated_storage,ownership_conflicts,monitor_ownership_events,executed_fleet_histories
 
 class ReleaseSafetyOracleTests(unittest.TestCase):
     def test_checks_lift_start_not_only_completion_or_departure(self):
@@ -52,3 +52,16 @@ class ReleaseSafetyOracleTests(unittest.TestCase):
         engine.schedule(1,0,'DUPLICATE');engine.schedule(1,1,'CLEAR');engine.start();engine.step()
         self.assertEqual(violations,[(1.0,('cargo',),(),'DUPLICATE')])
         self.assertEqual(flow.carriers,{})
+
+    def test_charging_and_task_paths_are_merged_and_gaps_are_checked(self):
+        from gridfleet.motion import build_trajectory
+        def build(cells,start):
+            return build_trajectory(cells,cell_size=1,acceleration=.5,deceleration=.5,max_speed=2,start_time=start)
+        charging=build([(0,0),(0,1)],0);task=build([(0,1),(0,2)],charging.end_time+1)
+        fleet=SimpleNamespace(robots=('r',),initial_positions={'r':charging.initial},paths={'r':[task]},
+                              charge_runner=SimpleNamespace(paths={'r':[charging]}))
+        result=executed_fleet_histories(fleet)['r']
+        self.assertEqual(result.segments,charging.segments+task.segments)
+        self.assertEqual(result.position_at(task.end_time),(0.5,2.5))
+        fleet.paths['r']=[build([(1,0),(1,1)],charging.end_time+1)]
+        with self.assertRaisesRegex(ValueError,'discontinuous'):executed_fleet_histories(fleet)
