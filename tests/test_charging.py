@@ -256,6 +256,25 @@ class AutomaticFleetChargingTests(unittest.TestCase):
         self.assertTrue(all(m.battery.soc>conf.charge_low for m in meters.values()))
         self.assertEqual(flow.charging_requests,{});self.assertEqual(flow.charging_grants,{})
         self.assertEqual(flow.charging_robots,{});self.assertTrue(all(s.occupant is None for s in runner.coordinator.stations.values()))
+    def test_lower_energy_new_request_charges_first_with_safe_waits(self):
+        from gridfleet.fleet_charging import FleetChargingRunner
+        from test_fleet_motion import MAP as OPEN_MAP
+        from gridfleet.motion import Trajectory
+        from test_continuous_oracle import analytic_collision
+        conf=ScenarioConfig();flow=CargoFlow(OPEN_MAP,Workload((),(),()),(),validate_temporal(OPEN_MAP,()))
+        table=ReservationTable(4,6,cell_size=1,half_row=.4,half_col=.4,time_buffer=.01,warehouse_map=OPEN_MAP)
+        def stop(cell):return build_trajectory([cell],cell_size=1,acceleration=.5,deceleration=.5,max_speed=2)
+        table.commit('r1',stop((2,2)));table.commit('r2',stop((0,2)))
+        meters={r:EnergyMeter(Battery(500,energy),conf,robot_id=r) for r,energy in (('r1',100),('r2',30))}
+        world=WorldClock(flow,table,meters,InventoryTimeline(OPEN_MAP));fleet=FleetChargingRunner(world,['r1','r2'])
+        observed=[]
+        fleet.runner.add_after_batch(lambda current,at,runner:observed.extend((r,m.battery.remaining_wh) for r,m in current.meters.items()))
+        self.assertEqual(fleet.run(),'COMPLETED');self.assertEqual([item[0] for item in fleet.sessions],['r2','r1'])
+        self.assertTrue(all(energy>=conf.energy_reserve*conf.battery_capacity_wh for _,energy in observed))
+        histories=[Trajectory(tuple(s for path in fleet.paths[r] for s in path.segments),fleet.initial_positions[r],0) for r in fleet.robots]
+        self.assertFalse(analytic_collision(histories[0],histories[1],.4,.4))
+        self.assertEqual(flow.charging_requests,{});self.assertEqual(flow.charging_robots,{})
+        flow.validate()
     def test_two_stations_can_charge_vehicles_concurrently(self):
         from gridfleet.fleet_charging import FleetChargingRunner
         from gridfleet.map import WarehouseMap

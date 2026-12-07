@@ -77,8 +77,14 @@ class FleetChargingRunner:
             wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power);options.append((wh,cell))
         return sorted(options)
     def _dispatch(self,world,at,runner):
-        for robot in self.robots:
-            if self.phase[robot]=='NEW':self._request(robot,at)
+        # A batch of new requests has no established FIFO order yet. Give the
+        # lowest remaining energy above reserve first access to that queue;
+        # existing requests are never overtaken and every request still passes
+        # the full conservative route and waiting-energy check.
+        pending=(r for r in self.robots if self.phase[r]=='NEW')
+        for robot in sorted(pending,key=lambda r:(world.meters[r].battery.remaining_wh
+                -world.meters[r].config.energy_reserve*world.meters[r].battery.capacity_wh,r)):
+            self._request(robot,at)
         # Finish an authorized approach by transferring its grant to actual
         # physical station occupancy, then schedule real power integration.
         for station_id,robot in sorted(tuple(self.queue.grants.items())):
