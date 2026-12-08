@@ -57,3 +57,26 @@ class TemporaryChargingBlockerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'waiting robot cannot safely reach charger'):
                 queue.waiting_minimums(at,base)
         finally:meter.battery=original
+
+class CongestedChargingExitTests(unittest.TestCase):
+    def test_six_low_battery_vehicles_clear_queued_station(self):
+        from test_continuous_oracle import analytic_collision
+        from scripts.safety_oracle import executed_fleet_histories
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',0,'out2'),Outbound('k',0,'out1'),
+             Outbound('l',0,'out2'),Outbound('a',90,'out1'),Outbound('b',90,'out2')),
+            ('i','j','k','l'))
+        world=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=6,seed=1,initial_soc=.2)))
+        fleet=FleetMixedConcurrentDispatcher(world);minimum={r:m.battery.remaining_wh for r,m in world.clock.meters.items()}
+        def observe(clock,at,runner):
+            for r,meter in clock.meters.items():minimum[r]=min(minimum[r],meter.battery.remaining_wh)
+        fleet.runner.add_after_batch(observe)
+        self.assertEqual(fleet.run(),'COMPLETED')
+        self.assertEqual(len(fleet.charge_runner.sessions),6)
+        self.assertTrue(all(minimum[r]>=m.config.energy_reserve*m.battery.capacity_wh for r,m in world.clock.meters.items()))
+        paths=executed_fleet_histories(fleet)
+        for i,robot in enumerate(fleet.robots):
+            for other in fleet.robots[i+1:]:
+                self.assertFalse(analytic_collision(paths[robot],paths[other],.475,.475),(robot,other))
+        self.assertTrue(all(item.state=='DEPARTED' and item.departed_time>=item.release_time for item in world.flow.records.values()))
+        world.flow.validate()

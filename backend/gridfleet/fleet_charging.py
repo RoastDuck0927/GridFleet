@@ -74,22 +74,50 @@ class FleetChargingRunner:
                 f'queue_lengths={queues}, estimated_wait_seconds={dict(sorted(waits.items()))}')
         self.queue.request(robot,choice.station_id,at);self.phase[robot]='WAITING'
     def _exit_options(self,station,robot,at):
+        from gridfleet.occupancy import coverage
         c=self.clock.meters[robot].config;flow=self.clock.flow;size=flow.map.cell_size_meters;r,col=station.cell;options=[]
-        # When other vehicles are queued, park a charged vehicle farther
-        # from the berth where possible so adjacent cells remain available.
-        # This is bounded to two grid steps; every actual exit still undergoes
-        # the normal reservation, charger-return and energy checks.
-        queued=bool(self.queue.queues[station.id])
-        radius=2 if queued else 1
+        queued=tuple(self.queue.queues[station.id])
+        # While a queue exists, examine a bounded set of more distant parking
+        # cells and retain routes for waiters and already charged vehicles.
+        radius=min(5,max(2,c.initial_avoid_radius)) if queued else 1
+        protected=tuple(x for x in self.robots if x!=robot and (x in queued or self.phase[x]=='DONE'))
+        def build(path,start):
+            return build_trajectory(path,cell_size=size,acceleration=c.acceleration,deceleration=c.deceleration,
+                max_speed=c.max_speed,direction_change_time=c.direction_change_time,start_time=start)
         cells=((a,b) for a in range(max(0,r-radius),min(flow.map.rows,r+radius+1))
                for b in range(max(0,col-radius),min(flow.map.cols,col+radius+1))
                if 1<=abs(a-r)+abs(b-col)<=radius)
         for cell in sorted(cells):
             if flow.map.grid[cell[0]][cell[1]] not in 'AS':continue
-            route=for_task(flow.map,cell,station.cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=frozenset({station.id})).path()
-            if route is None:continue
-            tr=build_trajectory(route,cell_size=size,acceleration=c.acceleration,deceleration=c.deceleration,max_speed=c.max_speed,direction_change_time=c.direction_change_time,start_time=at)
-            wh=trajectory_energy(tr,move_power_w=c.empty_power,idle_power_w=c.idle_power);options.append((wh,cell))
+            ret=for_task(flow.map,cell,station.cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=frozenset({station.id})).path()
+            if ret is None:continue
+            wh=trajectory_energy(build(ret,at),move_power_w=c.empty_power,idle_power_w=c.idle_power)
+            if queued and self.phase[robot]=='PREPARE_EXIT':
+                out=for_task(flow.map,station.cell,cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=frozenset({station.id})).path()
+                if out is None:continue
+                tr=build(out,at)
+                intervals=coverage(tr,flow.map.rows,flow.map.cols,cell_size=size,half_row=c.robot_length/2+c.safety_margin,
+                    half_col=c.robot_width/2+c.safety_margin,time_buffer=c.time_safety_buffer)
+                times=sorted({at}|{x.end_time for x in tr.segments}|{x.start_time for x in tr.segments});safe=True
+                for when in times:
+                    for waiter in protected:
+                        pos=self.clock.table.get(waiter).trajectory.position_at(at);start=(int(pos[0]//size),int(pos[1]//size))
+                        allowed=frozenset(f.id for f in flow.map.facilities if (f.row,f.col) in (start,station.cell));blocked=set()
+                        for other in self.clock.table.robot_ids()-{waiter,robot}:
+                            plan=self.clock.table.get(other)
+                            if abs(plan.trajectory.velocity_at(when))<=1e-10:
+                                blocked.update(i.cell for i in plan.intervals if i.start<=when<i.end and i.cell!=station.cell)
+                        if abs(tr.velocity_at(when))<=1e-10:
+                            blocked.update(i.cell for i in intervals if i.start<=when<i.end and i.cell!=station.cell)
+                        planner=for_task(flow.map,start,station.cell,loaded=False,inventory=set(flow.inventory),allowed_facilities=allowed)
+                        planner.update_blocked(add=blocked);path=planner.path()
+                        if path is None:safe=False;break
+                        swept=coverage(build(path,when),flow.map.rows,flow.map.cols,cell_size=size,
+                            half_row=c.robot_length/2+c.safety_margin,half_col=c.robot_width/2+c.safety_margin,time_buffer=c.time_safety_buffer)
+                        if any(i.cell in blocked for i in swept):safe=False;break
+                    if not safe:break
+                if not safe:continue
+            options.append((wh,cell))
         if not queued:return sorted(options)
         return sorted(options,key=lambda item:(abs(item[1][0]-r)+abs(item[1][1]-col)==1,item[0],item[1]))
     def _dispatch(self,world,at,runner):

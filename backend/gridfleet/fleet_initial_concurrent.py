@@ -707,23 +707,30 @@ class FleetInitialConcurrentDispatcher(FleetInitialSerialDispatcher):
         for robot in self.robots:
             if self.charging_active:
                 if self.charge_runner is None or (robot in self.charge_pending and self.charge_runner.phase[robot]!='DONE'):continue
-                start=self._cell(robot,at);blocked=set();size=world.flow.map.cell_size_meters
+                start=self._cell(robot,at);blocked_by_robot={};size=world.flow.map.cell_size_meters
                 stations={s.cell for s in self.charge_runner.coordinator.stations.values()}
                 for other in self.robots:
                     if other==robot:continue
                     plan=world.table.get(other);p=plan.trajectory.position_at(at)
                     cell=(int(p[0]//size),int(p[1]//size))
-                    if abs(plan.trajectory.velocity_at(at))<=1e-10 and cell not in stations:blocked.add(cell)
-                route=self._charger_route(robot,start,at,blocked)
-                if route is None:raise ValueError('charged idle robot has no safe charger route')
+                    if abs(plan.trajectory.velocity_at(at))<=1e-10 and cell not in stations:blocked_by_robot[other]=cell
+                blocked=set(blocked_by_robot.values());route=self._charger_route(robot,start,at,blocked);delay=0
+                if route is None:
+                    from gridfleet.charging_clearance import verified_granted_approaches
+                    active=verified_granted_approaches(world,runner,self.charge_runner.coordinator.stations,at)
+                    moving=set(blocked_by_robot)&set(active)
+                    if not moving:raise ValueError('charged idle robot has no safe charger route')
+                    route=self._charger_route(robot,start,at,{cell for other,cell in blocked_by_robot.items() if other not in moving})
+                    if route is None:raise ValueError('charged idle robot has no safe charger route')
+                    delay=max(active[other][1]-at for other in moving)
                 remaining=sum(self.charge_runner.phase[r]!='DONE' for r in self.charge_pending)
                 from gridfleet.motion import MotionProfile
                 step=MotionProfile.build(size,c.acceleration,c.deceleration,c.max_speed).duration+c.direction_change_time
-                wait=remaining*(2*world.flow.map.rows*world.flow.map.cols*step+c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
+                wait=delay+remaining*(2*world.flow.map.rows*world.flow.map.cols*step+c.charge_target*c.battery_capacity_wh/c.charging_power*3600)
                 floor=max(c.charge_low*c.battery_capacity_wh,c.energy_reserve*c.battery_capacity_wh+route[0]+queue_wh)
                 if world.meters[robot].battery.remaining_wh<floor+energy_for(c.idle_power,wait):
                     raise ValueError('charged idle robot cannot safely wait for the fleet')
-                floors[robot]=floor;continue
+                floors[robot]=floor+energy_for(c.idle_power,delay);continue
             if robot in runner.members or robot in self.claims or robot in world.flow.carriers or robot in world.flow.busy_robots or robot in world.flow.outbound_claims or robot in world.flow.inbound_claims or robot in world.flow.charging_robots or robot in world.flow.charging_requests:continue
             start=self._cell(robot,at);blocked=set();wait_until=self.empty_holds.get(robot,(0,at))[1]
             for other in self.robots:
