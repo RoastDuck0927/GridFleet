@@ -64,8 +64,14 @@ class FleetChargingRunner:
                 for sid,station in self.coordinator.stations.items()}
     def _request(self,robot,at):
         meter=self.clock.meters[robot];start=self._cell(robot,at)
-        choice=choose_charger_route(self.clock.flow.map,start,meter.battery,meter.config,start_time=at,estimated_waits=self._waits(robot))
-        if choice is None:raise ValueError('no charger safely reachable with conservative waiting energy')
+        waits=self._waits(robot)
+        choice=choose_charger_route(self.clock.flow.map,start,meter.battery,meter.config,start_time=at,estimated_waits=waits)
+        if choice is None:
+            queues={sid:len(self.queue.queues[sid]) for sid in sorted(self.queue.queues)}
+            raise ValueError('no charger safely reachable with conservative waiting energy: '
+                f'robot={robot}, time={at:.6f}, cell={start}, remaining_wh={meter.battery.remaining_wh:.6f}, '
+                f'reserve_wh={meter.config.energy_reserve*meter.battery.capacity_wh:.6f}, '
+                f'queue_lengths={queues}, estimated_wait_seconds={dict(sorted(waits.items()))}')
         self.queue.request(robot,choice.station_id,at);self.phase[robot]='WAITING'
     def _exit_options(self,station,robot,at):
         c=self.clock.meters[robot].config;flow=self.clock.flow;size=flow.map.cell_size_meters;r,col=station.cell;options=[]

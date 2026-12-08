@@ -632,7 +632,10 @@ class MixedChargingSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"no charger safely reachable with conservative waiting energy"):
             fleet.run()
         self.assertEqual(fleet.runner.engine.status,"FAILED")
-        self.assertIn("no charger safely reachable",fleet.runner.engine.failure)
+        failure=fleet.runner.engine.failure
+        self.assertIn("no charger safely reachable",failure)
+        for field in ("robot=", "time=", "cell=", "remaining_wh=", "reserve_wh=", "queue_lengths=", "estimated_wait_seconds="):
+            self.assertIn(field,failure)
         self.assertEqual(initial.flow.time,0);self.assertEqual(fleet.charge_runner.sessions,[])
         self.assertEqual({r:m.battery.remaining_wh for r,m in initial.clock.meters.items()},before)
         self.assertTrue(all(wh>=config.energy_reserve*config.battery_capacity_wh for wh in before.values()))

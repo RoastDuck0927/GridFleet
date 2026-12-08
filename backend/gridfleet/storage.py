@@ -98,7 +98,7 @@ def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell]) 
     return None
 
 
-def _storage_impact(m: WarehouseMap, source: Cell, occupied: set[Cell]):
+def _storage_impact(m: WarehouseMap, source: Cell, occupied: set[Cell], *, neighbor_table=None):
     """Exact reachable storage and losses caused by deleting each vertex.
 
     Iterative DFS low-link values compute, for each candidate storage cell,
@@ -107,7 +107,8 @@ def _storage_impact(m: WarehouseMap, source: Cell, occupied: set[Cell]):
     discovered={source:0};low={source:0};parent={source:None}
     subtree={source:0};loss={};clock=0
     def neighbors(node):
-        return (n for n in m.neighbors(*node) if n not in occupied and (n==source or m.grid[n[0]][n[1]] in 'SA'))
+        adjacent=(m.neighbors(*node) if neighbor_table is None else neighbor_table[node])
+        return (n for n in adjacent if n not in occupied and (n==source or m.grid[n[0]][n[1]] in 'SA'))
     stack=[(source,iter(neighbors(source)))]
     while stack:
         node,iterator=stack[-1]
@@ -258,6 +259,13 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
                     seen.add(nxt); queue.append(nxt)
         return seen & set(cells)
     base = {port:accessible(pos, set()) for port,pos in inbound_ports.items()}
+    # The map is immutable during this optimization. Reuse only its ordered
+    # static adjacency; occupancy and low-link state remain per candidate.
+    neighbor_table=None
+    if type(m) is WarehouseMap:
+        neighbor_table={(r,c):tuple(m.neighbors(r,c)) for r,row in enumerate(m.grid)
+                        for c,kind in enumerate(row) if kind in "SA"}
+        neighbor_table.update((pos,tuple(m.neighbors(*pos))) for pos in inbound_ports.values())
     weight_sum = weights.outbound + weights.depth + weights.blocking + weights.traffic
     def breakdown(proposed, evidence, summaries=None, added=None, totals=None, added_distance=None, baseline=None):
         if totals is None:
@@ -301,7 +309,7 @@ def optimize_initial(m: WarehouseMap, cargos: tuple[InitialCargo, ...], *, beam_
             totals=(sum((len(ev.path)-1)/max_distance for ev in previous_evidence),
                     sum(abs(depth[item.cell]/max_depth-ranks[item.release_time]) for item in existing),
                     sum(traffic.get(item.cell,0.0) for item in existing))
-            summaries={port:_storage_impact(m,pos,used) for port,pos in inbound_ports.items() if demand.get(port,0)>0}
+            summaries={port:_storage_impact(m,pos,used,neighbor_table=neighbor_table) for port,pos in inbound_ports.items() if demand.get(port,0)>0}
             # The available and unreachable sets differ between candidates by
             # only their one newly occupied cell; compute them once per beam.
             baseline={port:(base[port]-used,(base[port]-used)-reachable,impact)

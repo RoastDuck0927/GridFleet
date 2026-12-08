@@ -112,3 +112,17 @@ class ScoreReuseTests(unittest.TestCase):
             parts=dict(result.score_breakdown)
             total=sum(getattr(weights,k)*v for k,v in parts.items())/sum((weights.outbound,weights.depth,weights.blocking,weights.traffic))
             self.assertAlmostEqual(result.score,total,places=12)
+
+class StaticAdjacencyReuseTests(unittest.TestCase):
+    def test_beam_matches_uncached_adjacency(self):
+        from unittest.mock import patch
+        from gridfleet.storage import InitialCargo,optimize_initial,_storage_impact
+        from test_storage import MAP
+        for releases in ((0,1,2),(2,2,0),(3,1,3)):
+            cargo=tuple(InitialCargo(str(i),release,'out') for i,release in enumerate(releases))
+            actual=optimize_initial(MAP,cargo,beam_width=8)
+            def uncached(m,source,occupied,**kwargs):
+                return _storage_impact(m,source,occupied)
+            with patch('gridfleet.storage._storage_impact',side_effect=uncached):
+                expected=optimize_initial(MAP,cargo,beam_width=8)
+            self.assertEqual(actual,expected)
