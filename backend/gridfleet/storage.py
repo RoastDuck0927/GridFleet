@@ -71,7 +71,7 @@ class PlanningError(ValueError):
     """Bounded strategy did not find a layout; this does not prove infeasibility."""
 
 
-def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell]) -> tuple[Cell, ...] | None:
+def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell], *, neighbor_table=None) -> tuple[Cell, ...] | None:
     queue = deque([start])
     parents: dict[Cell, Cell | None] = {start: None}
     standard=type(m) is WarehouseMap
@@ -86,10 +86,11 @@ def _path(m: WarehouseMap, start: Cell, destination: Cell, occupied: set[Cell]) 
         row,col=p
         # Keep the map's documented neighbor order, avoiding a generator call
         # for every expanded cell on the standard immutable map.
-        neighbors=((row-1,col),(row,col-1),(row,col+1),(row+1,col)) if standard else m.neighbors(*p)
+        neighbors=(neighbor_table[p] if neighbor_table is not None else
+                   ((row-1,col),(row,col-1),(row,col+1),(row+1,col)) if standard else m.neighbors(*p))
         for q in neighbors:
             r,c=q
-            if (standard and not (0<=r<m.rows and 0<=c<m.cols)) or q in parents or q in occupied:
+            if (neighbor_table is None and standard and not (0<=r<m.rows and 0<=c<m.cols)) or q in parents or q in occupied:
                 continue
             if q != destination and m.grid[r][c] not in 'SA':
                 continue
@@ -154,6 +155,13 @@ def _validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states
         elif isinstance(stock.release_time, bool) or not isinstance(stock.release_time, (int,float)) or not isfinite(stock.release_time) or stock.release_time < 0 or stock.outbound_port not in outlets:
             raise ValueError('invalid release or outbound port')
         ids.add(stock.cargo_id); cells.add(stock.cell)
+    # Each temporal search may visit hundreds of changing inventory states.
+    # Only static ordered adjacency is shared; every BFS still sees its own
+    # current occupancy and returns the same shortest-path tie order.
+    neighbor_table=None
+    if type(m) is WarehouseMap:
+        neighbor_table={(r,c):tuple(m.neighbors(r,c)) for r,row in enumerate(m.grid)
+                        for c,kind in enumerate(row) if kind == 'S' or kind == 'A'}
     indexed = {s.cargo_id: s for s in stocks}
     pending = frozenset(s.cargo_id for s in stocks if s.release_time is not None)
     permanent = {s.cell for s in stocks if s.release_time is None}
@@ -177,7 +185,7 @@ def _validate_temporal(m: WarehouseMap, stocks: tuple[Stock, ...], *, max_states
                 for cid in ordered:
                     item=indexed[cid]
                     if item.release_time!=earliest_release:continue
-                    route=_path(m,item.cell,outlets[item.outbound_port],occupied_cells-{item.cell})
+                    route=_path(m,item.cell,outlets[item.outbound_port],occupied_cells-{item.cell},neighbor_table=neighbor_table)
                     if route is not None:yield cid,route
             choices=paths(sorted(remaining),occupied,earliest)
             stack[-1]=(remaining,evidence,choices)

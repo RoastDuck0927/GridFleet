@@ -14,7 +14,7 @@ class ChargingQueue:
             raise ValueError('world transactions and charging coordinator required')
         if transactions.clock.flow is not coordinator.flow or transactions.clock.table is not coordinator.table or any(transactions.clock.meters.get(r) is not m for r,m in coordinator.meters.items()):
             raise ValueError('charging queue components do not share a world')
-        self.tx=transactions;self.coordinator=coordinator
+        self.tx=transactions;self.coordinator=coordinator;self._runner=None
         self.queues={station:deque() for station in coordinator.stations}
     @property
     def grants(self):return self.coordinator.flow.charging_grants
@@ -85,8 +85,9 @@ class ChargingQueue:
         """
         from gridfleet.dstar import for_task
         from gridfleet.energy import energy_for,trajectory_energy
-        from gridfleet.motion import build_trajectory
+        from gridfleet.motion import MotionProfile,build_trajectory
         from gridfleet.occupancy import coverage
+        from gridfleet.charging_clearance import verified_granted_approaches
         clock=self.tx.clock;clock._check_clocks(at);clock.flow.validate()
         if not isinstance(base,dict) or set(base)!=set(clock.meters):raise ValueError('energy floor required for every robot')
         result=dict(base);size=clock.flow.map.cell_size_meters
@@ -102,20 +103,38 @@ class ChargingQueue:
                 if position!=center or abs(plan.trajectory.velocity_at(at))>1e-10:raise ValueError('waiting charging robot must be stopped')
                 station=self.coordinator.stations[station_id];goal=station.cell
                 allowed=frozenset(f.id for f in clock.flow.map.facilities if (f.row,f.col) in (start,goal))
-                planner=for_task(clock.flow.map,start,goal,loaded=False,inventory=set(clock.flow.inventory),allowed_facilities=allowed)
-                blocked=set()
+                occupied={}
                 for other in clock.table.robot_ids()-{robot}:
                     other_plan=clock.table.get(other)
                     if abs(other_plan.trajectory.velocity_at(at))<=1e-10:
-                        blocked.update(item.cell for item in other_plan.intervals if item.start<=at<item.end and item.cell!=goal)
-                planner.update_blocked(add=blocked);path=planner.path()
-                if path is None:raise ValueError('waiting robot has no safe path to its requested charger')
-                trajectory=build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
-                    max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=at)
-                footprint=coverage(trajectory,clock.flow.map.rows,clock.flow.map.cols,cell_size=size,
-                    half_row=config.robot_length/2+config.safety_margin,half_col=config.robot_width/2+config.safety_margin,time_buffer=config.time_safety_buffer)
-                if any(item.cell in blocked for item in footprint):raise ValueError('waiting charger path intersects a stationary vehicle')
-                needed=trajectory_energy(trajectory,move_power_w=config.empty_power,idle_power_w=config.idle_power)
+                        occupied[other]={item.cell for item in other_plan.intervals if item.start<=at<item.end and item.cell!=goal}
+                def route(blocked):
+                    planner=for_task(clock.flow.map,start,goal,loaded=False,inventory=set(clock.flow.inventory),allowed_facilities=allowed)
+                    planner.update_blocked(add=blocked);path=planner.path()
+                    if path is None:return None,'waiting robot has no safe path to its requested charger'
+                    trip=build_trajectory(path,cell_size=size,acceleration=config.acceleration,deceleration=config.deceleration,
+                        max_speed=config.max_speed,direction_change_time=config.direction_change_time,start_time=at)
+                    footprint=coverage(trip,clock.flow.map.rows,clock.flow.map.cols,cell_size=size,
+                        half_row=config.robot_length/2+config.safety_margin,half_col=config.robot_width/2+config.safety_margin,time_buffer=config.time_safety_buffer)
+                    if any(item.cell in blocked for item in footprint):return None,'waiting charger path intersects a stationary vehicle'
+                    return trip,None
+                trajectory,reason=route(set().union(*occupied.values()))
+                wait=0
+                if trajectory is None:
+                    # A temporarily stopped vehicle may already hold a real,
+                    # versioned trajectory to this station. Forecast clearance
+                    # only until its verified finish; all other blockers remain.
+                    active=verified_granted_approaches(clock,self._runner,self.coordinator.stations,at)
+                    holder=clock.flow.charging_grants.get(station_id)
+                    if holder not in occupied or holder not in active or active[holder][0]!=station_id:
+                        raise ValueError(reason)
+                    trajectory,_=route(set().union(*(cells for other,cells in occupied.items() if other!=holder)))
+                    if trajectory is None:raise ValueError(reason)
+                    ahead=list(self.queues[station_id]).index(robot)
+                    step=MotionProfile.build(size,config.acceleration,config.deceleration,config.max_speed).duration+config.direction_change_time
+                    service=2*clock.flow.map.rows*clock.flow.map.cols*step+config.charge_target*config.battery_capacity_wh/config.charging_power*3600
+                    wait=active[holder][1]-at+(ahead+1)*service
+                needed=trajectory_energy(trajectory,move_power_w=config.empty_power,idle_power_w=config.idle_power)+energy_for(config.idle_power,wait)
             result[robot]=max(result[robot],reserve+needed)
             if meter.battery.remaining_wh<result[robot]:raise ValueError('waiting robot cannot safely reach charger')
         return result
@@ -126,6 +145,9 @@ class ChargingQueue:
         if not isinstance(runner,SharedExecution) or runner.clock is not self.tx.clock or runner.engine.status not in ('CREATED','RUNNING','PAUSED'):
             raise ValueError('active shared runner for this charging world required')
         if getattr(runner,'_charging_queue',None) is not None:raise ValueError('runner already has a charging queue')
-        base=dict(base_minimums)
-        runner.add_floor_provider(lambda world,at,shared:self.waiting_minimums(at,base))
+        base=dict(base_minimums);self._runner=runner
+        try:runner.add_floor_provider(lambda world,at,shared:self.waiting_minimums(at,base))
+        except Exception:
+            self._runner=None
+            raise
         runner._charging_queue=self

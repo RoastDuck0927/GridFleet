@@ -126,3 +126,19 @@ class StaticAdjacencyReuseTests(unittest.TestCase):
             with patch('gridfleet.storage._storage_impact',side_effect=uncached):
                 expected=optimize_initial(MAP,cargo,beam_width=8)
             self.assertEqual(actual,expected)
+
+class TemporalAdjacencyReuseTests(unittest.TestCase):
+    def test_full_temporal_evidence_matches_uncached_search(self):
+        from unittest.mock import patch
+        from gridfleet.storage import Stock,validate_temporal,_path
+        from test_storage import MAP
+        cases=((Stock('a',(1,2),0,'out'),Stock('b',(1,3),1,'out')),
+               (Stock('a',(1,2),1,'out'),Stock('b',(1,3),1,'out')),
+               (Stock('a',(1,2),None,None),Stock('b',(1,3),1,'out')))
+        for stocks in cases:
+            actual=validate_temporal(MAP,stocks)
+            def uncached(m,start,destination,occupied,**kwargs):
+                return _path(m,start,destination,occupied)
+            with patch('gridfleet.storage._path',side_effect=uncached):
+                expected=validate_temporal(MAP,stocks)
+            self.assertEqual(actual,expected)

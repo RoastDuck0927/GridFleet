@@ -25,3 +25,35 @@ class VerifiedGrantedApproachTests(unittest.TestCase):
         member=fleet.runner.members.pop(robot)
         self.assertEqual(verified_granted_approaches(world.clock,fleet.runner,fleet.charge_runner.coordinator.stations,engine.time),{})
         fleet.runner.members[robot]=member
+
+class TemporaryChargingBlockerTests(unittest.TestCase):
+    def test_forecast_requires_live_grant_and_sufficient_waiting_energy(self):
+        from unittest.mock import patch
+        from gridfleet.energy import Battery
+        work=Workload((Inbound('a',0,'in1'),Inbound('b',0,'in2')),
+            (Outbound('i',0,'out1'),Outbound('j',0,'out2'),Outbound('k',0,'out1'),
+             Outbound('l',0,'out2'),Outbound('a',90,'out1'),Outbound('b',90,'out2')),
+            ('i','j','k','l'))
+        world=initialize(Scenario.create(MAP,work,ScenarioConfig(robot_count=6,seed=1,initial_soc=.2)))
+        fleet=FleetMixedConcurrentDispatcher(world);engine=fleet.runner.engine;seen=[]
+        def inspect(clock,runner,stations,at):
+            result=verified_granted_approaches(clock,runner,stations,at)
+            if result:seen.append(at)
+            return result
+        engine.start()
+        with patch('gridfleet.charging_clearance.verified_granted_approaches',side_effect=inspect):
+            while not seen and engine.status=='RUNNING' and engine.next_time is not None:
+                engine.step()
+        self.assertTrue(seen,'real scenario must reach a temporarily stopped, granted approach')
+        queue=fleet.charge_runner.queue;at=engine.time;base=fleet.charge_runner.floors
+        floors=queue.waiting_minimums(at,base)
+        waiting=next(r for r in queue.queues['ch'] if floors[r]>base[r])
+        with patch('gridfleet.charging_clearance.verified_granted_approaches',return_value={}):
+            with self.assertRaisesRegex(ValueError,'waiting robot has no safe path'):
+                queue.waiting_minimums(at,base)
+        meter=world.clock.meters[waiting];original=meter.battery
+        try:
+            meter.battery=Battery(original.capacity_wh,floors[waiting]-.01)
+            with self.assertRaisesRegex(ValueError,'waiting robot cannot safely reach charger'):
+                queue.waiting_minimums(at,base)
+        finally:meter.battery=original
